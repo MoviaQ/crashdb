@@ -1,0 +1,12 @@
+# pliki bazy z testów i demo
+*.db
+*.wal
+# Go
+/bin/
+*.test
+*.out
+# frontend
+node_modules/
+dist/
+# system
+.DS_Store
