@@ -17,9 +17,7 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
-|---|---|---|---|---|
-| CD-005 | [Drzewo B+: zapis, odczyt, skan](docs/tasks.md#cd-005) | 1 | 🔴 Trudne | Claude Code |
+Brak.
 
 ## Gotowe do wzięcia
 
@@ -92,6 +90,7 @@ Następne po przyjęciu CD-001: CD-002 i CD-004 (etap 1). Decyzje CD-009 i CD-02
 |---|---|---|---|
 | CD-001 | [Szkielet projektu w Ruście i CI](docs/tasks.md#cd-001) | OpenCode | PR #2. Commity: `2db732d` (przejęcie), `0e5e385` (szkielet), `91b7ae7` (poprawki po przeglądzie). Workspace: `crates/crashdb` (biblioteka silnika) i `crates/crashdb-cli` (program); CI na Ubuntu i macOS; `AGENTS.md`. Sprawdzone na macOS: `cargo fmt --all --check` — OK; `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` — OK, 0 ostrzeżeń; `cargo test --workspace --all-features --locked` — 1/1 + 0 doctestów; celowo zepsuty test — `cargo test` kończy się kodem 101, po przywróceniu 1/1; `cargo run --quiet --locked -p crashdb-cli` — `crashdb 0.1.0`. CI GitHub Actions: zielone na Ubuntu i macOS. Nie sprawdzono lokalnie na Linuksie (sprawdza to CI). |
 | CD-004 | [Format strony i superblocku](docs/tasks.md#cd-004) | Antigravity | Gałąź `cd-004-format-strony-i-superblocku`, commit `a254674`. Moduły `checksum` (CRC32C, bez zewnętrznych zależności) i `format` (strona 4096 B, superblock 4096 B, `select_superblock`, odmowa przy nieznanej wersji formatu). Sprawdzone na macOS: `cargo fmt --all --check` — OK; `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` — OK, 0 ostrzeżeń; `cargo test --workspace --all-features --locked` — 15/15 (3 unit testy `checksum`, 11 testów integracyjnych `format`, w tym zmiana każdego pojedynczego bitu w stronie i superblocku, 1 test CLI) + 0 doctestów. Nie sprawdzono: CI na Linuksie i macOS (brak push/PR), pełny fuzzing poza 200 losowymi buforami. |
+| CD-005 | [Drzewo B+: zapis, odczyt, skan](docs/tasks.md#cd-005) | Claude Code | Gałąź `claude/zealous-merkle-0cc04a`, kod w commitach `a37477f` i `4167d1b`. Moduł `tree` (`insert`, `get`, `scan`, `check`) i `tree/node` (układ wpisów na stronie). Sprawdzone na macOS: `cargo fmt --all --check` — OK; `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` — OK, 0 ostrzeżeń; `cargo test --workspace --all-features --locked` — 49/49 + 0 doctestów, w tym 20 ziaren losowych operacji porównanych z `BTreeMap`, 100 tys. kluczy i 500 wpisów o maksymalnym rozmiarze; budowa drzewa sprawdzana po każdej serii. Ręcznie zepsuty kod (30 usterek): 29 złapanych, 1 nieszkodliwa (pominięte numery stron). Nie sprawdzono: Linux lokalnie (sprawdza to CI), `cargo mutants`, szybkość. Do zatwierdzenia przez Macieja: układ wpisów w treści strony, którego `docs/PROJEKT.md` nie opisuje. |
 
 ## Gotowe
 
