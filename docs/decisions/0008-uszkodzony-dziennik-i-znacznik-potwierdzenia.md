@@ -32,12 +32,14 @@ przypadki wyglądają tak samo. Stąd znacznik „potwierdzone do N”, zapisywa
 Zachowanie B ze znacznikiem zapisywanym w tle.
 
 - Kolejna transakcja trafia do WAL dopiero po udanym `fsync` poprzedniej.
+  (Decyzja 0011: to samo dotyczy całych grup transakcji.)
 - Po udanym `fsync` transakcji N silnik zapisuje w osobnym pliku `data.mark`
   „potwierdzone do N”. Plik ma dwie kopie z CRC, zapisywane na zmianę. Jego
   `fsync` idzie w tle, najpóźniej po około sekundzie, oraz przy zamknięciu bazy.
 - Odczyt WAL kończy się na pierwszym uszkodzonym rekordzie. Baza **odmawia
   startu** i mówi, co jest uszkodzone, gdy:
-  - za uszkodzeniem leży poprawny rekord późniejszej transakcji, albo
+  - za uszkodzeniem leży poprawny rekord późniejszej transakcji (decyzja 0011:
+    którego pole „potwierdzone do N” obejmuje brakującą transakcję), albo
   - znacznik wskazuje transakcję nowszą niż ostatnia odzyskana z WAL lub
     objęta checkpointem.
 - W pozostałych przypadkach baza pomija niedokończoną końcówkę, usuwa ją z WAL

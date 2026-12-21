@@ -8,4 +8,4 @@ Plan MVP: [docs/PLAN.md](docs/PLAN.md).
 
 ## Status
 
-Etap 0 — specyfikacja. [Dokument projektu](docs/PROJEKT.md) zatwierdzony. Następne: udawany dysk (etap 1).
+Etap 0 — specyfikacja. [Dokument projektu](docs/PROJEKT.md) zatwierdzony. Zadania: [KANBAN.md](KANBAN.md). Następne: szkielet i udawany dysk (etap 1).

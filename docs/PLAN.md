@@ -26,14 +26,15 @@ To nie jest klon PostgreSQL ani SQLite. To jest projekt systemowy pokazujący st
 - Strony o stałym rozmiarze 4 KB.
 - Drzewo B+ zapisywane na stronach.
 - Cache stron o stałej liczbie ramek, z polityką LRU lub clock.
-- Jedna aktywna transakcja zapisująca naraz; odczyty widzą ostatni zatwierdzony stan.
+- Wiele otwartych transakcji, zatwierdzanych po kolei; odczyty widzą ostatni zatwierdzony stan.
+- Zatwierdzanie grupowe: jeden `fsync` dla transakcji zatwierdzanych w tym samym czasie ([decyzja 0011](decisions/0011-cel-wydajnosci-i-zatwierdzanie-grupowe.md)).
 - Dziennik WAL z sumami kontrolnymi.
 - Checkpoint zapisujący brudne strony i skracający WAL.
 - Odzyskiwanie po ubiciu procesu.
 - Dziennik zdarzeń silnika (plik).
 - Odtwarzacz: drzewo, strony, cache, WAL, transakcje i odzyskiwanie krok po kroku, odtwarzane z nagranych scenariuszy awarii.
 - Nagranie terminala jako dodatek.
-- Benchmark porównawczy z SQLite jako kontekstem, bez twierdzenia, że MVP ma być szybsze.
+- Benchmark z SQLite i LMDB. Cel: przy wielu agentach naraz szybsze zatwierdzanie małych transakcji niż SQLite, przy tej samej trwałości ([decyzja 0011](decisions/0011-cel-wydajnosci-i-zatwierdzanie-grupowe.md)).
 
 ### Poza zakresem MVP
 
@@ -41,7 +42,8 @@ To nie jest klon PostgreSQL ani SQLite. To jest projekt systemowy pokazujący st
 - Wartości „przed → po” we wpisach historii celów (wersja 2, decyzja 0006).
 - Wizualizator połączony na żywo z działającą bazą (decyzja 0003).
 - SQL i planowanie zapytań.
-- MVCC i równoległe transakcje zapisujące.
+- MVCC i równoległe wykonywanie zatwierdzeń.
+- Serwer sieciowy; „wielu agentów” to w MVP wiele wątków jednego programu.
 - Replikacja, Raft i rozproszenie.
 - Kompresja, szyfrowanie i duże wartości przekraczające stronę.
 - Łączenie częściowo pustych węzłów B+ po usunięciach. Wpis znika od razu, a pusty liść wraca do puli wolnych stron ([decyzja 0010](decisions/0010-ustalenia-z-dokumentu-projektu.md)).
@@ -79,7 +81,7 @@ Zapis stron: copy-on-write ([decyzja 0005](decisions/0005-zapis-stron-copy-on-wr
 
 ### WAL
 
-Rekord: długość, LSN, identyfikator transakcji, typ (`Begin`, `Put`, `Delete`, `Commit`), klucz i wartość, CRC całego rekordu. `Begin` niesie też cel transakcji ([decyzja 0007](decisions/0007-cel-w-begin-i-ustawienie-wymagaj-celu.md)).
+Rekord: długość, LSN, identyfikator transakcji, typ (`Begin`, `Put`, `Delete`, `Commit`), klucz i wartość, CRC całego rekordu. `Begin` niesie też cel transakcji i pole „potwierdzone do N” (decyzja 0011) ([decyzja 0007](decisions/0007-cel-w-begin-i-ustawienie-wymagaj-celu.md)).
 
 Zasada: rekordy transakcji i `Commit` trafiają na dysk przez `fsync`, zanim transakcja zostanie uznana za zatwierdzoną.
 
@@ -129,12 +131,14 @@ Odpowiedzi bazy wyjaśniają błędy i podpowiadają, zamiast zwracać samo „n
 
 ## Kamienie milowe
 
+Zadania i ich status: [KANBAN.md](../KANBAN.md).
+
 0. **Specyfikacja i testy modelu** (3–5 h) — formaty, punkty awarii, model referencyjny na mapie. Gotowe, gdy wiadomo, które dane przetrwają każdą awarię.
 1. **Bramka dyskowa, udawany dysk, strony i drzewo B+** (16–26 h) — udawany dysk z awariami gotowy przed drzewem; 100 tys. losowych kluczy przetrwa zamknięcie i ponowne otwarcie, skanowanie zakresu poprawne; usuwanie wpisów i pustych liści działa.
 2. **Cache stron** (8–12 h) — przy małym cache'u widać wypieranie, wyniki poprawne.
 3. **WAL i transakcje** (10–16 h) — zatwierdzona transakcja przetrwa restart, wycofana lub niedokończona nie zmienia danych.
 4. **Ubijanie i odzyskiwanie** (8–14 h) — co najmniej 1 000 losowych scenariuszy awarii kończy się poprawnym stanem; celowo zepsuty silnik zostaje wykryty.
-5. **Porządkowanie i benchmark** (6–10 h).
+5. **Benchmark i zatwierdzanie grupowe** (6–10 h + grupowanie) — najpierw pomiar, potem grupowanie, potem ponowny pomiar i te same testy awarii.
 6. **Wizualizator i opakowanie portfolio** (6–10 h + wizualizator) — jedna komenda, GIF, README, zielone CI.
 
 Kolejność: silnik, testy i CLI do końca etapu 4; wizualizator po nich.

@@ -1,0 +1,102 @@
+# crashdb — tablica zadań
+
+Aktualizacja: 2026-12-21. Źródło prawdy o statusie i właścicielu pracy.
+
+Jak działa baza i co obiecuje: [dokument projektu](docs/PROJEKT.md).
+Zakres i etapy: [plan](docs/PLAN.md). Powody wyborów: [decyzje](docs/decisions/).
+Wymagania i odbiór: [karty zadań](docs/tasks.md).
+
+## Zasady przejmowania
+
+1. Przed edycją sprawdź `git status` i tę tablicę.
+2. Weź zadanie z „Gotowe do wzięcia”: wpisz właściciela (`Claude Code`, `OpenCode`, `Maciej`) i przenieś do „W toku”. Zapisz to przed zmianami w kodzie.
+3. Jedno zadanie ma jednego właściciela i kończy się jednym PR. Nie cofaj cudzych zmian.
+4. Zmiana gwarancji albo formatu na dysku wymaga nowej decyzji zatwierdzonej przez Macieja. Nie zmieniaj ich po cichu w kodzie.
+5. Przy ukończeniu wpisz dowód: komendę, wynik, commit. „Przegląd” oznacza, że autor skończył, ale odbiór jeszcze trwa.
+6. Gdy zadanie trafia do „Gotowe”, przenieś z backlogu te, którym spełnił się warunek startu.
+
+## W toku
+
+Brak.
+
+## Gotowe do wzięcia
+
+| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
+|---|---|---|---|---|
+| CD-001 | [Szkielet projektu w Ruście i CI](docs/tasks.md#cd-001) | 1 | 🟢 Łatwe | |
+| CD-009 | [Decyzja: format zapytań agenta i język nazw](docs/tasks.md#cd-009) | 3 | 🟢 Łatwe | Maciej + AI |
+| CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
+
+Zaczynamy od CD-001. Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzebne.
+
+## Backlog
+
+### Etap 1: udawany dysk i drzewo
+
+| ID | Zadanie (1 PR) | Trudność | Warunek startu |
+|---|---|---|---|
+| CD-002 | [Bramka dyskowa i prawdziwy plik](docs/tasks.md#cd-002) | 🟡 Średnie | CD-001 |
+| CD-003 | [Udawany dysk](docs/tasks.md#cd-003) | 🔴 Trudne | CD-002 |
+| CD-004 | [Format strony i superblocku](docs/tasks.md#cd-004) | 🟡 Średnie | CD-001 |
+| CD-005 | [Drzewo B+: zapis, odczyt, skan](docs/tasks.md#cd-005) | 🔴 Trudne | CD-004 |
+| CD-006 | [Copy-on-write, checkpoint i ponowne otwarcie](docs/tasks.md#cd-006) | 🔴 Trudne | CD-003, CD-005 |
+| CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | 🟡 Średnie | CD-006 |
+
+### Etap 2: pamięć podręczna
+
+| ID | Zadanie (1 PR) | Trudność | Warunek startu |
+|---|---|---|---|
+| CD-008 | [Cache stron](docs/tasks.md#cd-008) | 🟡 Średnie | CD-006 |
+
+### Etap 3: dziennik i transakcje
+
+| ID | Zadanie (1 PR) | Trudność | Warunek startu |
+|---|---|---|---|
+| CD-010 | [Format dziennika i jego czytanie](docs/tasks.md#cd-010) | 🟡 Średnie | CD-003, CD-004 |
+| CD-011 | [Transakcje: cel, warunek, limity, odtwarzanie](docs/tasks.md#cd-011) | 🔴 Trudne | CD-007, CD-008, CD-009, CD-010 |
+| CD-012 | [Znacznik potwierdzenia i odmowa startu](docs/tasks.md#cd-012) | 🔴 Trudne | CD-011 |
+| CD-013 | [Historia celów](docs/tasks.md#cd-013) | 🟡 Średnie | CD-011 |
+| CD-014 | [Program w terminalu (CLI)](docs/tasks.md#cd-014) | 🟡 Średnie | CD-012, CD-013 |
+
+### Etap 4: dowody
+
+| ID | Zadanie (1 PR) | Trudność | Warunek startu |
+|---|---|---|---|
+| CD-015 | [1000 scenariuszy awarii w CI](docs/tasks.md#cd-015) | 🔴 Trudne | CD-012, CD-013 |
+| CD-016 | [Test samych testów](docs/tasks.md#cd-016) | 🟡 Średnie | CD-015 |
+| CD-017 | [Ubijanie procesu na prawdziwym pliku](docs/tasks.md#cd-017) | 🟡 Średnie | CD-014 |
+
+### Etap 5: szybkość
+
+| ID | Zadanie (1 PR) | Trudność | Warunek startu |
+|---|---|---|---|
+| CD-018 | [Benchmark z SQLite i LMDB](docs/tasks.md#cd-018) | 🟡 Średnie | CD-016 |
+| CD-019 | [Zatwierdzanie grupowe i ponowny pomiar](docs/tasks.md#cd-019) | 🔴 Trudne | CD-018 |
+
+### Etap 6: pokaz
+
+| ID | Zadanie (1 PR) | Trudność | Warunek startu |
+|---|---|---|---|
+| CD-021 | [Dziennik zdarzeń silnika](docs/tasks.md#cd-021) | 🟡 Średnie | CD-019 |
+| CD-022 | [Odtwarzacz awarii na GitHub Pages](docs/tasks.md#cd-022) | 🔴 Trudne | CD-020, CD-021 |
+| CD-023 | [README, demo jedną komendą i nagranie](docs/tasks.md#cd-023) | 🟡 Średnie | CD-017, CD-022 |
+
+## Wersja 2 (poza MVP)
+
+- Budżet odpowiedzi dla agenta ([decyzja 0004](docs/decisions/0004-cel-i-warunek-w-mvp.md)).
+- Tryb podglądu z odnogami ([decyzja 0004](docs/decisions/0004-cel-i-warunek-w-mvp.md)).
+- Wartości „przed → po” w historii ([decyzja 0006](docs/decisions/0006-historia-celow-w-bazie.md)).
+
+## Przegląd
+
+Brak.
+
+## Gotowe
+
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-000 | Etap 0: decyzje 0001–0011 i dokument projektu | Maciej + Claude Code | [docs/PROJEKT.md](docs/PROJEKT.md), [docs/decisions/](docs/decisions/). Tylko dokumentacja, kodu jeszcze nie ma. |
+
+## Dziennik
+
+- 2026-12-21: Maciej zatwierdził dokument projektu i decyzję 0011. Powstała tablica i karty CD-001–CD-023.

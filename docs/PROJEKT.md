@@ -29,17 +29,21 @@ udowodnimy. Powody wyborów są w `docs/decisions/`, a etapy w `docs/PLAN.md`.
    da się potem zmienić. Silnik od razu zgłasza go do dziennika zdarzeń, z
    którego korzysta odtwarzacz.
 2. Agent zgłasza zmiany. Mogą mieć **warunek**: „tylko jeśli cena to 69”.
-   Zmiany czekają w pamięci. Jeden niespełniony warunek odrzuca całą transakcję.
-3. Przy zatwierdzeniu baza dopisuje do dziennika `Begin` z celem, wszystkie
-   zmiany i `Commit` z czasem.
-4. `fsync`, czyli polecenie „zapisz naprawdę na dysk”.
-5. Baza odpowiada „zatwierdzone”.
+   Zmiany czekają w pamięci.
+3. Przy zatwierdzaniu baza sprawdza warunki. Jeden niespełniony odrzuca całą
+   transakcję. Potem dopisuje do dziennika `Begin` z celem, wszystkie zmiany i
+   `Commit` z czasem.
+4. `fsync`, czyli polecenie „zapisz naprawdę na dysk”. Transakcje zatwierdzane w
+   tym samym czasie tworzą grupę i dzielą jeden `fsync`.
+5. Baza odpowiada „zatwierdzone” wszystkim transakcjom z grupy.
 6. Zmiany i wpis historii trafiają do drzewa w pamięci, a w tle zapisuje się
    znacznik „potwierdzone do N”.
 7. Co jakiś czas **checkpoint** przenosi zmiany z pamięci do pliku danych.
 
-Naraz działa jedna transakcja zapisująca. Kolejna trafia do dziennika dopiero po
-udanym `fsync` poprzedniej. Gdy `fsync` dziennika zwróci błąd, baza przestaje
+Otwartych może być wiele transakcji, ale zatwierdzane są po kolei. Warunek widzi
+wszystkie wcześniejsze, także z tej samej grupy. Zapis bez warunku może nadpisać
+zmianę innego agenta. Kolejna grupa trafia do dziennika dopiero po udanym `fsync`
+poprzedniej. Gdy `fsync` dziennika zwróci błąd, baza przestaje
 przyjmować zapisy.
 
 ## 3. Co leży na dysku
@@ -64,7 +68,7 @@ wartością, którą ktoś spreparował tak, by wyglądała jak rekord.
 
 | Typ rekordu | Treść |
 |---|---|
-| `Begin` | cel (może być pusty, jeśli ustawienia na to pozwalają) |
+| `Begin` | cel (może być pusty, jeśli ustawienia na to pozwalają) i pole „potwierdzone do N” |
 | `Put` | klucz i wartość |
 | `Delete` | klucz |
 | `Commit` | czas zatwierdzenia i liczba zmian w transakcji |
@@ -103,8 +107,8 @@ obowiązuje nowa wersja. Nie ma momentu, w którym brakuje obu.
    długość też może być błędna, więc nie wolno jej ufać.
 4. Ustal **R**, czyli ostatnią transakcję, którą mamy (z checkpointu albo z
    dziennika), i **P**, czyli ostatnią, o której wiemy, że była potwierdzona.
-   P to większa z dwóch liczb: znacznik albo najwyższy numer transakcji
-   znaleziony w dzienniku minus jeden.
+   P to większa z dwóch liczb: znacznik albo najwyższe pole „potwierdzone do N”
+   znalezione w dzienniku.
 5. **Jeśli P jest większe niż R, zginęły potwierdzone dane: odmów startu** i
    powiedz, których transakcji brakuje.
 6. W przeciwnym razie zrób checkpoint, wyczyść dziennik i zacznij pracę.
@@ -115,7 +119,8 @@ Przykład: baza odzyskała transakcje do 56, rekord 57 jest uszkodzony.
 |---|---|---|
 | Znacznik 56, nic po 57 | 56 | Zwykła awaria, start bez 57 |
 | Znacznik 57 | 57 | Zginęła potwierdzona 57, odmowa |
-| Znacznik 56, w dzienniku jest też 58 | 57 | Zginęła potwierdzona 57, odmowa |
+| Znacznik 56, dalej jest 58 z polem „potwierdzone do 57” | 57 | Zginęła potwierdzona 57, odmowa |
+| Znacznik 56, dalej jest 58 z polem „potwierdzone do 56” | 56 | Przerwana grupa, start bez 57 i 58 |
 
 **Znane luki:**
 
@@ -123,6 +128,8 @@ Przykład: baza odzyskała transakcje do 56, rekord 57 jest uszkodzony.
   dysk zepsuje akurat ostatnią transakcję.
 - Uszkodzi się znacznik, a razem z nim ostatnia transakcja albo nowszy
   superblock.
+- Znacznik nie zdążył się zapisać, a uszkodzą się naraz potwierdzona transakcja i
+  `Begin` następnych, które by na nią wskazywały.
 
 Zepsuty znacznik nie blokuje startu, ale baza to zgłasza.
 
@@ -153,8 +160,8 @@ zapisane. Każdy scenariusz da się powtórzyć z jednej liczby (ziarna).
 
 **Model.** Obok bazy test prowadzi zwykłą listę „co powinno być w środku”. Po
 każdej awarii stan bazy, razem z historią, musi być równy stanowi po wszystkich
-potwierdzonych transakcjach. Wolno mu zawierać dodatkowo tylko jedną: tę, która
-była w trakcie zatwierdzania.
+potwierdzonych transakcjach. Wolno mu zawierać dodatkowo tylko początek grupy,
+która była w trakcie zatwierdzania: po kolei i bez dziur.
 
 | Moment awarii | Co musi być po starcie |
 |---|---|
@@ -181,6 +188,11 @@ pliku. Na macOS używamy `F_FULLFSYNC`, bo zwykły `fsync` nie gwarantuje tam
 zapisu na nośnik.
 
 Wyniki (liczba scenariuszy, ziarna, błędy) powstają w CI i trafiają do README.
+
+**Szybkość.** Cel: przy wielu agentach naraz zatwierdzać małe transakcje szybciej
+niż SQLite, przy tej samej trwałości. Wyniki dla jednego agenta i odczytów
+pokazujemy obok SQLite i LMDB, także przegrane. Przyspieszamy dopiero po
+testach awarii, które muszą przejść ponownie.
 
 ## 9. Zmiany względem pierwszego planu
 

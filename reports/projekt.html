@@ -52,17 +52,21 @@ a:focus-visible{outline:3px solid currentColor;outline-offset:2px}
    da się potem zmienić. Silnik od razu zgłasza go do dziennika zdarzeń, z
    którego korzysta odtwarzacz.</li>
 <li>Agent zgłasza zmiany. Mogą mieć <strong>warunek</strong>: „tylko jeśli cena to 69”.
-   Zmiany czekają w pamięci. Jeden niespełniony warunek odrzuca całą transakcję.</li>
-<li>Przy zatwierdzeniu baza dopisuje do dziennika <code>Begin</code> z celem, wszystkie
-   zmiany i <code>Commit</code> z czasem.</li>
-<li><code>fsync</code>, czyli polecenie „zapisz naprawdę na dysk”.</li>
-<li>Baza odpowiada „zatwierdzone”.</li>
+   Zmiany czekają w pamięci.</li>
+<li>Przy zatwierdzaniu baza sprawdza warunki. Jeden niespełniony odrzuca całą
+   transakcję. Potem dopisuje do dziennika <code>Begin</code> z celem, wszystkie zmiany i
+   <code>Commit</code> z czasem.</li>
+<li><code>fsync</code>, czyli polecenie „zapisz naprawdę na dysk”. Transakcje zatwierdzane w
+   tym samym czasie tworzą grupę i dzielą jeden <code>fsync</code>.</li>
+<li>Baza odpowiada „zatwierdzone” wszystkim transakcjom z grupy.</li>
 <li>Zmiany i wpis historii trafiają do drzewa w pamięci, a w tle zapisuje się
    znacznik „potwierdzone do N”.</li>
 <li>Co jakiś czas <strong>checkpoint</strong> przenosi zmiany z pamięci do pliku danych.</li>
 </ol>
-<p>Naraz działa jedna transakcja zapisująca. Kolejna trafia do dziennika dopiero po
-udanym <code>fsync</code> poprzedniej. Gdy <code>fsync</code> dziennika zwróci błąd, baza przestaje
+<p>Otwartych może być wiele transakcji, ale zatwierdzane są po kolei. Warunek widzi
+wszystkie wcześniejsze, także z tej samej grupy. Zapis bez warunku może nadpisać
+zmianę innego agenta. Kolejna grupa trafia do dziennika dopiero po udanym <code>fsync</code>
+poprzedniej. Gdy <code>fsync</code> dziennika zwróci błąd, baza przestaje
 przyjmować zapisy.</p>
 </div></section>
 <section class="band" id="s3"><div class="in"><h2>Co leży na dysku</h2>
@@ -107,7 +111,7 @@ wartością, którą ktoś spreparował tak, by wyglądała jak rekord.</p>
 <tbody>
 <tr>
 <td><code>Begin</code></td>
-<td>cel (może być pusty, jeśli ustawienia na to pozwalają)</td>
+<td>cel (może być pusty, jeśli ustawienia na to pozwalają) i pole „potwierdzone do N”</td>
 </tr>
 <tr>
 <td><code>Put</code></td>
@@ -156,8 +160,8 @@ obowiązuje nowa wersja. Nie ma momentu, w którym brakuje obu.</p>
    długość też może być błędna, więc nie wolno jej ufać.</li>
 <li>Ustal <strong>R</strong>, czyli ostatnią transakcję, którą mamy (z checkpointu albo z
    dziennika), i <strong>P</strong>, czyli ostatnią, o której wiemy, że była potwierdzona.
-   P to większa z dwóch liczb: znacznik albo najwyższy numer transakcji
-   znaleziony w dzienniku minus jeden.</li>
+   P to większa z dwóch liczb: znacznik albo najwyższe pole „potwierdzone do N”
+   znalezione w dzienniku.</li>
 <li><strong>Jeśli P jest większe niż R, zginęły potwierdzone dane: odmów startu</strong> i
    powiedz, których transakcji brakuje.</li>
 <li>W przeciwnym razie zrób checkpoint, wyczyść dziennik i zacznij pracę.</li>
@@ -183,9 +187,14 @@ obowiązuje nowa wersja. Nie ma momentu, w którym brakuje obu.</p>
 <td>Zginęła potwierdzona 57, odmowa</td>
 </tr>
 <tr>
-<td>Znacznik 56, w dzienniku jest też 58</td>
+<td>Znacznik 56, dalej jest 58 z polem „potwierdzone do 57”</td>
 <td>57</td>
 <td>Zginęła potwierdzona 57, odmowa</td>
+</tr>
+<tr>
+<td>Znacznik 56, dalej jest 58 z polem „potwierdzone do 56”</td>
+<td>56</td>
+<td>Przerwana grupa, start bez 57 i 58</td>
 </tr>
 </tbody>
 </table></div>
@@ -195,6 +204,8 @@ obowiązuje nowa wersja. Nie ma momentu, w którym brakuje obu.</p>
   dysk zepsuje akurat ostatnią transakcję.</li>
 <li>Uszkodzi się znacznik, a razem z nim ostatnia transakcja albo nowszy
   superblock.</li>
+<li>Znacznik nie zdążył się zapisać, a uszkodzą się naraz potwierdzona transakcja i
+  <code>Begin</code> następnych, które by na nią wskazywały.</li>
 </ul>
 <p>Zepsuty znacznik nie blokuje startu, ale baza to zgłasza.</p>
 </div></section>
@@ -223,8 +234,8 @@ połowie i zmienia ich kolejność. Potrafi też zwrócić błąd i zepsuć dane
 zapisane. Każdy scenariusz da się powtórzyć z jednej liczby (ziarna).</p>
 <p><strong>Model.</strong> Obok bazy test prowadzi zwykłą listę „co powinno być w środku”. Po
 każdej awarii stan bazy, razem z historią, musi być równy stanowi po wszystkich
-potwierdzonych transakcjach. Wolno mu zawierać dodatkowo tylko jedną: tę, która
-była w trakcie zatwierdzania.</p>
+potwierdzonych transakcjach. Wolno mu zawierać dodatkowo tylko początek grupy,
+która była w trakcie zatwierdzania: po kolei i bez dziur.</p>
 <div class="tw"><table class="stack">
 <thead>
 <tr>
@@ -284,6 +295,10 @@ tego „0 błędów” mogłoby znaczyć, że testy niczego nie sprawdzają.</p>
 pliku. Na macOS używamy <code>F_FULLFSYNC</code>, bo zwykły <code>fsync</code> nie gwarantuje tam
 zapisu na nośnik.</p>
 <p>Wyniki (liczba scenariuszy, ziarna, błędy) powstają w CI i trafiają do README.</p>
+<p><strong>Szybkość.</strong> Cel: przy wielu agentach naraz zatwierdzać małe transakcje szybciej
+niż SQLite, przy tej samej trwałości. Wyniki dla jednego agenta i odczytów
+pokazujemy obok SQLite i LMDB, także przegrane. Przyspieszamy dopiero po
+testach awarii, które muszą przejść ponownie.</p>
 </div></section>
 <section class="band pink" id="s9"><div class="in"><h2>Zmiany względem pierwszego planu</h2>
 <p>Wyszły przy składaniu decyzji w całość. Zatwierdzone 2026-12-21 jako decyzja
