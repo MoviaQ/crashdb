@@ -7,3 +7,6 @@ publish = false
 
 [dependencies]
 crashdb = { path = "../crashdb" }
+
+[lints]
+workspace = true
