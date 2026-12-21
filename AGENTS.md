@@ -23,13 +23,31 @@ oraz karty w [docs/tasks.md](docs/tasks.md).
 
 ## Sprawdzanie
 
-Uruchamiaj z katalogu głównego repozytorium. CI wykonuje te same polecenia na
-Ubuntu i macOS:
+Uruchamiaj z katalogu głównego. CI wykonuje te same polecenia, a testy na Ubuntu
+i macOS:
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --document-private-items --locked
 cargo test --workspace --all-features --locked
+cargo test --workspace --all-features --locked --release
+python3 scripts/check-repo.py
 ```
 
-Przed commitem możesz poprawić formatowanie przez `cargo fmt --all`.
+CI sprawdza też cudze biblioteki (`cargo deny check`), pokrycie kodu testami
+(co najmniej 90% linii) i to, czy testy łapią zepsuty kod (`cargo mutants`).
+Praca jest skończona, gdy zielone są `CI OK` i `Strażnik`.
+
+## Gdy CI jest czerwone
+
+- Napraw kod albo test. Nie osłabiaj reguły, progu ani testu i nie używaj
+  `#[ignore]`.
+- Wyjątek od reguły to `#[expect(regula, reason = "...")]` przy jednym miejscu,
+  z prawdziwym powodem. `#[allow]` jest zablokowane.
+- `cargo mutants` zgłosił `MISSED`: brakuje testu, który sprawdza wynik. Jeśli
+  zepsuta wersja działa tak samo jak dobra, uprość kod. Dopiero gdy się nie da,
+  zaproponuj wyjątek w `.cargo/mutants.toml`.
+- PR zmieniający zasady (CI, reguły, `AGENTS.md`, decyzje, dokument projektu)
+  czeka na etykietę `zgoda-macieja`. Dodaje ją tylko Maciej. Agent nigdy jej nie
+  dodaje, nawet gdy ma do tego uprawnienia.

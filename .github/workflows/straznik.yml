@@ -1,0 +1,43 @@
+name: Strażnik
+
+# Uruchamia wersję z `main`, więc PR nie może wyłączyć strażnika sam dla siebie.
+# Bezpieczne, bo nie pobiera ani nie wykonuje kodu z PR.
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] czyta tylko listę plików i etykiet
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  group: straznik-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  zasady:
+    name: Zmiana zasad wymaga zgody Macieja
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Sprawdź chronione pliki
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          pliki=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
+          chronione=$(printf '%s\n' "$pliki" | grep -E '^(\.github/|\.cargo/|scripts/|docs/decisions/|docs/PROJEKT\.md$|AGENTS\.md$|Cargo\.toml$|clippy\.toml$|deny\.toml$|rust-toolchain\.toml$)' || true)
+          if [ -z "$chronione" ]; then
+            echo "Zasady bez zmian."
+            exit 0
+          fi
+          echo "PR zmienia zasady projektu:"
+          echo "$chronione"
+          etykiety=$(gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name')
+          if printf '%s\n' "$etykiety" | grep -qx 'zgoda-macieja'; then
+            echo "Jest etykieta zgoda-macieja."
+            exit 0
+          fi
+          echo "::error::Maciej musi obejrzeć te pliki i dodać etykietę zgoda-macieja."
+          exit 1
