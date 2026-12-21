@@ -17,18 +17,18 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-| ID | Zadanie | Właściciel | Od |
-|---|---|---|---|
-| CD-001 | [Szkielet projektu w Ruście i CI](docs/tasks.md#cd-001) | OpenCode | 2026-12-21 |
+Brak.
 
 ## Gotowe do wzięcia
 
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
+| CD-002 | [Bramka dyskowa i prawdziwy plik](docs/tasks.md#cd-002) | 1 | 🟡 Średnie | |
+| CD-004 | [Format strony i superblocku](docs/tasks.md#cd-004) | 1 | 🟡 Średnie | |
 | CD-009 | [Decyzja: format zapytań agenta i język nazw](docs/tasks.md#cd-009) | 3 | 🟢 Łatwe | Maciej + AI |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 
-Zaczynamy od CD-001. Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzebne.
+Następne: CD-002 i CD-004 (etap 1). Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzebne.
 
 ## Backlog
 
@@ -36,9 +36,7 @@ Zaczynamy od CD-001. Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzeb
 
 | ID | Zadanie (1 PR) | Trudność | Warunek startu |
 |---|---|---|---|
-| CD-002 | [Bramka dyskowa i prawdziwy plik](docs/tasks.md#cd-002) | 🟡 Średnie | CD-001 |
 | CD-003 | [Udawany dysk](docs/tasks.md#cd-003) | 🔴 Trudne | CD-002 |
-| CD-004 | [Format strony i superblocku](docs/tasks.md#cd-004) | 🟡 Średnie | CD-001 |
 | CD-005 | [Drzewo B+: zapis, odczyt, skan](docs/tasks.md#cd-005) | 🔴 Trudne | CD-004 |
 | CD-006 | [Copy-on-write, checkpoint i ponowne otwarcie](docs/tasks.md#cd-006) | 🔴 Trudne | CD-003, CD-005 |
 | CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | 🟡 Średnie | CD-006 |
@@ -97,7 +95,9 @@ Brak.
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
 | CD-000 | Etap 0: decyzje 0001–0011 i dokument projektu | Maciej + Claude Code | [docs/PROJEKT.md](docs/PROJEKT.md), [docs/decisions/](docs/decisions/). Tylko dokumentacja, kodu jeszcze nie ma. |
+| CD-001 | [Szkielet projektu w Ruście i CI](docs/tasks.md#cd-001) | OpenCode | Commity `2db732d` (przejęcie) i `0e5e385` (kod), PR #2. Workspace: `crates/crashdb` (biblioteka silnika) i `crates/crashdb-cli` (program); CI na Ubuntu i macOS; `AGENTS.md`. Sprawdzone na macOS: `cargo fmt --all --check` — OK; `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` — OK, 0 ostrzeżeń; `cargo test --workspace --all-targets --all-features --locked` — 2/2; celowo zepsuty test — `cargo test` kończy się kodem 101, po przywróceniu 2/2; `cargo run --quiet --locked -p crashdb-cli` — `crashdb 0.1.0`. CI GitHub Actions: zielone na Ubuntu i macOS (PR #2). Nie sprawdzono lokalnie na Linuksie (sprawdza to CI). |
 
 ## Dziennik
 
 - 2026-12-21: Maciej zatwierdził dokument projektu i decyzję 0011. Powstała tablica i karty CD-001–CD-023.
+- 2026-12-21: CD-001 ukończone przez OpenCode (PR #2). CD-002 i CD-004 przeszły do „Gotowe do wzięcia”.
