@@ -51,18 +51,21 @@ pub trait DiskFile {
                     ));
                 }
                 Ok(n) => {
-                    if n > buf.len() {
+                    let n_u64 = u64::try_from(n)
+                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                    let buf_len = buf.len();
+                    let Some((_, rest)) = buf.split_at_mut_checked(n) else {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
-                            format!("read_at returned {n} bytes for {}-byte buffer", buf.len()),
+                            format!("read_at returned {n} bytes for {buf_len}-byte buffer"),
                         ));
-                    }
-                    offset = offset.checked_add(n as u64).ok_or_else(|| {
+                    };
+                    offset = offset.checked_add(n_u64).ok_or_else(|| {
                         io::Error::new(io::ErrorKind::InvalidInput, "read offset overflow")
                     })?;
-                    buf = &mut buf[n..];
+                    buf = rest;
                 }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
             }
         }
@@ -206,10 +209,18 @@ fn sync_file(file: &File) -> io::Result<()> {
     // Wywołujemy ją bezpośrednio, bez cichego przejścia na zwykłe `fsync`.
     const F_FULLFSYNC: std::ffi::c_int = 51;
 
+    #[expect(
+        unsafe_code,
+        reason = "macOS F_FULLFSYNC wymaga bezpośredniego wywołania fcntl bez cichego przejścia na fsync"
+    )]
     unsafe extern "C" {
         fn fcntl(fd: std::ffi::c_int, cmd: std::ffi::c_int, ...) -> std::ffi::c_int;
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "macOS F_FULLFSYNC wymaga bezpośredniego wywołania fcntl na ważnym deskryptorze"
+    )]
     // SAFETY: `file` pozostaje otwarty podczas wywołania, więc jego deskryptor jest ważny.
     let rc = unsafe { fcntl(file.as_raw_fd(), F_FULLFSYNC) };
     if rc == -1 {
@@ -248,7 +259,7 @@ mod tests {
 
     impl Drop for TempDir {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
+            drop(fs::remove_dir_all(&self.path));
         }
     }
 
@@ -376,28 +387,37 @@ mod tests {
     impl DiskFile for ShortReadFile {
         fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
             let start = usize::try_from(offset).unwrap_or(self.data.len());
-            if start >= self.data.len() {
-                return Ok(0);
-            }
-            let n = buf.len().min(self.max_chunk).min(self.data.len() - start);
-            buf[..n].copy_from_slice(&self.data[start..start + n]);
+            let remaining = self.data.len().saturating_sub(start);
+            let n = buf.len().min(self.max_chunk).min(remaining);
+            let end = start.saturating_add(n);
+            buf[..n].copy_from_slice(&self.data[start..end]);
             Ok(n)
         }
 
         fn write_at(&mut self, _offset: u64, _buf: &[u8]) -> io::Result<()> {
-            unimplemented!()
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "not used in test",
+            ))
         }
 
         fn sync(&mut self) -> io::Result<()> {
-            unimplemented!()
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "not used in test",
+            ))
         }
 
         fn set_len(&mut self, _len: u64) -> io::Result<()> {
-            unimplemented!()
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "not used in test",
+            ))
         }
 
         fn len(&self) -> io::Result<u64> {
-            Ok(self.data.len() as u64)
+            u64::try_from(self.data.len())
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
         }
     }
 
@@ -426,33 +446,44 @@ mod tests {
     impl DiskFile for FlakyReadFile {
         fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
             if self.oversize {
-                return Ok(buf.len() + 1);
+                return Ok(buf.len().saturating_add(1));
             }
             let left = self.interrupts_left.get();
             if left > 0 {
-                self.interrupts_left.set(left - 1);
+                self.interrupts_left.set(left.saturating_sub(1));
                 return Err(io::Error::from(io::ErrorKind::Interrupted));
             }
             let start = usize::try_from(offset).unwrap_or(self.data.len());
             let n = buf.len().min(self.data.len().saturating_sub(start));
-            buf[..n].copy_from_slice(&self.data[start..start + n]);
+            let end = start.saturating_add(n);
+            buf[..n].copy_from_slice(&self.data[start..end]);
             Ok(n)
         }
 
         fn write_at(&mut self, _offset: u64, _buf: &[u8]) -> io::Result<()> {
-            unimplemented!()
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "not used in test",
+            ))
         }
 
         fn sync(&mut self) -> io::Result<()> {
-            unimplemented!()
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "not used in test",
+            ))
         }
 
         fn set_len(&mut self, _len: u64) -> io::Result<()> {
-            unimplemented!()
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "not used in test",
+            ))
         }
 
         fn len(&self) -> io::Result<u64> {
-            Ok(self.data.len() as u64)
+            u64::try_from(self.data.len())
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
         }
     }
 
