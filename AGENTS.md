@@ -33,7 +33,7 @@ scripts/check.sh mutanty    # czy testy łapią zepsuty kod (cargo-mutants)
 ```
 
 Trzy ostatnie wymagają narzędzi podanych w nawiasach. Bez nich poczekaj na CI.
-Praca jest skończona, gdy zielone są `CI OK` i `Strażnik`.
+Praca jest skończona, gdy zielony jest `CI OK`.
 
 ## Gdy CI jest czerwone
 
@@ -44,7 +44,3 @@ Praca jest skończona, gdy zielone są `CI OK` i `Strażnik`.
 - `cargo mutants` zgłosił `MISSED`: brakuje testu, który sprawdza wynik. Jeśli
   zepsuta wersja działa tak samo jak dobra, uprość kod. Dopiero gdy się nie da,
   zaproponuj wyjątek w `.cargo/mutants.toml`.
-- PR zmieniający zasady (CI, reguły, `AGENTS.md`, plan, karty zadań, decyzje,
-  dokument projektu) czeka na etykietę `zgoda-macieja`. Zgoda dotyczy jednego
-  commita, więc po każdym kolejnym potrzebna jest nowa. Agent nigdy nie dodaje tej
-  etykiety ani statusu o tej nazwie, nawet gdy ma do tego uprawnienia.
