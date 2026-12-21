@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zapis stron: decyzja</title>
+<meta name="claude:search" content="Objaśnienie decyzji projektowej dla małej bazy danych crashdb: jak zapisywać strony drzewa B+ na dysk, żeby awaria w trakcie zapisu nie rozdarła drzewa. Symulacja jednego podziału liścia w czterech wariantach (copy-on-write, zapis w miejscu, podwójny zapis, pełne kopie stron w dzienniku) z awarią na każdym kroku. Porównanie i rekomendacja.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#04140d);--ink:light-dark(#111,#eaf5ef);--soft:light-dark(#555,#a9c4b6);--em:#00a86b;--emd:light-dark(#00875a,#3fd39a);--pink:light-dark(#ffd6e0,#4a2430);--pinkink:light-dark(#5c1027,#ffd6e0);--card:light-dark(#f4f7f5,#0b2219);--line:light-dark(#d5ddd8,#1e3a2e);--red:light-dark(#c8102e,#ff6b81);--blue:light-dark(#0a5cff,#7aa7ff)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.in{max-width:1180px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,50px);line-height:1.05;font-weight:800;margin:0 0 16px}
+h2{font-size:clamp(24px,3vw,34px);line-height:1.1;font-weight:800;margin:0 0 14px}
+h3{font-size:17px;margin:0 0 8px}
+p,li{max-width:72ch}
+code{font-family:ui-monospace,Menlo,monospace;font-size:.9em;overflow-wrap:anywhere}
+.top{background:var(--em);color:#04140d}
+.top p{font-size:19px;margin:0 0 10px}
+.top .rec{background:#fff;color:#111;padding:14px 18px;border-radius:6px;display:inline-block;margin-top:8px;font-weight:600}
+.pink{background:var(--pink);color:var(--pinkink)}
+.alt{background:var(--card)}
+.nav{display:flex;gap:18px;flex-wrap:wrap;font-size:15px}.nav a{color:inherit}
+figure{margin:14px 0}figure svg{max-width:100%;height:auto;color:var(--ink)}
+figcaption{font-size:15px;color:var(--soft)}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 14px}
+button{font:inherit;font-size:16px;font-weight:600;min-height:44px;padding:8px 14px;border-radius:6px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button.go{background:var(--emd);border-color:var(--emd);color:var(--bg)}
+button.kill{background:var(--red);border-color:var(--red);color:#fff}
+button:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+button:disabled{opacity:.4;cursor:default}
+.btns{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#vdesc{margin:0 0 12px}
+#steps{list-style:none;padding:0;margin:12px 0;display:grid;gap:4px;max-width:none}
+#steps li{padding:6px 10px;border-radius:5px;font-size:15px;max-width:none;border:1px solid transparent}
+#steps li.done{color:var(--soft);text-decoration:line-through;text-decoration-color:var(--line)}
+#steps li.now{border-color:var(--ink);font-weight:600}
+#steps li.cut{border:2px dashed var(--red);color:var(--red);font-weight:600}
+.disk{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.pg{border:2px solid var(--line);border-radius:6px;padding:8px 10px;background:var(--bg);font-size:14px}
+.pg b{display:block;font-size:13px;color:var(--soft);font-weight:600}
+.pg span{font-weight:700;font-size:16px}
+.pg.live{border-color:var(--emd)}
+.pg.torn{border:2px dashed var(--red);background:var(--pink);color:var(--pinkink)}
+.pg.old{opacity:.55}
+.area{margin-top:12px}
+.area h3{font-size:15px;color:var(--soft);font-weight:600;margin:0 0 6px}
+.sim{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:18px}
+#out{margin-top:14px;padding:14px 16px;border-radius:6px;border:2px solid var(--line);background:var(--bg)}
+#out.ok{border-color:var(--emd)}
+#out.bad{border-color:var(--red);background:var(--pink);color:var(--pinkink)}
+#out ol{margin:6px 0 0;padding-left:20px}
+.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:14px}
+.opt{border:2px solid var(--line);border-radius:8px;padding:16px;background:var(--bg)}
+.opt.pick{border:3px solid var(--emd)}
+.opt .tag{font-size:14px;font-weight:600;color:var(--emd)}
+.opt.no .tag{color:var(--red)}
+.opt ul{padding-left:18px;margin:6px 0 0}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{font-size:14px}
+td.y{color:var(--emd);font-weight:700}td.n{color:var(--red);font-weight:700}
+.q{background:var(--ink);color:var(--bg)}
+.q code{color:inherit}
+@media(max-width:820px){.sim{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--soft);font-weight:400}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band top"><div class="in">
+<h1>Jak zapisywać strony drzewa, żeby awaria ich nie rozdarła</h1>
+<p>WAL ratuje transakcje, ale zakłada, że drzewo na dysku jest całe. Jedna zmiana w drzewie często dotyka kilku stron naraz. Jeśli awaria przerwie ich zapis w połowie, drzewo zostaje rozdarte i baza może stracić <b>stare</b> dane, bezpieczne od dawna.</p>
+<p>Decyzja: w jaki sposób zapisujemy strony, żeby to nigdy się nie zdarzyło.</p>
+<div class="rec">Rekomendacja: copy-on-write (wariant 1). Stara wersja drzewa zostaje nietknięta, dopóki nowa nie jest w całości na dysku.</div>
+</div></section>
+
+<nav class="band" style="padding-block:14px" aria-label="Sekcje"><div class="in nav">
+<a href="#problem">Problem na przykładzie</a><a href="#symulacja">Symulacja awarii</a><a href="#warianty">Warianty</a><a href="#porownanie">Porównanie</a><a href="#cow">Copy-on-write w szczegółach</a><a href="#otwarte">Dwie sprawy otwarte</a><a href="#decyzja">Twoja decyzja</a>
+</div></nav>
+
+<section class="band" id="problem"><div class="in">
+<h2>Problem na przykładzie: jeden nowy klucz zmienia trzy strony</h2>
+<p>Drzewo B+ trzyma klucze na <b>stronach</b> po 4 KB. Na górze jest <b>korzeń</b>, który mówi, na której stronie szukać danego klucza. Na dole są <b>liście</b> z właściwymi danymi. Na dysku leży jeszcze <b>superblock</b>: mała strona startowa, która mówi, gdzie jest korzeń.</p>
+<p>W przykładzie liść ma miejsce na 4 klucze. Wstawiamy klucz <code>BB</code> do liścia, który jest już pełny <code>[A B C D]</code>. Liść trzeba podzielić na dwa, a korzeń musi dostać wskaźnik do nowego liścia. Jedno <code>Put BB</code> zmienia więc trzy strony:</p>
+<figure>
+<svg viewBox="0 0 760 210" role="img" aria-label="Przed: korzeń wskazuje na liść A B C D i liść E F. Po wstawieniu BB: korzeń wskazuje na trzy liście: A B, BB C D oraz E F. Zmieniają się trzy strony.">
+<defs><marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g font-family="Schibsted Grotesk, sans-serif" font-size="14" fill="currentColor" stroke="currentColor">
+<text x="160" y="20" text-anchor="middle" stroke="none" font-weight="700">Przed</text>
+<rect x="110" y="34" width="100" height="36" rx="5" fill="none" stroke-width="2"/><text x="160" y="57" text-anchor="middle" stroke="none">korzeń (str. 1)</text>
+<rect x="20" y="130" width="140" height="40" rx="5" fill="none" stroke-width="2"/><text x="90" y="155" text-anchor="middle" stroke="none" font-weight="700">A B C D</text><text x="90" y="190" text-anchor="middle" stroke="none" font-size="12">str. 2 (pełna)</text>
+<rect x="190" y="130" width="110" height="40" rx="5" fill="none" stroke-width="2"/><text x="245" y="155" text-anchor="middle" stroke="none" font-weight="700">E F</text><text x="245" y="190" text-anchor="middle" stroke="none" font-size="12">str. 3</text>
+<line x1="150" y1="70" x2="95" y2="126" stroke-width="2" marker-end="url(#m)"/><line x1="170" y1="70" x2="240" y2="126" stroke-width="2" marker-end="url(#m)"/>
+<line x1="330" y1="105" x2="380" y2="105" stroke-width="3" marker-end="url(#m)"/><text x="355" y="95" text-anchor="middle" stroke="none" font-size="12">Put BB</text>
+<text x="570" y="20" text-anchor="middle" stroke="none" font-weight="700">Po</text>
+<rect x="510" y="34" width="120" height="36" rx="5" fill="#00a86b" stroke="none"/><text x="570" y="57" text-anchor="middle" stroke="none" fill="#04140d" font-weight="700">korzeń: 3 wskaźniki</text>
+<rect x="400" y="130" width="100" height="40" rx="5" fill="#00a86b" stroke="none"/><text x="450" y="155" text-anchor="middle" stroke="none" fill="#04140d" font-weight="700">A B</text>
+<rect x="520" y="130" width="110" height="40" rx="5" fill="#00a86b" stroke="none"/><text x="575" y="155" text-anchor="middle" stroke="none" fill="#04140d" font-weight="700">BB C D</text><text x="575" y="190" text-anchor="middle" stroke="none" font-size="12">nowa strona</text>
+<rect x="650" y="130" width="90" height="40" rx="5" fill="none" stroke-width="2"/><text x="695" y="155" text-anchor="middle" stroke="none" font-weight="700">E F</text><text x="695" y="190" text-anchor="middle" stroke="none" font-size="12">bez zmian</text>
+<line x1="555" y1="70" x2="455" y2="126" stroke-width="2" marker-end="url(#m)"/><line x1="570" y1="70" x2="575" y2="126" stroke-width="2" marker-end="url(#m)"/><line x1="585" y1="70" x2="690" y2="126" stroke-width="2" marker-end="url(#m)"/>
+</g></svg>
+<figcaption>Zielone strony trzeba zapisać na dysk. Dysk zapisuje je po jednej.</figcaption>
+</figure>
+<p>Teraz najgorszy scenariusz. Baza nadpisuje starą stronę 2 nową treścią <code>[A B]</code> i w tym momencie gaśnie prąd. Korzeń jeszcze nie wie o nowym liściu. Po restarcie drzewo ma klucze A, B, E, F. <b>C i D zniknęły</b>, choć zapisano je tydzień temu i od tygodnia nie było ich w dzienniku (wyczyścił go poprzedni checkpoint). WAL odtworzy <code>Put BB</code>, ale C i D nie ma skąd wziąć.</p>
+<p>To nie jest teoretyczny przypadek: dokładnie taki błąd udawany dysk z decyzji 0002 będzie wywoływał tysiące razy. Każdy z wariantów niżej to inny sposób, żeby się przed nim zabezpieczyć.</p>
+</div></section>
+
+<section class="band alt" id="symulacja"><div class="in">
+<h2>Symulacja: ten sam checkpoint w czterech wariantach</h2>
+<p>Stan wyjściowy jest taki sam dla wszystkich wariantów: na dysku stare drzewo, w dzienniku zatwierdzony rekord <code>Put BB</code> (numer LSN 7), w pamięci nowe drzewo. Teraz checkpoint zapisuje zmiany na dysk. Wybierz wariant, przechodź kroki i wciśnij awarię w dowolnym momencie: zwykłą, między krokami, albo w połowie zapisu, kiedy strona zostaje ucięta.</p>
+<div class="tabs" id="tabs" role="group" aria-label="Wariant"></div>
+<p id="vdesc"></p>
+<div class="sim">
+<div>
+<div class="btns"><button class="go" id="nx">Dalej</button><button id="rs">Od nowa</button></div>
+<div class="btns" style="margin-top:8px"><button class="kill" id="c1">Awaria teraz</button><button class="kill" id="c2">Awaria w połowie zapisu</button></div>
+<ol id="steps"></ol>
+</div>
+<div>
+<div class="area"><h3>Plik danych: strony (zielona ramka = część drzewa wskazanego przez superblock)</h3><div class="disk" id="pages"></div></div>
+<div class="area"><h3>Dwie kopie superblocku</h3><div class="disk" id="sbs"></div></div>
+<div class="area"><h3 id="xh">Dziennik WAL</h3><div class="disk" id="extra"></div></div>
+</div>
+</div>
+<div id="out"></div>
+<p style="font-size:15px;color:var(--soft)">Uproszczenie: zapis, który się skończył, uznajemy za trwały. Prawdziwy dysk bywa złośliwszy (gubi zapisy bez fsync, zmienia ich kolejność), i to sprawdzi udawany dysk z decyzji 0002.</p>
+</div></section>
+
+<section class="band" id="warianty"><div class="in">
+<h2>Cztery warianty, jeden problem</h2>
+<div class="opts" id="opts"></div>
+</div></section>
+
+<section class="band alt" id="porownanie"><div class="in">
+<h2>Porównanie</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Cecha</th><th>1: copy-on-write</th><th>2: nic przed checkpointem</th><th>2+: z podwójnym zapisem</th><th>3: kopie stron w WAL</th></tr></thead>
+<tbody id="tb"></tbody>
+</table></div>
+<p style="font-size:15px;color:var(--soft)">Rozmiary dotyczą przykładu z podziałem liścia. Przy zwykłym wstawieniu bez podziału copy-on-write zapisuje 2 strony (liść i korzeń, bo korzeń musi wskazać nowe miejsce liścia), a zapis w miejscu 1 stronę.</p>
+</div></section>
+
+<section class="band" id="cow"><div class="in">
+<h2>Copy-on-write w szczegółach: zasady, od których zależy poprawność</h2>
+<p>Idea w jednym zdaniu: <b>nigdy nie nadpisuj strony, z której korzysta ostatnie utrwalone drzewo</b>. Zmieniona strona idzie w wolne miejsce, jej rodzic też (bo musi wskazać nowe miejsce), i tak aż do korzenia. Nowe drzewo zaczyna obowiązywać w jednej chwili: kiedy na dysk trafi superblock z nowym korzeniem.</p>
+<ol>
+<li><b>Kolejność checkpointu:</b> nowe strony → <code>fsync</code> → superblock → <code>fsync</code> → dopiero wtedy czyszczenie dziennika. Pominięcie pierwszego <code>fsync</code> to klasyczny błąd: superblock mógłby wskazać strony, których nie ma. Udawany dysk ma go wyłapać.</li>
+<li><b>Dwie kopie superblocku, zapisywane na zmianę,</b> nigdy obie naraz. Każda ma numer generacji i sumę kontrolną. Po awarii wygrywa najnowsza cała kopia. Ucięta kopia nie szkodzi, bo druga pamięta poprzednie, całe drzewo.</li>
+<li><b>Superblock zapamiętuje numer LSN checkpointu.</b> Gdy awaria trafi po zapisie superblocku, a przed wyczyszczeniem dziennika, baza wie, że rekordy do LSN 7 są już w drzewie, i ich nie powtarza.</li>
+<li><b>Stare strony wolno ponownie wykorzystać dopiero po utrwaleniu nowego superblocku.</b> Wcześniej to one są „siatką bezpieczeństwa”. Pilnowanie, które strony są wolne, to najtrudniejsza część tego wariantu.</li>
+<li><b>Pełny cache nie wymusza checkpointu.</b> Zmienioną stronę można w każdej chwili wypchnąć z pamięci na nowe miejsce, bo nie dotyka to starego drzewa. Jeśli przed checkpointem przyjdzie awaria, takie strony są po prostu śmieciami do odzyskania.</li>
+<li><b>Odtwarzanie z dziennika powtarza zwykłe zapisy.</b> Warunek z decyzji 0004 sprawdzono przed zatwierdzeniem, więc przy odtwarzaniu nie sprawdza się go drugi raz.</li>
+</ol>
+<p><b>Po co nam w ogóle WAL, skoro LMDB i bbolt obywają się bez niego?</b> Te bazy przy każdym zatwierdzeniu kopiują ścieżkę stron i dwa razy robią <code>fsync</code>. U nas zatwierdzenie to jeden krótki dopisek do dziennika i jeden <code>fsync</code>. Kopiowanie stron odbywa się raz na checkpoint, dla wielu transakcji naraz. Do tego w dzienniku żyje „cel” transakcji z decyzji 0004.</p>
+<p><b>Koszty, uczciwie:</b> plik danych rośnie, bo stare strony czekają na zwolnienie, i od czasu do czasu warto go uporządkować. Każda zmiana kopiuje ścieżkę do korzenia (w drzewie o 3 poziomach to 3 strony zamiast 1), choć tylko raz na checkpoint. Numery stron się zmieniają, więc rodzice muszą być aktualizowani.</p>
+<p><b>Premia:</b> stara wersja drzewa istnieje dalej, póki jej nie zwolnimy. To prawie gotowa „migawka”, z której skorzysta odtwarzacz (pokaże drzewo przed i po), a w wersji 2 odnogi dla agentów: odnoga to po prostu drugi korzeń.</p>
+</div></section>
+
+<section class="band pink" id="otwarte"><div class="in">
+<h2>Dwie sprawy otwarte, do ustalenia przy formacie WAL</h2>
+<ul>
+<li><b>Gdzie żyje historia „celu”.</b> Checkpoint czyści dziennik, więc razem z nim znika cel każdej transakcji. Plan mówi, że cel zostaje w historii. Trzeba wybrać: albo historia celów żyje tylko w dzienniku zdarzeń dla odtwarzacza (decyzja 0003), albo baza trzyma ją osobno, na przykład jako zwykłe klucze w drzewie.</li>
+<li><b>Poprawka mojej wcześniejszej propozycji.</b> Proponowałem, żeby baza odmawiała startu, gdy zepsuty wpis leży w środku dziennika. To było błędne. Udawany dysk (i prawdziwy) może zapisać nieutrwalone wpisy w innej kolejności, więc dziura, a za nią poprawne wpisy, to normalny skutek awarii. Zasada brzmi: <b>czytaj do pierwszego złego wpisu i na nim skończ</b>. Odmowa startu tylko wtedy, gdy uszkodzone jest coś, co na pewno było już utrwalone.</li>
+</ul>
+</div></section>
+
+<section class="band q" id="decyzja"><div class="in">
+<h2>Twoja decyzja</h2>
+<p>Do wyboru są trzy działające warianty: <b>1</b> (copy-on-write), <b>2+</b> (nic przed checkpointem, z podwójnym zapisem) i <b>3</b> (kopie stron w WAL). Wariant 2 bez dodatku odpada, bo symulacja pokazuje, że gubi dane.</p>
+<p>Polecam <b>1</b>, z trzech powodów. Poprawność opiera się na jednej chwili (zapis superblocku), którą łatwo zrozumieć i przetestować. Dziennik zostaje prosty, razem z celem dla agentów. Stara wersja drzewa daje za darmo migawki dla odtwarzacza i odnogi w wersji 2. Cena to pilnowanie wolnych stron i rosnący plik.</p>
+</div></section>
+
+<script>
+{
+const $=i=>document.getElementById(i);
+const L=(...v)=>({k:'L',v}),R=(...c)=>({k:'R',c});
+const P=(id,o,t)=>({t,w:(d,torn)=>{d.pg[id]=torn?{torn:1}:o}});
+const SB=(i,o,t)=>({t,w:(d,torn)=>{d.sb[i]=torn?{torn:1}:o}});
+const F=(f,t)=>({t,sync:1,w:d=>{d[f]=1}});
+const TR={t:'Wyczyść dziennik WAL: checkpoint zakończony',sync:1,w:d=>{d.wal=[];d.img=[];d.dw={}}};
+const NEWSB={g:2,r:0,l:7};
+const V={
+cow:{n:'1: copy-on-write',d:'Nowe strony idą w wolne miejsca (5, 4, 6). Stare drzewo (1, 2, 3) zostaje nietknięte, dopóki superblock nie przełączy się na nowy korzeń.',
+ s:[P(5,L('A','B'),'Zapisz nowy liść [A B] na wolnej stronie 5'),P(4,L('BB','C','D'),'Zapisz nowy liść [BB C D] na wolnej stronie 4'),P(6,R(5,4,3),'Zapisz nowy korzeń (→5 →4 →3) na wolnej stronie 6'),F('ds','fsync pliku danych'),SB(1,{...NEWSB,r:6},'Zapisz kopię B superblocku: korzeń = 6, LSN 7'),F('ss','fsync'),TR,{t:'Oznacz stare strony 1 i 2 jako wolne do ponownego użycia',w:d=>{d.free=[1,2]}}]},
+inp:{n:'2: nic przed checkpointem',d:'Strony czekają w pamięci do checkpointu, a checkpoint nadpisuje je w miejscu: stronę 2, nową 4 i korzeń 1. Bez żadnego zabezpieczenia.',
+ s:[P(2,L('A','B'),'Nadpisz stronę 2 treścią [A B]'),P(4,L('BB','C','D'),'Zapisz nową stronę 4 [BB C D]'),P(1,R(2,4,3),'Nadpisz korzeń (str. 1): →2 →4 →3'),F('ds','fsync pliku danych'),SB(1,{...NEWSB,r:1},'Zapisz kopię B superblocku: LSN 7'),F('ss','fsync'),TR]},
+dw:{n:'2+: z podwójnym zapisem',d:'Jak wariant 2, ale najpierw wszystkie nowe strony trafiają do osobnego obszaru zapasowego. Dopiero gdy są tam całe i utrwalone, baza nadpisuje strony w miejscu. Po awarii obszar zapasowy naprawia drzewo.',
+ s:[{t:'Kopia zapasowa: nowa strona 2 [A B]',w:(d,t)=>{d.dw[2]=t?{torn:1}:L('A','B')}},{t:'Kopia zapasowa: nowa strona 4 [BB C D]',w:(d,t)=>{d.dw[4]=t?{torn:1}:L('BB','C','D')}},{t:'Kopia zapasowa: nowy korzeń 1',w:(d,t)=>{d.dw[1]=t?{torn:1}:R(2,4,3)}},F('dws','fsync obszaru zapasowego'),P(2,L('A','B'),'Nadpisz stronę 2 w miejscu'),P(4,L('BB','C','D'),'Zapisz stronę 4 w miejscu'),P(1,R(2,4,3),'Nadpisz korzeń 1 w miejscu'),F('ds','fsync pliku danych'),SB(1,{...NEWSB,r:1},'Zapisz kopię B superblocku: LSN 7'),F('ss','fsync'),TR]},
+fpi:{n:'3: kopie stron w WAL',d:'Przed nadpisaniem strony jej pełna nowa treść (4 KB) trafia do dziennika. Po awarii baza wgrywa strony z dziennika i drzewo znowu jest całe.',
+ s:[{t:'Dopisz do WAL pełną kopię nowej strony 2',w:(d,t)=>{d.img.push(t?{torn:1}:{id:2,o:L('A','B')})}},{t:'Dopisz do WAL pełną kopię strony 4',w:(d,t)=>{d.img.push(t?{torn:1}:{id:4,o:L('BB','C','D')})}},{t:'Dopisz do WAL pełną kopię korzenia 1',w:(d,t)=>{d.img.push(t?{torn:1}:{id:1,o:R(2,4,3)})}},F('is','fsync dziennika'),P(2,L('A','B'),'Nadpisz stronę 2 w miejscu'),P(4,L('BB','C','D'),'Zapisz stronę 4 w miejscu'),P(1,R(2,4,3),'Nadpisz korzeń 1 w miejscu'),F('ds','fsync pliku danych'),SB(1,{...NEWSB,r:1},'Zapisz kopię B superblocku: LSN 7'),F('ss','fsync'),TR]}};
+const WANT=['A','B','BB','C','D','E','F'];
+function fresh(){return{pg:{1:R(2,3),2:L('A','B','C','D'),3:L('E','F')},sb:[{g:1,r:1,l:0},{g:0,r:1,l:0}],wal:[{lsn:7,op:'Put BB'}],img:[],dw:{},free:[]}}
+function build(v,n,torn){const d=fresh();const s=V[v].s;for(let j=0;j<n;j++)s[j].w(d,false);if(torn&&s[n]&&!s[n].sync)s[n].w(d,true);return d}
+function pickSB(d){return d.sb.map((s,i)=>({...s,i})).filter(s=>!s.torn).sort((a,b)=>b.g-a.g)[0]}
+function walk(d,id,seen){const p=d.pg[id];if(!p)return{bad:`strona ${id} nie istnieje`};if(p.torn)return{bad:`strona ${id} jest ucięta (suma kontrolna się nie zgadza)`};seen.add(id);if(p.k==='L')return{keys:p.v};let k=[];for(const c of p.c){const r=walk(d,c,seen);if(r.bad)return r;k=k.concat(r.keys)}return{keys:k}}
+function recover(v,d0){
+  const d=structuredClone(d0),log=[];
+  if(v==='dw'){const ids=[2,4,1],ok=d.dws&&ids.every(i=>d.dw[i]&&!d.dw[i].torn);
+    if(ok){ids.forEach(i=>d.pg[i]=d.dw[i]);log.push('Obszar zapasowy jest kompletny i utrwalony: kopiuję z niego strony 2, 4 i 1 na ich miejsca. Ucięte lub niedokończone zapisy w miejscu zostają naprawione.')}
+    else if(Object.keys(d.dw).length)log.push('Obszar zapasowy jest niekompletny: pomijam go. Strony w miejscu nie były jeszcze ruszane, więc stare drzewo jest całe.')}
+  const sb=pickSB(d);
+  log.push(`Superblock: ${d.sb.some(s=>s.torn)?'jedna kopia ucięta, biorę drugą. ':''}Wybieram kopię ${'AB'[sb.i]} (generacja ${sb.g}): korzeń na stronie ${sb.r}, checkpoint do LSN ${sb.l}.`);
+  if(v==='fpi'&&d.img.length){const good=[];for(const x of d.img){if(x.torn){log.push('Kopia strony w dzienniku jest ucięta: tu kończy się dziennik.');break}good.push(x)}
+    if(sb.l>=7)log.push('Superblock mówi, że LSN 7 jest już w drzewie: kopii stron nie wgrywam.');
+    else if(d.is&&good.length===3){good.forEach(x=>d.pg[x.id]=x.o);log.push('Dziennik ma komplet utrwalonych kopii stron 2, 4 i 1: wgrywam je na miejsce.')}
+    else log.push('Kopie stron w dzienniku są niekompletne, a strony w miejscu nie były jeszcze ruszane: stare drzewo jest całe.')}
+  const seen=new Set(),r=walk(d,sb.r,seen);
+  if(r.bad){log.push(`Czytam drzewo od korzenia: ${r.bad}. <b>Drzewo jest nieczytelne, baza nie wstanie.</b>`);return{log,ok:false,keys:null}}
+  log.push(`Czytam drzewo od korzenia: klucze ${r.keys.join(', ')}.`);
+  let keys=[...r.keys];
+  if(d.wal.length&&sb.l<7){if(!keys.includes('BB'))keys.push('BB');log.push('Dziennik ma zatwierdzony rekord Put BB (LSN 7), nowszy niż checkpoint: odtwarzam go.')}
+  else if(d.wal.length)log.push('Rekord Put BB (LSN 7) jest już w drzewie według superblocku: pomijam go.');
+  keys.sort();const miss=WANT.filter(k=>!keys.includes(k));
+  log.push(miss.length?`<b>Wynik: ${keys.join(', ')}. Zniknęły ${miss.join(', ')}, czyli dane zatwierdzone dawno temu.</b>`:`<b>Wynik: ${keys.join(', ')}. Wszystkie dane na miejscu.</b>`);
+  return{log,ok:!miss.length,keys,seen}}
+let v='cow',i=0,crash=0;
+const tabs=$('tabs');
+tabs.innerHTML=Object.entries(V).map(([k,x])=>`<button data-v="${k}" aria-pressed="${k===v}">${x.n}</button>`).join('');
+tabs.onclick=e=>{const b=e.target.closest('button');if(!b)return;v=b.dataset.v;i=0;crash=0;draw()};
+const pgH=(id,p,cls)=>`<div class="pg ${cls}"><b>Strona ${id}</b>${p.torn?'<span>ucięta</span>':p.k==='R'?'<span>korzeń →'+p.c.join(' →')+'</span>':'<span>['+p.v.join(' ')+']</span>'}</div>`;
+function draw(){
+  tabs.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===v));
+  const s=V[v].s,d=build(v,i,crash===2);
+  $('vdesc').textContent=V[v].d;
+  $('steps').innerHTML=s.map((x,j)=>`<li class="${j<i?'done':j===i?(crash?(crash===2&&!x.sync?'cut':'now'):'now'):''}">${j+1}. ${x.t}${j===i&&crash===2&&!x.sync?' (przerwane w połowie)':''}${j===i&&crash===1?' (nie zdążył)':''}</li>`).join('');
+  const sb=pickSB(d),seen=new Set();walk(d,sb.r,seen);
+  $('pages').innerHTML=Object.keys(d.pg).map(Number).sort((a,b)=>a-b).map(id=>pgH(id,d.pg[id],d.pg[id].torn?'torn':seen.has(id)?'live':(d.free.includes(id)?'old':''))).join('');
+  $('sbs').innerHTML=d.sb.map((x,j)=>`<div class="pg ${x.torn?'torn':j===sb.i?'live':''}"><b>Kopia ${'AB'[j]}</b>${x.torn?'<span>ucięta</span>':`<span>gen ${x.g}, korzeń ${x.r}, LSN ${x.l}</span>`}</div>`).join('');
+  let ex=d.wal.map(w=>`<div class="pg"><b>LSN ${w.lsn}</b><span>${w.op}</span></div>`);
+  if(v==='fpi')ex=ex.concat(d.img.map(x=>x.torn?'<div class="pg torn"><b>Kopia strony</b><span>ucięta</span></div>':`<div class="pg"><b>Kopia strony ${x.id}</b><span>${x.o.k==='R'?'korzeń':'['+x.o.v.join(' ')+']'}</span></div>`));
+  $('extra').innerHTML=ex.join('')||'<div class="pg"><b>Pusty</b><span>—</span></div>';
+  if(v==='dw'){$('xh').textContent='Dziennik WAL i obszar zapasowy';$('extra').innerHTML+=Object.entries(d.dw).map(([id,p])=>pgH('zapas. '+id,p,p.torn?'torn':'')).join('')}else $('xh').textContent='Dziennik WAL';
+  $('nx').disabled=crash||i>=s.length;$('c1').disabled=!!crash;$('c2').disabled=!!crash||i>=s.length||!!s[i]?.sync;
+  const o=$('out');
+  if(!crash){o.className='';o.innerHTML=i>=s.length?'Checkpoint zakończony bez awarii. Wciśnij „Od nowa” i spróbuj awarii w innym miejscu.':'Krok '+(i+1)+' z '+s.length+'. Przejdź dalej albo wywołaj awarię.';return}
+  const r=recover(v,d);o.className=r.ok?'ok':'bad';
+  o.innerHTML='<b>Odzyskiwanie po ponownym uruchomieniu</b><ol>'+r.log.map(l=>`<li>${l}</li>`).join('')+'</ol>';
+}
+$('nx').onclick=()=>{i++;draw()};
+$('rs').onclick=()=>{i=0;crash=0;draw()};
+$('c1').onclick=()=>{crash=1;draw()};
+$('c2').onclick=()=>{crash=2;draw()};
+window.crashdbAll=()=>Object.keys(V).map(k=>{const res=[];for(let n=0;n<=V[k].s.length;n++)for(const t of[0,1]){if(t&&(!V[k].s[n]||V[k].s[n].sync))continue;res.push((t?'½':'')+n+':'+(recover(k,build(k,n,t)).ok?'ok':'X'))}return k+' '+res.join(' ')});
+
+const opts=[
+{k:'1',n:'Copy-on-write',tag:'polecam',pick:1,d:'Nigdy nie nadpisuj strony starego drzewa. Pisz nowe strony obok, a na końcu przełącz superblock na nowy korzeń.',p:['Stare drzewo zawsze całe: jedna chwila przełączenia','Dziennik zostaje prosty (Put, Delete, cel)','Migawki i odnogi dla agentów prawie za darmo','Pełny cache nie wymusza checkpointu'],m:['Trzeba pilnować wolnych stron','Plik rośnie, czasem trzeba go uporządkować','Każda zmiana kopiuje ścieżkę do korzenia'],w:'Tak robią LMDB i bbolt (bez dziennika, kopiują przy każdym zatwierdzeniu).'},
+{k:'2',n:'Nic przed checkpointem',tag:'sam nie wystarcza',no:1,d:'Zmienione strony czekają w pamięci, a checkpoint nadpisuje je w miejscu.',p:['Najprostszy w budowie'],m:['Awaria w trakcie checkpointu gubi stare dane (widać w symulacji)','Zmiany muszą mieścić się w pamięci: pełny cache wymusza checkpoint'],w:'Sam w sobie nie chroni drzewa. Potrzebuje dodatku, jak 2+.'},
+{k:'2+',n:'Z podwójnym zapisem',tag:'działa',d:'Jak 2, ale nowe strony najpierw trafiają do obszaru zapasowego. Z niego baza naprawia drzewo po awarii.',p:['Dziennik zostaje prosty','Numery stron się nie zmieniają','Plik nie rośnie'],m:['Każda strona zapisywana dwa razy','Pełny cache wymusza checkpoint','Odnogi dla agentów drogie'],w:'MySQL (InnoDB) ma podobny mechanizm „doublewrite”, choć używa go w nieco innym celu.'},
+{k:'3',n:'Pełne kopie stron w WAL',tag:'działa',d:'Przed nadpisaniem strony jej pełna treść idzie do dziennika. Po awarii baza wgrywa ją z dziennika.',p:['Strony można zapisywać w dowolnej chwili','Sprawdzony w dużej skali','Plik nie rośnie'],m:['Dziennik dużo większy (4 KB na stronę)','Odtwarzanie na poziomie stron jest bardziej złożone','Zmienia format WAL z decyzji 0003 i 0004','Odnogi dla agentów drogie'],w:'Tak robi PostgreSQL („full page writes”).'}];
+$('opts').innerHTML=opts.map(o=>`<div class="opt${o.pick?' pick':''}${o.no?' no':''}"><div class="tag">${o.k} · ${o.tag}</div><h3>${o.n}</h3><p style="margin:4px 0">${o.d}</p><b>Za:</b><ul>${o.p.map(x=>`<li>${x}</li>`).join('')}</ul><b>Przeciw:</b><ul>${o.m.map(x=>`<li>${x}</li>`).join('')}</ul><p style="font-size:15px;color:var(--soft);margin:8px 0 0">${o.w}</p></div>`).join('');
+const rows=[
+['Przetrwa awarię w trakcie zapisu stron','y:tak','n:nie','y:tak','y:tak'],
+['Zapisane bajty w przykładzie','3 strony (12 KB) + superblock','3 strony (12 KB)','6 stron (24 KB)','6 stron (24 KB), z tego połowa w dzienniku'],
+['Format WAL','prosty','prosty','prosty','dochodzą kopie stron'],
+['Pełny cache wymusza checkpoint','y:nie','n:tak','n:tak','y:nie'],
+['Plik danych rośnie','n:tak, wymaga sprzątania','y:nie','y:nie','y:nie'],
+['Migawki dla odtwarzacza i odnogi w wersji 2','y:tanie','n:drogie','n:drogie','n:drogie'],
+['Najtrudniejsza część','wolne strony','—','obszar zapasowy','odtwarzanie stron, numery LSN na stronach']];
+$('tb').innerHTML=rows.map(r=>`<tr><td>${r[0]}</td>${r.slice(1).map(c=>{const m=c.match(/^([yn]):(.*)$/);return m?`<td class="${m[1]}">${m[2]}</td>`:`<td>${c}</td>`}).join('')}</tr>`).join('');
+const h=self.claude?.hot;
+h?.snapshot(()=>({v,i,crash}));
+const start=d=>{if(d&&d.v&&V[d.v]){v=d.v;i=d.i|0;crash=d.crash|0}draw()};
+h?.ready?h.ready(start):start(h?.data);
+}
+</script>
+</body>
+</html>

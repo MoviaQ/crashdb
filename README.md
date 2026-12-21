@@ -8,4 +8,4 @@ Plan MVP: [docs/PLAN.md](docs/PLAN.md).
 
 ## Status
 
-Etap 0 — specyfikacja. Otwarta decyzja: sposób zapisu stron (copy-on-write / brak zapisu przed checkpointem / pełne obrazy stron w WAL).
+Etap 0 — specyfikacja. [Dokument projektu](docs/PROJEKT.md) zatwierdzony. Zadania: [KANBAN.md](KANBAN.md). Następne: szkielet i udawany dysk (etap 1).

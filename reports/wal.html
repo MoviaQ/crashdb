@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WAL: dziennik zapisów</title>
+<meta name="claude:search" content="Objaśnienie dziennika zapisów z wyprzedzeniem (WAL, write-ahead log) w małej bazie danych crashdb. Interaktywny przykład przelewu krok po kroku: dopisywanie rekordów, zatwierdzanie, awaria w dowolnym momencie i odzyskiwanie. Budowa rekordu, checkpoint i dlaczego sam dziennik nie wystarcza.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#04140d);--ink:light-dark(#111,#eaf5ef);--soft:light-dark(#555,#a9c4b6);--em:#00a86b;--emd:light-dark(#00875a,#3fd39a);--pink:light-dark(#ffd6e0,#4a2430);--pinkink:light-dark(#5c1027,#ffd6e0);--card:light-dark(#f4f7f5,#0b2219);--line:light-dark(#d5ddd8,#1e3a2e);--red:light-dark(#c8102e,#ff6b81);--t1:light-dark(#0a5cff,#7aa7ff);--t2:light-dark(#b25e00,#ffb35c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.in{max-width:1180px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,50px);line-height:1.05;font-weight:800;margin:0 0 16px}
+h2{font-size:clamp(24px,3vw,34px);line-height:1.1;font-weight:800;margin:0 0 14px}
+h3{font-size:17px;margin:0 0 8px}
+p,li{max-width:70ch}
+code{font-family:ui-monospace,Menlo,monospace;font-size:.9em;overflow-wrap:anywhere}
+.top{background:var(--em);color:#04140d}
+.top p{font-size:19px;margin:0 0 10px}
+.pink{background:var(--pink);color:var(--pinkink)}
+.nav{display:flex;gap:18px;flex-wrap:wrap;font-size:15px}.nav a{color:inherit}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px}
+.ana{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:10px}
+.ana div{background:#fff;color:#111;border-radius:8px;padding:14px 16px}
+/* przykład */
+.sim{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr);gap:12px;margin:16px 0}
+.box{background:var(--card);border:2px solid var(--line);border-radius:8px;padding:12px 14px}
+.box small{color:var(--soft);display:block;font-size:14px;line-height:1.35;margin-bottom:8px}
+.rec{display:inline-flex;gap:6px;align-items:center;padding:5px 9px;margin:3px;border-radius:5px;font-size:14px;font-weight:600;border:2px solid var(--c);color:var(--c);background:var(--bg)}
+.rec.sync{background:var(--c);color:var(--bg)}
+.rec.torn{border-style:dashed;border-color:var(--red);background:var(--pink);color:var(--pinkink)}
+.kv{display:flex;gap:10px;flex-wrap:wrap}
+.kv span{background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:6px 12px;font-weight:700;font-size:18px}
+.told{margin-top:10px;font-size:15px}
+.btns{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button{font:inherit;font-size:16px;font-weight:600;min-height:44px;padding:8px 14px;border-radius:6px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);cursor:pointer}
+button.go{background:var(--emd);border-color:var(--emd);color:var(--bg)}
+button.kill{background:var(--ink);color:var(--bg)}
+button:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+button:disabled{opacity:.4;cursor:default}
+#step{font-weight:600;color:var(--soft);font-size:15px}
+#say{margin-top:14px;padding:14px 16px;border-radius:6px;background:var(--card);border:2px solid var(--line);min-height:56px}
+#rec{margin-top:12px;padding:14px 16px;border-radius:6px;border:2px solid var(--red);background:var(--pink);color:var(--pinkink)}
+#rec ol{margin:6px 0 0;padding-left:20px}
+#rec[hidden]{display:none}
+/* rekord */
+.bar{display:flex;flex-wrap:wrap;border:2px solid var(--ink);border-radius:6px;overflow:hidden;margin:14px 0}
+.bar div{padding:10px 8px;border-right:2px solid var(--ink);font-weight:700;font-size:15px;text-align:center;flex:1 1 auto}
+.bar div:last-child{border-right:0}
+.bar .k{flex-grow:3;background:var(--card)}.bar .c{background:var(--em);color:#04140d}.bar .g{background:var(--pink);color:var(--pinkink);border-style:dashed}
+dl{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr);gap:8px 18px;margin:0}
+dt{font-weight:700}dd{margin:0}
+.steps{counter-reset:s;list-style:none;padding:0;display:grid;gap:10px}
+.steps li{display:grid;grid-template-columns:44px minmax(0,1fr);gap:12px;align-items:start;max-width:none}
+.steps li::before{counter-increment:s;content:counter(s);display:grid;place-items:center;width:36px;height:36px;border-radius:50%;background:var(--emd);color:var(--bg);font-weight:800}
+.q{background:var(--ink);color:var(--bg)}
+@media(max-width:820px){.sim{grid-template-columns:minmax(0,1fr)}.two,.ana{grid-template-columns:minmax(0,1fr)}dl{grid-template-columns:minmax(0,1fr)}dd{margin-bottom:8px}}
+</style>
+</head>
+<body>
+
+<section class="band top"><div class="in">
+<h1>WAL: najpierw zapisz w zeszycie, potem zmieniaj księgę</h1>
+<p><b>WAL</b> (write-ahead log, dziennik zapisów z wyprzedzeniem) to osobny plik, do którego baza <b>dopisuje na końcu</b> każdą zmianę, <b>zanim</b> zmieni właściwe dane. Po awarii baza czyta ten dziennik i odtwarza wszystko, co zdążyła zatwierdzić.</p>
+<p>Na WAL opiera się obietnica crashdb. Słowo „zatwierdzone” znaczy w niej: „zapis jest w dzienniku i dziennik leży fizycznie na dysku”.</p>
+</div></section>
+
+<nav class="band" style="padding-block:14px" aria-label="Sekcje"><div class="in nav">
+<a href="#analogia">Analogia</a><a href="#przyklad">Przykład do klikania</a><a href="#rekord">Z czego składa się rekord</a><a href="#checkpoint">Checkpoint</a><a href="#luka">Czego WAL sam nie załatwia</a><a href="#agenci">Związek z pytaniem 3</a>
+</div></nav>
+
+<section class="band" id="analogia"><div class="in">
+<h2>Analogia: księgowy z zeszytem</h2>
+<div class="two">
+<div>
+<p>Księgowy prowadzi grubą <b>księgę</b>: posortowane konta, każde na swojej stronie. Jeden przelew zmienia dwie strony w różnych miejscach księgi, a gdy strona się zapełni, trzeba ją rozdzielić na dwie i poprawić spis treści.</p>
+<p>Jeśli ktoś mu przerwie w połowie, księga zostaje w stanie „pół na pół”: na jednym koncie odjęte, na drugim nie dodane. Po samej księdze nie da się poznać, co miało się stać.</p>
+<p>Dlatego księgowy ma też <b>zeszyt</b>. Zanim dotknie księgi, zapisuje w nim jedną linijkę: „przelew 30 z A do B”. Do zeszytu tylko dopisuje na końcu, a to szybkie i proste. Po przerwie czyta zeszyt i dokańcza to, co tam stoi.</p>
+</div>
+<div class="ana">
+<div><h3>Księga = drzewo B+</h3>Właściwe dane, rozrzucone po stronach 4 KB w pliku <code>data.db</code>. Zmiana jednego klucza może dotknąć kilku stron.</div>
+<div><h3>Zeszyt = WAL</h3>Plik <code>data.wal</code>. Rekordy tylko dopisywane na końcu, nigdy poprawiane w środku.</div>
+<div><h3>„Zatwierdzone” = podpis w zeszycie</h3>Rekord <code>Commit</code> utrwalony przez <code>fsync</code>. Bez podpisu transakcja się nie liczy.</div>
+<div><h3>Przepisanie zeszytu = checkpoint</h3>Co jakiś czas wszystko trafia do księgi, a zeszyt zaczyna się od czystej kartki.</div>
+</div>
+</div>
+</div></section>
+
+<section class="band" id="przyklad" style="background:var(--card)"><div class="in">
+<h2>Przykład do klikania: dwa przelewy i awaria w dowolnym momencie</h2>
+<p>Konto A ma 100, konto B ma 0. Transakcja T1 przelewa 30 z A do B, transakcja T2 kolejne 20. Klikaj „Dalej” i w dowolnej chwili wciśnij „Awaria teraz”.</p>
+<div class="btns"><button class="go" id="nx">Dalej</button><button class="kill" id="cr">Awaria teraz</button><button id="rs">Od nowa</button><span id="step"></span></div>
+<div id="say"></div>
+<div class="sim">
+<div class="box" style="background:var(--bg)"><h3>Dziennik WAL (plik)</h3><small>Wypełniony rekord jest utrwalony przez fsync. Pusty w środku leży jeszcze w buforze systemu.</small><div id="wal"></div></div>
+<div class="box" style="background:var(--bg)"><h3>Drzewo w pamięci</h3><small>Aktualny stan, z którego czytają zapytania.</small><div class="kv" id="mem"></div></div>
+<div class="box" style="background:var(--bg)"><h3>Drzewo na dysku</h3><small>Stan z ostatniego checkpointu.</small><div class="kv" id="disk"></div><div class="told" id="told"></div></div>
+</div>
+<div id="rec" hidden></div>
+<p style="font-size:15px;color:var(--soft)">Uproszczony model: przy awarii ostatni nieutrwalony rekord zostaje ucięty w połowie, a wcześniejsze nieutrwalone zdążyły trafić na dysk. W rzeczywistości bywa różnie, i właśnie to sprawdza udawany dysk z decyzji 0002.</p>
+</div></section>
+
+<section class="band" id="rekord"><div class="in">
+<h2>Z czego składa się jeden rekord</h2>
+<p>Każda linijka w zeszycie ma stały układ, żeby po awarii dało się ją odczytać i sprawdzić, czy jest cała.</p>
+<div class="bar" role="img" aria-label="Rekord WAL: długość, LSN, numer transakcji, typ, klucz i wartość, opcjonalny cel, CRC">
+<div>Długość</div><div>LSN</div><div>Transakcja</div><div>Typ</div><div class="k">Klucz i wartość</div><div class="g">Cel?</div><div class="c">CRC</div>
+</div>
+<dl>
+<dt>Długość</dt><dd>Ile bajtów ma rekord. Dzięki temu wiadomo, gdzie zaczyna się następny.</dd>
+<dt>LSN</dt><dd>Numer kolejny rekordu w całym dzienniku (log sequence number). Mówi, co było pierwsze.</dd>
+<dt>Transakcja</dt><dd>Do której transakcji należy rekord, np. T1.</dd>
+<dt>Typ</dt><dd><code>Begin</code>, <code>Put</code> (zapisz), <code>Delete</code> (usuń), <code>Commit</code> (zatwierdź), <code>Abort</code> (wycofaj), <code>Checkpoint</code>.</dd>
+<dt>Klucz i wartość</dt><dd>Czego dotyczy zmiana, np. <code>A = 70</code>.</dd>
+<dt>Cel (do decyzji)</dt><dd>Jedno zdanie „po co” od agenta. Tego pola dotyczy pytanie 3.</dd>
+<dt>CRC</dt><dd>Suma kontrolna: liczba wyliczona z całego rekordu. Po awarii liczymy ją ponownie. Jeśli się nie zgadza, rekord jest ucięty albo zepsuty, a w tym miejscu kończy się dziennik.</dd>
+</dl>
+</div></section>
+
+<section class="band pink" id="checkpoint"><div class="in">
+<h2>Checkpoint: dlaczego zeszyt nie rośnie w nieskończoność</h2>
+<p>Gdyby dziennik tylko rósł, odzyskiwanie po awarii trwałoby coraz dłużej, a plik zająłby cały dysk. Dlatego co jakiś czas, między transakcjami, baza robi checkpoint:</p>
+<ol class="steps">
+<li>Zapisuje wszystkie zmienione strony drzewa do <code>data.db</code>.</li>
+<li>Wykonuje <code>fsync</code>, żeby strony fizycznie trafiły na dysk.</li>
+<li>Zapisuje nowy superblock, czyli stronę startową, która mówi, gdzie jest korzeń drzewa.</li>
+<li>Znowu <code>fsync</code>.</li>
+<li>Dopiero teraz czyści dziennik. Kolejność ma znaczenie: dziennik znika ostatni.</li>
+</ol>
+</div></section>
+
+<section class="band" id="luka"><div class="in">
+<h2>Czego WAL sam nie załatwia: tego dotyczy krok 3</h2>
+<p>Odzyskiwanie ma jedno ukryte założenie: drzewo na dysku jest <b>całe i spójne</b>, przynajmniej w wersji z ostatniego checkpointu. Dopiero na takie drzewo nakładamy zmiany z dziennika.</p>
+<p>A co, jeśli awaria trafi <b>w trakcie checkpointu</b> albo w chwili, gdy baza zapisuje stronę drzewa na dysk? Wtedy część stron jest nowa, część stara, a jedna może być ucięta w połowie. Spis treści wskazuje na stronę, której nie ma. Dziennik mówi „przelew 30 z A do B”, ale nie ma gdzie go wpisać, bo sama księga jest rozdarta.</p>
+<p>Krok 3 to wybór sposobu, w jaki baza zapisuje strony drzewa, żeby drzewo na dysku nigdy nie było rozdarte. Plan wymienia trzy warianty: <b>copy-on-write</b> (nigdy nie nadpisuj starej strony, pisz nową obok), <b>nic nie zapisuj przed checkpointem</b> oraz <b>pełne kopie stron w dzienniku</b>. Rozpiszę je osobno, tak jak tę stronę. Jedną rzecz widać już teraz: drugi wariant sam w sobie nie chroni przed awarią w środku checkpointu, bo checkpoint i tak nadpisuje strony w miejscu.</p>
+</div></section>
+
+<section class="band q" id="agenci"><div class="in">
+<h2>Związek z pytaniem 3 o agentów</h2>
+<p>Pytałem, czy <b>cel</b> (jedno zdanie „po co”) i <b>warunek</b> („zmień, tylko jeśli obecna wartość to X”) mają wejść do MVP. Teraz widać, gdzie by siedziały:</p>
+<ul>
+<li><b>Cel</b> to dodatkowe pole w rekordzie <code>Begin</code> albo <code>Commit</code>. Jeśli przewidzimy je od razu, format dziennika nie zmieni się później, a odtwarzacz pokaże przy każdej transakcji, po co ją zrobiono.</li>
+<li><b>Warunek</b> nie trafia do dziennika. Baza sprawdza go przed dopisaniem rekordu, a gdy się nie zgadza, nic nie dopisuje i wyjaśnia dlaczego.</li>
+</ul>
+</div></section>
+
+<script>
+{
+const S=[
+{t:'Start. Konto A ma 100, B ma 0. Dziennik jest pusty, drzewo na dysku pochodzi z ostatniego checkpointu.'},
+{r:['T1','Begin'],t:'T1 się zaczyna. Do dziennika trafia rekord Begin. Drzewa jeszcze nie ruszamy.'},
+{r:['T1','Put','A=70'],t:'Rekord „A = 70” dopisany na końcu dziennika. Jeszcze nie utrwalony: leży w buforze systemu.'},
+{r:['T1','Put','B=30'],t:'Rekord „B = 30” dopisany.'},
+{r:['T1','Commit'],sync:1,ok:'T1',t:'Commit i fsync: cały dziennik fizycznie na dysku. Dopiero teraz baza odpowiada „T1 zatwierdzona”.'},
+{ap:'T1',t:'Zmiany T1 trafiają do drzewa w pamięci. Zapytania widzą już A = 70, B = 30. Drzewo na dysku jest wciąż stare, i to jest w porządku.'},
+{r:['T2','Begin'],t:'T2 się zaczyna: kolejny przelew, 20 z A do B.'},
+{r:['T2','Put','A=50'],t:'Rekord „A = 50” dopisany. T2 jeszcze nie zatwierdzona.'},
+{r:['T2','Put','B=50'],t:'Rekord „B = 50” dopisany.'},
+{r:['T2','Commit'],sync:1,ok:'T2',t:'Commit i fsync. T2 zatwierdzona.'},
+{ap:'T2',t:'Zmiany T2 w drzewie w pamięci: A = 50, B = 50.'},
+{ck:1,t:'Checkpoint: drzewo zapisane na dysk, dziennik wyczyszczony. Zeszyt zaczyna się od czystej kartki.'}];
+const $=i=>document.getElementById(i);
+let i=0,dead=false;
+function state(n){
+  let wal=[],mem={A:100,B:0},disk={A:100,B:0},told=[];
+  for(let j=1;j<=n;j++){const s=S[j];
+    if(s.r){wal.push({x:s.r[0],k:s.r[1],kv:s.r[2],sync:false});if(s.sync)wal.forEach(w=>w.sync=true)}
+    if(s.ok)told.push(s.ok);
+    if(s.ap)wal.filter(w=>w.x===s.ap&&w.kv).forEach(w=>{const[k,v]=w.kv.split('=');mem[k]=+v});
+    if(s.ck){disk={...mem};wal=[]}}
+  return{wal,mem,disk,told};
+}
+const col=x=>x==='T1'?'var(--t1)':'var(--t2)';
+const recH=w=>`<span class="rec${w.torn?' torn':w.sync?' sync':''}" style="--c:${col(w.x)}">${w.x} ${w.k}${w.kv?' '+w.kv:''}${w.torn?' (ucięty)':''}</span>`;
+const kvH=o=>Object.entries(o).map(([k,v])=>`<span>${k} = ${v}</span>`).join('');
+function draw(){
+  const st=state(i);
+  if(dead){const u=st.wal.filter(w=>!w.sync);if(u.length)u[u.length-1].torn=true}
+  $('wal').innerHTML=st.wal.map(recH).join('')||'<small>Pusty.</small>';
+  $('mem').innerHTML=dead?'<small>Pamięć wyczyszczona przez awarię.</small>':kvH(st.mem);
+  $('disk').innerHTML=kvH(st.disk);
+  $('told').innerHTML='Użytkownik usłyszał „zatwierdzone” dla: <b>'+(st.told.join(', ')||'nic')+'</b>';
+  $('say').innerHTML=dead?'<b>Awaria.</b> Program i jego pamięć zniknęły. Zostały tylko pliki na dysku. Niżej: co robi baza przy ponownym uruchomieniu.':S[i].t;
+  $('step').textContent=`Krok ${i} z ${S.length-1}`;
+  $('nx').disabled=dead||i>=S.length-1;$('cr').disabled=dead;
+  const R=$('rec');R.hidden=!dead;if(dead)R.innerHTML=recover(st);
+}
+function recover(st){
+  const L=[`Wczytuję drzewo z dysku (ostatni checkpoint): ${Object.entries(st.disk).map(([k,v])=>k+' = '+v).join(', ')}.`];
+  const ok=[];let good=[];
+  if(!st.wal.length)L.push('Dziennik jest pusty: nie ma czego odtwarzać.');
+  for(const w of st.wal){
+    if(w.torn){L.push(`Rekord „${w.x} ${w.k}${w.kv?' '+w.kv:''}” jest ucięty: CRC się nie zgadza. Tu kończy się dziennik, resztę odrzucam.`);break}
+    good.push(w);if(w.k==='Commit')ok.push(w.x)}
+  const tx=[...new Set(good.map(w=>w.x))];
+  const res={...st.disk};
+  for(const x of tx){
+    if(ok.includes(x)){good.filter(w=>w.x===x&&w.kv).forEach(w=>{const[k,v]=w.kv.split('=');res[k]=+v});L.push(`${x} ma Commit, więc odtwarzam jej zmiany.`)}
+    else L.push(`${x} nie ma Commit, więc ją pomijam, jakby jej nie było.`)}
+  const miss=st.told.filter(x=>!ok.includes(x)&&!(st.wal.length===0));
+  L.push(`Wynik: <b>${Object.entries(res).map(([k,v])=>k+' = '+v).join(', ')}</b>. Suma A + B = ${res.A+res.B}, więc żadne pieniądze nie zginęły ani nie powstały z niczego.`);
+  L.push(miss.length?`Utracono zatwierdzone: ${miss.join(', ')}. To byłby błąd.`:'Każda transakcja, którą baza zatwierdziła, jest na miejscu. Obietnica dotrzymana.');
+  return '<b>Odzyskiwanie po ponownym uruchomieniu</b><ol>'+L.map(l=>`<li>${l}</li>`).join('')+'</ol>';
+}
+$('nx').onclick=()=>{if(i<S.length-1){i++;draw()}};
+$('cr').onclick=()=>{dead=true;draw()};
+$('rs').onclick=()=>{i=0;dead=false;draw()};
+const h=self.claude?.hot;
+h?.snapshot(()=>({i,dead}));
+const start=d=>{if(d&&typeof d.i==='number'){i=d.i;dead=!!d.dead}draw()};
+h?.ready?h.ready(start):start(h?.data);
+}
+</script>
+</body>
+</html>
