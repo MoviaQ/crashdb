@@ -4,6 +4,7 @@
 *.mark
 # Rust
 /target/
+mutants.out*/
 # Python
 __pycache__/
 # frontend

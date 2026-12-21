@@ -347,3 +347,62 @@ fn rejects_swapped_magic_and_checks_page_body_size() {
         Err(FormatError::InvalidMagic { kind: "strona" })
     );
 }
+
+#[test]
+fn error_messages_name_the_cause() {
+    let magic = FormatError::InvalidMagic { kind: "strona" };
+    let version = FormatError::UnsupportedVersion {
+        found: 2,
+        supported: 1,
+    };
+    let cases = [
+        (
+            FormatError::InvalidLength {
+                kind: "strona",
+                expected: 4096,
+                actual: 5,
+            },
+            "nieprawidłowa długość (strona): oczekiwano 4096 B, otrzymano 5 B",
+        ),
+        (magic.clone(), "nieprawidłowy znacznik początku (strona)"),
+        (
+            FormatError::ChecksumMismatch {
+                expected: 0xAB,
+                actual: 1,
+            },
+            "niezgodna suma kontrolna: oczekiwano 0x000000ab, otrzymano 0x00000001",
+        ),
+        (
+            version.clone(),
+            "nieobsługiwana wersja formatu: 2 (obsługiwana: 1)",
+        ),
+        (
+            FormatError::InvalidPageType { raw: 9 },
+            "nieznany typ strony: 9",
+        ),
+        (
+            FormatError::InvalidSetting {
+                name: "require_goal",
+                raw: 2,
+            },
+            "nieprawidłowa wartość ustawienia require_goal: 2",
+        ),
+        (
+            FormatError::NonZeroReserved {
+                kind: "superblock",
+                offset: 80,
+            },
+            "niezerowy bajt zarezerwowany (superblock) na pozycji 80",
+        ),
+        (
+            FormatError::NoValidSuperblock {
+                slot_a: Box::new(magic),
+                slot_b: Box::new(version),
+            },
+            "oba superblocki są uszkodzone: A=(nieprawidłowy znacznik początku (strona)), B=(nieobsługiwana wersja formatu: 2 (obsługiwana: 1))",
+        ),
+    ];
+    for (error, message) in cases {
+        assert_eq!(error.to_string(), message);
+    }
+}
