@@ -29,7 +29,7 @@ Ubuntu i macOS:
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-targets --all-features --locked
+cargo test --workspace --all-features --locked
 ```
 
 Przed commitem możesz poprawić formatowanie przez `cargo fmt --all`.
