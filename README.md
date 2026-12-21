@@ -8,4 +8,4 @@ Plan MVP: [docs/PLAN.md](docs/PLAN.md).
 
 ## Status
 
-Etap 0 — specyfikacja. [Dokument projektu](docs/PROJEKT.md) zatwierdzony. Zadania: [KANBAN.md](KANBAN.md). Następne: szkielet i udawany dysk (etap 1).
+Etap 1 — szkielet silnika w Ruście i CI. [Dokument projektu](docs/PROJEKT.md) zatwierdzony. Zadania: [KANBAN.md](KANBAN.md). Następne: bramka dyskowa (CD-002) i format strony (CD-004).
