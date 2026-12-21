@@ -283,12 +283,15 @@ impl Changes {
         }
         let (left, right) = split_in_half(entries);
         let mut right = right.to_vec();
-        let mut separator = Vec::new();
-        if let Some((key, _)) = right.first_mut() {
-            separator.extend_from_slice(key);
-            if page_type == PageType::Internal {
-                *key = &[];
-            }
+        let Some((first_key, _)) = right.first_mut() else {
+            return Err(TreeError::CorruptPage {
+                page_id,
+                reason: "wpisu nie da się zmieścić na żadnej stronie",
+            });
+        };
+        let separator = first_key.to_vec();
+        if page_type == PageType::Internal {
+            *first_key = &[];
         }
         let right_id = self.allocate()?;
         self.pages.push(build(page_type, page_id, left)?);
@@ -582,6 +585,22 @@ mod tests {
         tree.insert(&[0], &[0; PAGE_BODY_SIZE / 4 - 6]).unwrap();
         assert_eq!(tree.pages.len(), 3);
         tree.check().unwrap();
+    }
+
+    #[test]
+    fn entry_larger_than_a_page_is_refused() {
+        let mut changes = Changes {
+            pages: Vec::new(),
+            next_page_id: 1,
+        };
+        let result = changes.write(PageType::Leaf, 0, &[(b"a", &[0; PAGE_BODY_SIZE])]);
+        assert_eq!(
+            result.err(),
+            Some(TreeError::CorruptPage {
+                page_id: 0,
+                reason: "wpisu nie da się zmieścić na żadnej stronie"
+            })
+        );
     }
 
     #[test]

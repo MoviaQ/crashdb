@@ -179,7 +179,7 @@ pub(crate) fn split_in_half<'e, 'a>(
             below_half
         })
         .count();
-    entries.split_at_checked(left_len).unwrap_or((entries, &[]))
+    entries.split_at(left_len)
 }
 
 #[cfg(test)]
