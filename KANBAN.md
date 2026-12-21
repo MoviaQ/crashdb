@@ -17,9 +17,7 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
-|---|---|---|---|---|
-| CD-004 | [Format strony i superblocku](docs/tasks.md#cd-004) | 1 | 🟡 Średnie | Antigravity |
+Brak.
 
 ## Gotowe do wzięcia
 
@@ -92,6 +90,7 @@ Następne po przyjęciu CD-001: CD-002 i CD-004 (etap 1). Decyzje CD-009 i CD-02
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
 | CD-001 | [Szkielet projektu w Ruście i CI](docs/tasks.md#cd-001) | OpenCode | PR #2. Commity: `2db732d` (przejęcie), `0e5e385` (szkielet), `91b7ae7` (poprawki po przeglądzie). Workspace: `crates/crashdb` (biblioteka silnika) i `crates/crashdb-cli` (program); CI na Ubuntu i macOS; `AGENTS.md`. Sprawdzone na macOS: `cargo fmt --all --check` — OK; `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` — OK, 0 ostrzeżeń; `cargo test --workspace --all-features --locked` — 1/1 + 0 doctestów; celowo zepsuty test — `cargo test` kończy się kodem 101, po przywróceniu 1/1; `cargo run --quiet --locked -p crashdb-cli` — `crashdb 0.1.0`. CI GitHub Actions: zielone na Ubuntu i macOS. Nie sprawdzono lokalnie na Linuksie (sprawdza to CI). |
+| CD-004 | [Format strony i superblocku](docs/tasks.md#cd-004) | Antigravity | Gałąź `cd-004-format-strony-i-superblocku`, commit `a254674`. Moduły `checksum` (CRC32C, bez zewnętrznych zależności) i `format` (strona 4096 B, superblock 4096 B, `select_superblock`, odmowa przy nieznanej wersji formatu). Sprawdzone na macOS: `cargo fmt --all --check` — OK; `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` — OK, 0 ostrzeżeń; `cargo test --workspace --all-features --locked` — 15/15 (3 unit testy `checksum`, 11 testów integracyjnych `format`, w tym zmiana każdego pojedynczego bitu w stronie i superblocku, 1 test CLI) + 0 doctestów. Nie sprawdzono: CI na Linuksie i macOS (brak push/PR), pełny fuzzing poza 200 losowymi buforami. |
 
 ## Gotowe
 
