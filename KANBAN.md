@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
+|---|---|---|---|---|
+| CD-005 | [Drzewo B+: zapis, odczyt, skan](docs/tasks.md#cd-005) | 1 | 🔴 Trudne | Claude Code |
 
 ## Gotowe do wzięcia
 
@@ -36,7 +38,6 @@ Następne po przyjęciu CD-001: CD-002 i CD-004 (etap 1). Decyzje CD-009 i CD-02
 |---|---|---|---|
 | CD-002 | [Bramka dyskowa i prawdziwy plik](docs/tasks.md#cd-002) | 🟡 Średnie | CD-001 |
 | CD-003 | [Udawany dysk](docs/tasks.md#cd-003) | 🔴 Trudne | CD-002 |
-| CD-005 | [Drzewo B+: zapis, odczyt, skan](docs/tasks.md#cd-005) | 🔴 Trudne | CD-004 |
 | CD-006 | [Copy-on-write, checkpoint i ponowne otwarcie](docs/tasks.md#cd-006) | 🔴 Trudne | CD-003, CD-005 |
 | CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | 🟡 Średnie | CD-006 |
 
