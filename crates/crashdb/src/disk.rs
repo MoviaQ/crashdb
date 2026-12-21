@@ -416,4 +416,63 @@ mod tests {
         let err = file.read_exact_at(0, &mut too_long).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
     }
+
+    struct FlakyReadFile {
+        data: Vec<u8>,
+        interrupts_left: std::cell::Cell<usize>,
+        oversize: bool,
+    }
+
+    impl DiskFile for FlakyReadFile {
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+            if self.oversize {
+                return Ok(buf.len() + 1);
+            }
+            let left = self.interrupts_left.get();
+            if left > 0 {
+                self.interrupts_left.set(left - 1);
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            let start = usize::try_from(offset).unwrap_or(self.data.len());
+            let n = buf.len().min(self.data.len().saturating_sub(start));
+            buf[..n].copy_from_slice(&self.data[start..start + n]);
+            Ok(n)
+        }
+
+        fn write_at(&mut self, _offset: u64, _buf: &[u8]) -> io::Result<()> {
+            unimplemented!()
+        }
+
+        fn sync(&mut self) -> io::Result<()> {
+            unimplemented!()
+        }
+
+        fn set_len(&mut self, _len: u64) -> io::Result<()> {
+            unimplemented!()
+        }
+
+        fn len(&self) -> io::Result<u64> {
+            Ok(self.data.len() as u64)
+        }
+    }
+
+    #[test]
+    fn read_exact_at_retries_interrupted_and_rejects_oversize() {
+        let interrupted = FlakyReadFile {
+            data: b"retry".to_vec(),
+            interrupts_left: std::cell::Cell::new(2),
+            oversize: false,
+        };
+        let mut buf = [0u8; 5];
+        interrupted.read_exact_at(0, &mut buf).unwrap();
+        assert_eq!(&buf, b"retry");
+
+        let oversize = FlakyReadFile {
+            data: b"retry".to_vec(),
+            interrupts_left: std::cell::Cell::new(0),
+            oversize: true,
+        };
+        let err = oversize.read_exact_at(0, &mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
 }
