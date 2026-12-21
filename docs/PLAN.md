@@ -65,44 +65,8 @@ Silnik Rust + CLI
             └── Bramka dyskowa: prawdziwy plik albo udawany dysk w testach
 ```
 
-### Pliki danych
-
-- `data.db` — strony drzewa B+ i superblock.
-- `data.wal` — rekordy dziennika od ostatniego checkpointu.
-- `data.mark` — znacznik „potwierdzone do transakcji N”, dwie kopie z CRC ([decyzja 0008](decisions/0008-uszkodzony-dziennik-i-znacznik-potwierdzenia.md)).
-
-### Strona
-
-Nagłówek strony: typ (wewnętrzna, liść), identyfikator, liczba wpisów, generacja, CRC.
-
-Superblock: identyfikator korzenia, liczba stron, numer ostatniej transakcji i LSN checkpointu, generacja, ustawienia bazy, identyfikator dziennika. Dwie kopie z CRC, zapisywane na zmianę — po awarii wybierana poprawna z wyższą generacją.
-
-Zapis stron: copy-on-write ([decyzja 0005](decisions/0005-zapis-stron-copy-on-write.md)). Strona używana przez zapisany superblock nigdy nie jest nadpisywana; zmiana przepisuje ścieżkę od liścia do korzenia na nowe strony.
-
-### WAL
-
-Rekord: długość, LSN, identyfikator transakcji, typ (`Begin`, `Put`, `Delete`, `Commit`), klucz i wartość, CRC całego rekordu. `Begin` niesie też cel transakcji i pole „potwierdzone do N” (decyzja 0011) ([decyzja 0007](decisions/0007-cel-w-begin-i-ustawienie-wymagaj-celu.md)).
-
-Zasada: rekordy transakcji i `Commit` trafiają na dysk przez `fsync`, zanim transakcja zostanie uznana za zatwierdzoną.
-
-### Semantyka transakcji MVP
-
-1. Transakcja zbiera operacje w pamięci. Do WAL trafiają dopiero przy zatwierdzaniu, więc porzucona nie zostawia tam śladu.
-2. Po `Commit` i `fsync` WAL operacje są stosowane do drzewa B+ w cache'u stron.
-3. Po awarii silnik odtwarza z WAL tylko transakcje z poprawnym rekordem `Commit`.
-4. Operacje są idempotentne.
-5. Uszkodzony rekord WAL jest wykrywany na podstawie długości i CRC. Niedokończoną końcówkę baza pomija; gdy widać, że ucierpiała potwierdzona transakcja, odmawia startu ([decyzja 0008](decisions/0008-uszkodzony-dziennik-i-znacznik-potwierdzenia.md)).
-
-### Checkpoint
-
-1. Zapisz zmienione strony na nowe miejsca (copy-on-write).
-2. `fsync` pliku danych.
-3. Zapisz nowy superblock (ten z niższą generacją) z nowym korzeniem.
-4. `fsync`.
-5. Dopiero wtedy upewnij się, że znacznik potwierdzenia jest na dysku, i skróć WAL.
-6. Zwolnij stare strony do ponownego użycia.
-
-Checkpoint odbywa się tylko między transakcjami.
+Pliki na dysku, format rekordów, checkpoint i start po awarii opisuje wyłącznie
+[dokument projektu](PROJEKT.md).
 
 ## Kierunek rozwoju: baza bezpieczna dla agentów AI
 
@@ -122,12 +86,6 @@ Odpowiedzi bazy wyjaśniają błędy i podpowiadają, zamiast zwracać samo „n
 **Powiązanie z resztą planu.** Odnogi i cofanie w czasie są tanie przy zapisie stron copy-on-write (stare wersje stron zostają na dysku), który przyjęła [decyzja 0005](decisions/0005-zapis-stron-copy-on-write.md).
 
 **Uczciwie o nowości.** Pojedyncze elementy istnieją (odnogi baz: Dolt, Neon; warunkowy zapis: compare-and-set). Nowe jest złożenie ich w jeden format zaprojektowany dla agenta jako użytkownika.
-
-## Rozstrzygnięte w etapie 0
-
-**Sposób zapisu stron: rozstrzygnięte** ([decyzja 0005](decisions/0005-zapis-stron-copy-on-write.md)). Copy-on-write jak w LMDB i bbolt. Brudnopis (double-write) i pełne obrazy stron w WAL też przeszły symulację awarii; wybrany prostszy do udowodnienia wariant, który daje stare wersje pod odnogi.
-
-**Testy awarii: rozstrzygnięte** ([decyzja 0002](decisions/0002-symulowany-dysk-od-etapu-1.md)). Udawany dysk od etapu 1. Silnik sięga po dysk wyłącznie przez jedną bramkę. Udawany dysk przy „awarii” odrzuca niezsynchronizowane zapisy, ucina strony w połowie i zmienia kolejność zapisów, a na żądanie psuje dane już zapisane ([decyzja 0008](decisions/0008-uszkodzony-dziennik-i-znacznik-potwierdzenia.md)); scenariusz odtwarzalny z ziarna. Na macOS trwały zapis wymaga `F_FULLFSYNC`.
 
 ## Kamienie milowe
 

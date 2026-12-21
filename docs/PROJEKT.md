@@ -40,6 +40,8 @@ udowodnimy. Powody wyborów są w `docs/decisions/`, a etapy w `docs/PLAN.md`.
    znacznik „potwierdzone do N”.
 7. Co jakiś czas **checkpoint** przenosi zmiany z pamięci do pliku danych.
 
+Odczyty widzą tylko ostatni zatwierdzony stan.
+
 Otwartych może być wiele transakcji, ale zatwierdzane są po kolei. Warunek widzi
 wszystkie wcześniejsze, także z tej samej grupy. Zapis bez warunku może nadpisać
 zmianę innego agenta. Kolejna grupa trafia do dziennika dopiero po udanym `fsync`
@@ -81,6 +83,8 @@ transakcji). Zmienia je człowiek osobną komendą przy zamkniętej bazie, nie a
 zapytaniem.
 
 ## 4. Checkpoint
+
+Checkpoint odbywa się tylko między grupami transakcji.
 
 1. Zapisz zmienione strony w nowych miejscach. Starych nie ruszaj.
 2. `fsync` pliku danych.

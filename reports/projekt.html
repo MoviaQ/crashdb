@@ -63,6 +63,7 @@ a:focus-visible{outline:3px solid currentColor;outline-offset:2px}
    znacznik „potwierdzone do N”.</li>
 <li>Co jakiś czas <strong>checkpoint</strong> przenosi zmiany z pamięci do pliku danych.</li>
 </ol>
+<p>Odczyty widzą tylko ostatni zatwierdzony stan.</p>
 <p>Otwartych może być wiele transakcji, ale zatwierdzane są po kolei. Warunek widzi
 wszystkie wcześniejsze, także z tej samej grupy. Zapis bez warunku może nadpisać
 zmianę innego agenta. Kolejna grupa trafia do dziennika dopiero po udanym <code>fsync</code>
@@ -134,6 +135,7 @@ transakcji). Zmienia je człowiek osobną komendą przy zamkniętej bazie, nie a
 zapytaniem.</p>
 </div></section>
 <section class="band" id="s4"><div class="in"><h2>Checkpoint</h2>
+<p>Checkpoint odbywa się tylko między grupami transakcji.</p>
 <ol>
 <li>Zapisz zmienione strony w nowych miejscach. Starych nie ruszaj.</li>
 <li><code>fsync</code> pliku danych.</li>
