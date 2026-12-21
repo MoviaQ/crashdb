@@ -18,6 +18,8 @@ pub trait Disk {
     /// Tworzy nowy plik w katalogu bazy i utrwala wpis w katalogu.
     ///
     /// Zwraca błąd, gdy plik już istnieje albo nazwa jest niepoprawna.
+    /// W razie nieudanej synchronizacji katalogu implementacja próbuje
+    /// usunąć nowo utworzony plik przed zwróceniem błędu.
     fn create(&self, name: &str) -> io::Result<Self::File>;
 
     /// Otwiera istniejący plik do odczytu i zapisu.
@@ -31,8 +33,35 @@ pub trait Disk {
 pub trait DiskFile {
     /// Czyta bajty od pozycji `offset` do `buf`, zwracając liczbę przeczytanych bajtów.
     ///
-    /// Zwraca `0`, gdy `offset` wypada na końcu pliku lub poza nim.
+    /// Może zwrócić mniej bajtów niż `buf.len()` także przed końcem pliku
+    /// (krótki odczyt). Zwraca `0`, gdy `offset` wypada na końcu pliku lub poza nim.
+    /// Aby przeczytać dokładnie `buf.len()` bajtów, użyj [`Self::read_exact_at`].
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize>;
+
+    /// Czyta dokładnie `buf.len()` bajtów od pozycji `offset`, ponawiając krótkie odczyty.
+    ///
+    /// Zwraca błąd `UnexpectedEof`, gdy plik skończy się przed wypełnieniem `buf`.
+    fn read_exact_at(&self, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
+        while !buf.is_empty() {
+            match self.read_at(offset, buf) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "failed to fill whole buffer",
+                    ));
+                }
+                Ok(n) => {
+                    offset = offset.checked_add(n as u64).ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "read offset overflow")
+                    })?;
+                    buf = &mut buf[n..];
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
 
     /// Zapisuje wszystkie bajty z `buf` od pozycji `offset`.
     fn write_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()>;
@@ -89,8 +118,17 @@ impl Disk for RealFs {
             .read(true)
             .write(true)
             .create_new(true)
-            .open(path)?;
-        sync_dir(&self.dir)?;
+            .open(&path)?;
+        if let Err(err) = sync_dir(&self.dir) {
+            drop(file);
+            if let Err(rm_err) = fs::remove_file(&path) {
+                return Err(io::Error::new(
+                    err.kind(),
+                    format!("{err}; cleanup of {} also failed: {rm_err}", path.display()),
+                ));
+            }
+            return Err(err);
+        }
         Ok(RealFile { file })
     }
 
@@ -322,5 +360,54 @@ mod tests {
                 "open accepted {bad:?}"
             );
         }
+    }
+
+    struct ShortReadFile {
+        data: Vec<u8>,
+        max_chunk: usize,
+    }
+
+    impl DiskFile for ShortReadFile {
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+            let start = usize::try_from(offset).unwrap_or(self.data.len());
+            if start >= self.data.len() {
+                return Ok(0);
+            }
+            let n = buf.len().min(self.max_chunk).min(self.data.len() - start);
+            buf[..n].copy_from_slice(&self.data[start..start + n]);
+            Ok(n)
+        }
+
+        fn write_at(&mut self, _offset: u64, _buf: &[u8]) -> io::Result<()> {
+            unimplemented!()
+        }
+
+        fn sync(&mut self) -> io::Result<()> {
+            unimplemented!()
+        }
+
+        fn set_len(&mut self, _len: u64) -> io::Result<()> {
+            unimplemented!()
+        }
+
+        fn len(&self) -> io::Result<u64> {
+            Ok(self.data.len() as u64)
+        }
+    }
+
+    #[test]
+    fn read_exact_at_handles_short_reads_and_eof() {
+        let file = ShortReadFile {
+            data: b"crashdb".to_vec(),
+            max_chunk: 2,
+        };
+
+        let mut buf = [0u8; 7];
+        file.read_exact_at(0, &mut buf).unwrap();
+        assert_eq!(&buf, b"crashdb");
+
+        let mut too_long = [0u8; 8];
+        let err = file.read_exact_at(0, &mut too_long).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
     }
 }
