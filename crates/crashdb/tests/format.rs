@@ -1,8 +1,8 @@
 use crashdb::checksum::crc32c;
 use crashdb::format::{
-    DEFAULT_HISTORY_LEN, FORMAT_VERSION, FormatError, PAGE_BODY_SIZE, PAGE_CHECKSUM_SIZE,
-    PAGE_MAGIC, PAGE_SIZE, Page, PageType, SUPERBLOCK_HEADER_SIZE, SUPERBLOCK_MAGIC, Settings,
-    Superblock, WAL_ID_LEN, select_superblock,
+    CHECKSUM_SIZE, DEFAULT_HISTORY_LEN, FORMAT_VERSION, FormatError, PAGE_BODY_SIZE, PAGE_MAGIC,
+    PAGE_SIZE, Page, PageType, SUPERBLOCK_HEADER_SIZE, SUPERBLOCK_MAGIC, Settings, Superblock,
+    WAL_ID_LEN, select_superblock,
 };
 
 struct Rng(u64);
@@ -30,7 +30,7 @@ impl Rng {
 }
 
 fn resign(buf: &mut [u8; PAGE_SIZE]) {
-    let end = PAGE_SIZE - PAGE_CHECKSUM_SIZE;
+    let end = PAGE_SIZE - CHECKSUM_SIZE;
     let checksum = crc32c(&buf[..end]);
     buf[end..].copy_from_slice(&checksum.to_le_bytes());
 }
@@ -111,10 +111,15 @@ fn page_detects_every_single_bit_flip() {
         for bit in 0..8 {
             let mut mutated = encoded;
             mutated[byte_idx] ^= 1 << bit;
-            assert!(
-                Page::decode(&mutated).is_err(),
-                "nie wykryto zmiany bitu {bit} w bajcie {byte_idx}"
-            );
+            let err = Page::decode(&mutated).expect_err("nie wykryto zmiany bitu w stronie");
+            if byte_idx < PAGE_MAGIC.len() {
+                assert_eq!(err, FormatError::InvalidMagic { kind: "strona" });
+            } else {
+                assert!(
+                    matches!(err, FormatError::ChecksumMismatch { .. }),
+                    "oczekiwano ChecksumMismatch dla bajtu {byte_idx}, bitu {bit}, otrzymano: {err:?}"
+                );
+            }
         }
     }
 }
@@ -128,10 +133,16 @@ fn superblock_detects_every_single_bit_flip() {
         for bit in 0..8 {
             let mut mutated = encoded;
             mutated[byte_idx] ^= 1 << bit;
-            assert!(
-                Superblock::decode(&mutated).is_err(),
-                "nie wykryto zmiany bitu {bit} w bajcie {byte_idx}"
-            );
+            let err =
+                Superblock::decode(&mutated).expect_err("nie wykryto zmiany bitu w superblocku");
+            if byte_idx < SUPERBLOCK_MAGIC.len() {
+                assert_eq!(err, FormatError::InvalidMagic { kind: "superblock" });
+            } else {
+                assert!(
+                    matches!(err, FormatError::ChecksumMismatch { .. }),
+                    "oczekiwano ChecksumMismatch dla bajtu {byte_idx}, bitu {bit}, otrzymano: {err:?}"
+                );
+            }
         }
     }
 }
@@ -278,6 +289,45 @@ fn rejects_invalid_page_type_and_reserved_bytes_with_valid_checksum() {
         Err(FormatError::NonZeroReserved {
             kind: "superblock",
             offset: SUPERBLOCK_HEADER_SIZE,
+        })
+    );
+}
+
+#[test]
+fn rejects_invalid_lengths_explicitly() {
+    let short = [0u8; PAGE_SIZE - 1];
+    let long = [0u8; PAGE_SIZE + 1];
+
+    assert_eq!(
+        Page::decode(&short),
+        Err(FormatError::InvalidLength {
+            kind: "strona",
+            expected: PAGE_SIZE,
+            actual: PAGE_SIZE - 1,
+        })
+    );
+    assert_eq!(
+        Page::decode(&long),
+        Err(FormatError::InvalidLength {
+            kind: "strona",
+            expected: PAGE_SIZE,
+            actual: PAGE_SIZE + 1,
+        })
+    );
+    assert_eq!(
+        Superblock::decode(&short),
+        Err(FormatError::InvalidLength {
+            kind: "superblock",
+            expected: PAGE_SIZE,
+            actual: PAGE_SIZE - 1,
+        })
+    );
+    assert_eq!(
+        Superblock::decode(&long),
+        Err(FormatError::InvalidLength {
+            kind: "superblock",
+            expected: PAGE_SIZE,
+            actual: PAGE_SIZE + 1,
         })
     );
 }

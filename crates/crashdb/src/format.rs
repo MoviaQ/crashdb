@@ -1,8 +1,36 @@
 //! Binarny format stron drzewa i superblocku (`docs/PROJEKT.md`, sekcja 3).
 //!
 //! Wszystkie liczby wielobajtowe są zapisywane w kolejności little-endian.
-//! Ostatnie 4 bajty każdej strony i każdego superblocku to suma kontrolna
-//! CRC32C obliczona ze wszystkich poprzednich bajtów.
+//! Ostatnie 4 bajty (`4092..4096`) każdej strony i każdego superblocku to
+//! suma kontrolna CRC32C obliczona z bajtów `0..4092`.
+//!
+//! ## Układ strony (`PAGE_SIZE` = 4096 B)
+//!
+//! - `0..4`: magic `b"CRPG"`
+//! - `4`: `page_type` (`1` = `Leaf`, `2` = `Internal`)
+//! - `5..8`: zarezerwowane (`0`)
+//! - `8..16`: `page_id` (`u64`)
+//! - `16..20`: `entry_count` (`u32`)
+//! - `20..28`: `generation` (`u64`)
+//! - `28..32`: zarezerwowane (`0`)
+//! - `32..4092`: treść strony (`PAGE_BODY_SIZE` = 4060 B)
+//! - `4092..4096`: suma kontrolna CRC32C (`u32`)
+//!
+//! ## Układ superblocku (`PAGE_SIZE` = 4096 B)
+//!
+//! - `0..4`: magic `b"CRSB"`
+//! - `4..8`: `format_version` (`u32`, obecnie `1`)
+//! - `8..16`: `generation` (`u64`)
+//! - `16..24`: `root_page_id` (`u64`)
+//! - `24..32`: `page_count` (`u64`)
+//! - `32..40`: `checkpoint_tx_id` (`u64`)
+//! - `40..48`: `checkpoint_lsn` (`u64`)
+//! - `48`: `settings.require_goal` (`0` = false, `1` = true)
+//! - `49..56`: zarezerwowane (`0`)
+//! - `56..64`: `settings.history_len` (`u64`, domyślnie `100_000`)
+//! - `64..80`: `wal_id` (`[u8; 16]`)
+//! - `80..4092`: zarezerwowane (`0`)
+//! - `4092..4096`: suma kontrolna CRC32C (`u32`)
 
 use std::error::Error;
 use std::fmt;
@@ -16,10 +44,10 @@ pub const PAGE_SIZE: usize = 4096;
 pub const PAGE_HEADER_SIZE: usize = 32;
 
 /// Rozmiar pola sumy kontrolnej na końcu strony i superblocku.
-pub const PAGE_CHECKSUM_SIZE: usize = 4;
+pub const CHECKSUM_SIZE: usize = 4;
 
 /// Liczba bajtów dostępnych na zawartość strony między nagłówkiem a sumą.
-pub const PAGE_BODY_SIZE: usize = PAGE_SIZE - PAGE_HEADER_SIZE - PAGE_CHECKSUM_SIZE;
+pub const PAGE_BODY_SIZE: usize = PAGE_SIZE - PAGE_HEADER_SIZE - CHECKSUM_SIZE;
 
 /// Znacznik początku poprawnej strony.
 pub const PAGE_MAGIC: [u8; 4] = *b"CRPG";
@@ -39,7 +67,7 @@ pub const DEFAULT_HISTORY_LEN: u64 = 100_000;
 /// Rozmiar losowego identyfikatora bieżącego dziennika WAL.
 pub const WAL_ID_LEN: usize = 16;
 
-const CHECKSUM_OFFSET: usize = PAGE_SIZE - PAGE_CHECKSUM_SIZE;
+const CHECKSUM_OFFSET: usize = PAGE_SIZE - CHECKSUM_SIZE;
 
 /// Typ strony drzewa B+.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
