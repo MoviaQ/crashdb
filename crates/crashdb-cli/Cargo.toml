@@ -1,0 +1,9 @@
+[package]
+name = "crashdb-cli"
+version = "0.1.0"
+edition = "2024"
+description = "Program wiersza poleceń do crashdb"
+publish = false
+
+[dependencies]
+crashdb = { path = "../crashdb" }

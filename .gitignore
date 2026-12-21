@@ -1,10 +1,9 @@
 # pliki bazy z testów i demo
 *.db
 *.wal
-# Go
-/bin/
-*.test
-*.out
+*.mark
+# Rust
+/target/
 # frontend
 node_modules/
 dist/

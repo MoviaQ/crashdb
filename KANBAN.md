@@ -23,11 +23,10 @@ Brak.
 
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
-| CD-001 | [Szkielet projektu w Ruście i CI](docs/tasks.md#cd-001) | 1 | 🟢 Łatwe | |
 | CD-009 | [Decyzja: format zapytań agenta i język nazw](docs/tasks.md#cd-009) | 3 | 🟢 Łatwe | Maciej + AI |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 
-Zaczynamy od CD-001. Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzebne.
+Następne po przyjęciu CD-001: CD-002 i CD-004 (etap 1). Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzebne.
 
 ## Backlog
 
@@ -89,7 +88,9 @@ Zaczynamy od CD-001. Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzeb
 
 ## Przegląd
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-001 | [Szkielet projektu w Ruście i CI](docs/tasks.md#cd-001) | OpenCode | PR #2. Commity: `2db732d` (przejęcie), `0e5e385` (szkielet), `91b7ae7` (poprawki po przeglądzie). Workspace: `crates/crashdb` (biblioteka silnika) i `crates/crashdb-cli` (program); CI na Ubuntu i macOS; `AGENTS.md`. Sprawdzone na macOS: `cargo fmt --all --check` — OK; `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` — OK, 0 ostrzeżeń; `cargo test --workspace --all-features --locked` — 1/1 + 0 doctestów; celowo zepsuty test — `cargo test` kończy się kodem 101, po przywróceniu 1/1; `cargo run --quiet --locked -p crashdb-cli` — `crashdb 0.1.0`. CI GitHub Actions: zielone na Ubuntu i macOS. Nie sprawdzono lokalnie na Linuksie (sprawdza to CI). |
 
 ## Gotowe
 
@@ -100,3 +101,4 @@ Brak.
 ## Dziennik
 
 - 2026-12-21: Maciej zatwierdził dokument projektu i decyzję 0011. Powstała tablica i karty CD-001–CD-023.
+- 2026-12-21: CD-001 po niezależnym przeglądzie w „Przegląd” (PR #2, commity `2db732d`, `0e5e385`, `91b7ae7`); poprawiono podwójny run CI, dodano doctesty do `cargo test` i usunięto zbędny test wersji. CD-002 i CD-004 czekają w backlogu na przyjęcie CD-001.
