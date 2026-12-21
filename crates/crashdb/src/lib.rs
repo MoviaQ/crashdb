@@ -5,6 +5,7 @@
 
 pub mod checksum;
 pub mod format;
+pub mod tree;
 
 /// Wersja silnika.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
