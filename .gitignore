@@ -4,6 +4,8 @@
 *.mark
 # Rust
 /target/
+# Python
+__pycache__/
 # frontend
 node_modules/
 dist/

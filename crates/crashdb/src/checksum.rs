@@ -3,6 +3,12 @@
 /// Odbity wielomian Castagnoli (RFC 3720 / iSCSI).
 const CRC32C_POLY: u32 = 0x82F6_3B78;
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::as_conversions,
+    clippy::indexing_slicing,
+    reason = "tablica powstaje przy kompilacji: przepełnienie albo zły indeks przerwie budowanie"
+)]
 const CRC32C_TABLE: [u32; 256] = {
     let mut table = [0u32; 256];
     let mut i = 0;
@@ -24,11 +30,15 @@ const CRC32C_TABLE: [u32; 256] = {
 };
 
 /// Oblicza sumę kontrolną CRC32C dla podanego ciągu bajtów.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "indeks to jeden bajt, a tablica ma 256 pozycji"
+)]
 pub fn crc32c(data: &[u8]) -> u32 {
     let mut crc = !0u32;
     for &byte in data {
-        let idx = ((crc ^ u32::from(byte)) & 0xFF) as usize;
-        crc = (crc >> 8) ^ CRC32C_TABLE[idx];
+        let [low, ..] = (crc ^ u32::from(byte)).to_le_bytes();
+        crc = (crc >> 8) ^ CRC32C_TABLE[usize::from(low)];
     }
     !crc
 }

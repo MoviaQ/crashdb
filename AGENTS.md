@@ -23,20 +23,16 @@ oraz karty w [docs/tasks.md](docs/tasks.md).
 
 ## Sprawdzanie
 
-Uruchamiaj z katalogu głównego. CI wykonuje te same polecenia, a testy na Ubuntu
-i macOS:
+CI wywołuje ten sam skrypt, a testy uruchamia na Ubuntu i macOS:
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --document-private-items --locked
-cargo test --workspace --all-features --locked
-cargo test --workspace --all-features --locked --release
-python3 scripts/check-repo.py
+scripts/check.sh            # przed każdym commitem: kod i testy
+scripts/check.sh otoczenie  # cudze biblioteki i workflow (cargo-deny, zizmor)
+scripts/check.sh pokrycie   # testy wykonują co najmniej 90% linii (cargo-llvm-cov)
+scripts/check.sh mutanty    # czy testy łapią zepsuty kod (cargo-mutants)
 ```
 
-CI sprawdza też cudze biblioteki (`cargo deny check`), pokrycie kodu testami
-(co najmniej 90% linii) i to, czy testy łapią zepsuty kod (`cargo mutants`).
+Trzy ostatnie wymagają narzędzi podanych w nawiasach. Bez nich poczekaj na CI.
 Praca jest skończona, gdy zielone są `CI OK` i `Strażnik`.
 
 ## Gdy CI jest czerwone
@@ -48,6 +44,7 @@ Praca jest skończona, gdy zielone są `CI OK` i `Strażnik`.
 - `cargo mutants` zgłosił `MISSED`: brakuje testu, który sprawdza wynik. Jeśli
   zepsuta wersja działa tak samo jak dobra, uprość kod. Dopiero gdy się nie da,
   zaproponuj wyjątek w `.cargo/mutants.toml`.
-- PR zmieniający zasady (CI, reguły, `AGENTS.md`, decyzje, dokument projektu)
-  czeka na etykietę `zgoda-macieja`. Dodaje ją tylko Maciej. Agent nigdy jej nie
-  dodaje, nawet gdy ma do tego uprawnienia.
+- PR zmieniający zasady (CI, reguły, `AGENTS.md`, plan, karty zadań, decyzje,
+  dokument projektu) czeka na etykietę `zgoda-macieja`. Zgoda dotyczy jednego
+  commita, więc po każdym kolejnym potrzebna jest nowa. Agent nigdy nie dodaje tej
+  etykiety ani statusu o tej nazwie, nawet gdy ma do tego uprawnienia.

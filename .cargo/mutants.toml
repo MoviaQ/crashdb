@@ -3,10 +3,3 @@
 # Zepsuta wersja ma się skompilować mimo naszych ścisłych reguł. Inaczej
 # narzędzie pominęłoby ją jako „nie do zbudowania” i nie sprawdziło testów.
 cap_lints = true
-
-# Wyjątki. Każdy z powodem.
-exclude_re = [
-    # Bramka dyskowa: bez zaniku prądu test na prawdziwym pliku nie odróżni
-    # `fsync` od jego braku. Brak `fsync` w silniku łapie udawany dysk (CD-016).
-    'src/disk\.rs.*sync',
-]

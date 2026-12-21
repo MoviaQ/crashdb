@@ -16,8 +16,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
-  RUSTDOCFLAGS: -D warnings
 
 jobs:
   reguly:
@@ -33,18 +31,10 @@ jobs:
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-deny@0.22.3,zizmor@1.33.1
-      - name: Formatowanie
-        run: cargo fmt --all --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      - name: Dokumentacja kodu
-        run: cargo doc --workspace --all-features --no-deps --document-private-items --locked
-      - name: Spójność repozytorium
-        run: python3 scripts/check-repo.py
-      - name: Cudze biblioteki
-        run: cargo deny --all-features --locked check
-      - name: Bezpieczeństwo workflow
-        run: zizmor --offline --strict-collection .github/workflows
+      - name: Kod i dokumenty
+        run: scripts/check.sh kod
+      - name: Biblioteki i workflow
+        run: scripts/check.sh otoczenie
 
   testy:
     name: Testy (${{ matrix.os }})
@@ -61,9 +51,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Testy
-        run: cargo test --workspace --all-features --locked --no-fail-fast
-      - name: Testy wersji zoptymalizowanej
-        run: cargo test --workspace --all-features --locked --no-fail-fast --release
+        run: scripts/check.sh testy
 
   jakosc-testow:
     name: Jakość testów
@@ -80,15 +68,12 @@ jobs:
         with:
           tool: cargo-llvm-cov@0.9.4,cargo-mutants@27.1.0
       - name: Pokrycie kodu testami
-        run: cargo llvm-cov --workspace --all-features --locked --fail-under-lines 90
-      # Psuje zmieniony kod na wiele sposobów. Jeśli testy tego nie zauważą, są za słabe.
+        run: scripts/check.sh pokrycie
       - name: Czy testy łapią zepsuty kod
         if: github.event_name == 'pull_request'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          git diff "$BASE...HEAD" > "$RUNNER_TEMP/zmiany.diff"
-          cargo mutants --in-diff "$RUNNER_TEMP/zmiany.diff" --no-shuffle -- --locked
+        run: scripts/check.sh mutanty
 
   # Jeden wynik do patrzenia: zielony tylko wtedy, gdy wszystko powyżej jest zielone.
   ci-ok:
