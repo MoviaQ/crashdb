@@ -51,6 +51,12 @@ pub trait DiskFile {
                     ));
                 }
                 Ok(n) => {
+                    if n > buf.len() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("read_at returned {n} bytes for {}-byte buffer", buf.len()),
+                        ));
+                    }
                     offset = offset.checked_add(n as u64).ok_or_else(|| {
                         io::Error::new(io::ErrorKind::InvalidInput, "read offset overflow")
                     })?;

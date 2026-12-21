@@ -25,56 +25,145 @@ SINGLE_LINE_PATTERNS = [
     ("użycie OpenOptions", re.compile(r"\bOpenOptions\b")),
 ]
 
-# Łapie też wieloliniowe i grupowane importy typu `use std::{io, fs as f};`.
+# Łapie też wiodące `::`, wieloliniowe i grupowane importy typu `use ::std::{io, fs as f};`.
 GROUPED_USE_FS = re.compile(
-    r"\buse\s+(?:std|core|tokio|async_std|smol)::\{[^;]*\bfs\b[^;]*;",
+    r"\buse\s+(?:::)?(?:std|core|tokio|async_std|smol)::\{[^;]*\bfs\b[^;]*;",
     re.DOTALL,
 )
 
-def strip_comments(text: str) -> str:
-    """Usuwa komentarze // oraz /* ... */, zachowując numery linii."""
+def _match_raw_string(text: str, i: int):
+    """Jeśli na pozycji i zaczyna się raw string (r/br/cr + #* + "), zwraca (start_after_open, hashes)."""
+    n = len(text)
+    if i >= n:
+        return None
+    if i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_"):
+        return None
+    if text[i] == "r":
+        j = i + 1
+    elif text[i] in ("b", "c") and i + 1 < n and text[i + 1] == "r":
+        j = i + 2
+    else:
+        return None
+    hashes = 0
+    while j < n and text[j] == "#":
+        hashes += 1
+        j += 1
+    if j < n and text[j] == '"':
+        return j + 1, hashes
+    return None
+
+def _is_char_literal_end(text: str, i: int):
+    """Jeśli na pozycji i zaczyna się literał znakowy `'...'`, zwraca indeks po zamykającym `'`.
+    Lifetimes (`'a`, `'static`) zwracają None."""
+    n = len(text)
+    if i + 2 >= n or text[i] != "'":
+        return None
+    if text[i + 1] == "\\":
+        j = i + 2
+        while j < n and text[j] != "'" and text[j] != "\n":
+            if text[j] == "\\" and j + 1 < n:
+                j += 2
+            else:
+                j += 1
+        if j < n and text[j] == "'":
+            return j + 1
+        return None
+    if text[i + 2] == "'" and text[i + 1] != "\n":
+        return i + 3
+    return None
+
+def strip_comments_and_literals(text: str) -> str:
+    """Maskuje komentarze (//, /* ... */) i literały tekstowe/znakowe/raw stringi spacjami,
+    zachowując dokładnie numery linii."""
     out = []
     i = 0
     n = len(text)
-    in_line = False
-    block_depth = 0
+
+    def emit_spaces(start: int, end: int):
+        for ch in text[start:end]:
+            out.append("\n" if ch == "\n" else " ")
+
     while i < n:
         ch = text[i]
         nxt = text[i + 1] if i + 1 < n else ""
-        if in_line:
-            if ch == "\n":
-                in_line = False
-                out.append("\n")
-            else:
-                out.append(" ")
-            i += 1
-        elif block_depth > 0:
-            if ch == "/" and nxt == "*":
-                block_depth += 1
-                out.append("  ")
-                i += 2
-            elif ch == "*" and nxt == "/":
-                block_depth -= 1
-                out.append("  ")
-                i += 2
-            elif ch == "\n":
-                out.append("\n")
-                i += 1
-            else:
-                out.append(" ")
-                i += 1
-        else:
-            if ch == "/" and nxt == "/":
-                in_line = True
-                out.append("  ")
-                i += 2
-            elif ch == "/" and nxt == "*":
-                block_depth = 1
-                out.append("  ")
-                i += 2
-            else:
-                out.append(ch)
-                i += 1
+
+        # Komentarz liniowy // ...
+        if ch == "/" and nxt == "/":
+            j = i + 2
+            while j < n and text[j] != "\n":
+                j += 1
+            emit_spaces(i, j)
+            i = j
+            continue
+
+        # Zagnieżdżony komentarz blokowy /* ... */
+        if ch == "/" and nxt == "*":
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                if text[j] == "/" and j + 1 < n and text[j + 1] == "*":
+                    depth += 1
+                    j += 2
+                elif text[j] == "*" and j + 1 < n and text[j + 1] == "/":
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            emit_spaces(i, j)
+            i = j
+            continue
+
+        # Raw string: r"...", r#"..."#, br#"..."#, cr#"..."#
+        raw = _match_raw_string(text, i)
+        if raw is not None:
+            j, hashes = raw
+            closing = '"' + "#" * hashes
+            end_pos = text.find(closing, j)
+            end = n if end_pos == -1 else end_pos + len(closing)
+            emit_spaces(i, end)
+            i = end
+            continue
+
+        # Zwykły string, byte string lub c-string: "...", b"...", c"..."
+        if ch == '"' or (
+            ch in ("b", "c")
+            and nxt == '"'
+            and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))
+        ):
+            j = i + (2 if ch in ("b", "c") else 1)
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                elif text[j] == '"':
+                    j += 1
+                    break
+                else:
+                    j += 1
+            emit_spaces(i, j)
+            i = j
+            continue
+
+        # Literał znakowy lub bajtowy: 'a', '\'', '/' albo b'x' (pomija lifetime'y 'a).
+        if ch == "'":
+            end = _is_char_literal_end(text, i)
+            if end is not None:
+                emit_spaces(i, end)
+                i = end
+                continue
+        elif (
+            ch == "b"
+            and nxt == "'"
+            and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))
+        ):
+            end = _is_char_literal_end(text, i + 1)
+            if end is not None:
+                emit_spaces(i, end)
+                i = end
+                continue
+
+        out.append(ch)
+        i += 1
+
     return "".join(out)
 
 found = False
@@ -83,8 +172,9 @@ for path in sorted(src_dir.rglob("*.rs")):
     if rel == "disk.rs" or rel.startswith("disk/"):
         continue
 
-    cleaned = strip_comments(path.read_text(encoding="utf-8"))
-    raw_lines = path.read_text(encoding="utf-8").splitlines()
+    raw_text = path.read_text(encoding="utf-8")
+    cleaned = strip_comments_and_literals(raw_text)
+    raw_lines = raw_text.splitlines()
     file_violations = []
 
     for lineno, line in enumerate(cleaned.splitlines(), start=1):

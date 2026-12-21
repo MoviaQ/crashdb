@@ -43,6 +43,15 @@ pub fn ok() -> usize {
 }
 RS
 
+expect_pass "literals-and-raw-strings" <<'RS'
+pub const MSG: &str = "do not use std::fs here";
+pub const RAW: &str = r#"File::open("x") and fs::read"#;
+pub const BYTE_STR: &[u8] = b"use std::{fs, io};";
+pub const SLASH: char = '/';
+pub const QUOTE: char = '"';
+pub fn with_lifetime<'a>(s: &'a str) -> &'a str { s }
+RS
+
 # Pliki wewnątrz bramki są dozwolone
 mkdir -p "$TMP/pass-disk/disk"
 printf 'use std::fs::File;\n' > "$TMP/pass-disk/disk.rs"
@@ -67,6 +76,11 @@ use std::{fs as f};
 pub fn bad() { let _ = f::write("x", b""); }
 RS
 
+expect_fail "grouped-fs-leading-colons" <<'RS'
+use ::std::{fs as f};
+pub fn bad() { let _ = f::metadata("x"); }
+RS
+
 expect_fail "grouped-fs-file-options" <<'RS'
 use std::{fs::File};
 pub fn bad() { let _ = File::options().read(true).open("x"); }
@@ -85,6 +99,20 @@ RS
 
 expect_fail "inline-fs-call" <<'RS'
 pub fn bad() { let _ = fs::metadata("x"); }
+RS
+
+expect_fail "block-comment-marker-in-string" <<'RS'
+pub const START: &str = "/*";
+pub fn bad() { let _ = std::fs::read("x"); }
+RS
+
+expect_fail "line-comment-marker-in-string" <<'RS'
+pub fn bad() { let _ = "//"; let _ = fs::read("x"); }
+RS
+
+expect_fail "raw-string-before-violation" <<'RS'
+pub const RAW: &str = r#"/*"#;
+pub fn bad() { let _ = std::fs::read("x"); }
 RS
 
 echo "OK: wszystkie testy scripts/check-disk-gate.sh przeszły."
