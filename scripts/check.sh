@@ -39,6 +39,7 @@ pokrycie() {
 mutanty() {
   local zmiany
   zmiany=$(mktemp)
+  trap 'rm -f "$zmiany"' RETURN
   git diff "${BASE:-origin/main}...HEAD" > "$zmiany"
   krok cargo mutants --in-diff "$zmiany" --no-shuffle -- --locked
 }
