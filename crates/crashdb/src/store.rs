@@ -494,3 +494,17 @@ fn offset(place: u64) -> Result<u64, StoreError> {
             page_count: u64::MAX / PAGE_LEN,
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::SimDisk;
+
+    #[test]
+    fn check_reports_a_damaged_tree() {
+        let mut store = Store::create(&SimDisk::new(1), Settings::default(), NO_LOG).unwrap();
+        assert_eq!(store.check(), Ok(()));
+        store.tree = Tree::from_pages(9, []);
+        assert_eq!(store.check(), Err(TreeError::MissingPage { page_id: 9 }));
+    }
+}

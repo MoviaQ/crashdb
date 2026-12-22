@@ -580,7 +580,10 @@ fn inconsistent_files_are_refused_with_an_explanation() {
         superblock.page_count = u64::MAX;
         write_newest(file, superblock)
     });
-    assert!(huge.unwrap().starts_with("drzewo prowadzi do strony "));
+    assert_eq!(
+        huge.unwrap(),
+        "drzewo prowadzi do strony 18446744073709551615, a plik ma 4503599627370495 miejsc"
+    );
 
     let misplaced = open_after(|file, mut superblock| {
         superblock.generation += 1;
@@ -689,6 +692,19 @@ fn errors_keep_their_cause() {
     assert_eq!(missing.to_string(), "błąd dysku: no such file: \"data.db\"");
     assert!(missing.source().is_some());
     assert!(StoreError::Unfinished.source().is_none());
+
+    let cause = FormatError::InvalidMagic { kind: "strona" };
+    let damaged = StoreError::DamagedPage { page_id: 2, cause };
+    assert!(damaged.source().is_some_and(<dyn Error>::is::<FormatError>));
+
+    // Błąd tworzenia pliku nie może udawać, że plik już jest.
+    let disk = SimDisk::new(1);
+    let full = Fault::Error(ErrorKind::StorageFull);
+    disk.inject(1, full).unwrap();
+    let Err(StoreError::Io(err)) = create(&disk) else {
+        panic!("inny wynik");
+    };
+    assert_eq!(err.kind(), ErrorKind::StorageFull);
 
     let mut store = create(&SimDisk::new(1)).unwrap();
     let too_long = StoreError::from(store.insert(&[0; 200], b"").unwrap_err());

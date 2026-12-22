@@ -162,7 +162,14 @@ impl Tree {
                 break u64::from_le_bytes(*root);
             }
             // Strona główna się podzieliła, więc nad częściami staje nowa.
-            top = rebuild.write(PageType::Internal, self.root, &as_entries(&top), top.len())?;
+            let parts =
+                rebuild.write(PageType::Internal, self.root, &as_entries(&top), top.len())?;
+            if parts.len() >= top.len() {
+                return Err(self
+                    .node(self.root)?
+                    .corrupt("podział strony się nie kończy"));
+            }
+            top = parts;
         };
         Ok(Rebuilt {
             root,
@@ -585,8 +592,8 @@ mod tests {
 
     /// Składa czekające zmiany w pamięci, bez dysku.
     fn fold(tree: &mut Tree) {
-        let free_ids = (0..).filter(|id| !tree.has_page(*id));
-        let rebuilt = tree.rebuild(1, free_ids).unwrap();
+        let first_free = tree.pages.keys().max().unwrap().saturating_add(1);
+        let rebuilt = tree.rebuild(1, first_free..).unwrap();
         tree.install(rebuilt);
         tree.check().unwrap();
     }
@@ -870,8 +877,26 @@ mod tests {
     fn appending_large_batches_leaves_full_pages() {
         // Wpis zajmuje najwyżej 59 B, więc 5 tys. wpisów to najwyżej 74 strony.
         assert!(leaves_after_appending(1_000, 5) <= 78);
+        // Partia na 9 stron podzielona na pół zajęłaby 16.
+        assert!(leaves_after_appending(600, 5) <= 48);
         // Małe partie dzielą strony na pół; pełnych byłoby najwyżej 15.
         assert!(leaves_after_appending(5, 200) > 22);
+    }
+
+    #[test]
+    fn overwriting_the_last_key_is_not_appending() {
+        let mut tree = tree([leaf(0, &[(b"a", b"")])]);
+        for key in [b"a", b"b", b"c", b"d", b"e"] {
+            tree.insert(key, &[7; 900]).unwrap();
+        }
+        fold(&mut tree);
+        let root = tree.node(tree.root).unwrap();
+        let sizes: Vec<_> = (0..root.len().unwrap())
+            .map(|index| tree.node(root.child(index).unwrap()).unwrap())
+            .map(|node| node.len().unwrap())
+            .collect();
+        // Zapełnianie do końca dałoby 4 wpisy i 1.
+        assert!(sizes.iter().all(|len| *len >= 2), "{sizes:?}");
     }
 
     #[test]

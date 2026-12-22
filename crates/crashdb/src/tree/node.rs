@@ -21,6 +21,7 @@
 //!   strona wyżej.
 
 use std::cmp::Ordering;
+use std::num::NonZeroUsize;
 use std::ops::Range;
 
 use super::TreeError;
@@ -301,11 +302,11 @@ fn write_entries(page: &mut Page, entries: &[Entry<'_>]) -> Option<()> {
 }
 
 /// Najmniejsza liczba wpisów po podziale: strona wewnętrzna musi mieć co najmniej
-/// 2 potomków, a liść 1 wpis.
-fn min_entries(page_type: PageType) -> usize {
+/// 2 potomków, a liść 1 wpis. Zero zapętliłoby dzielenie.
+fn min_entries(page_type: PageType) -> NonZeroUsize {
     match page_type {
-        PageType::Leaf => 1,
-        PageType::Internal => 2,
+        PageType::Leaf => NonZeroUsize::MIN,
+        PageType::Internal => NonZeroUsize::MIN.saturating_add(1),
     }
 }
 
@@ -347,7 +348,7 @@ pub(crate) fn divide<'e, 'a>(
 
 /// Zapełnia strony po kolei. Ostatnia dostaje resztę.
 fn fill<'e, 'a>(page_type: PageType, mut entries: &'e [Entry<'a>]) -> Option<Vec<&'e [Entry<'a>]>> {
-    let min_len = min_entries(page_type);
+    let min_len = min_entries(page_type).get();
     let mut parts = Vec::new();
     while !entries.is_empty() {
         let longest = entries.len().min(MAX_ENTRIES);
@@ -359,7 +360,7 @@ fn fill<'e, 'a>(page_type: PageType, mut entries: &'e [Entry<'a>]) -> Option<Vec
         if rest > 0 {
             len = len.checked_sub(min_len.saturating_sub(rest))?;
         }
-        if len < min_len {
+        if (0..min_len).contains(&len) {
             return None;
         }
         let (part, rest) = entries.split_at_checked(len)?;
@@ -392,7 +393,7 @@ fn split_in_half<'e, 'a>(
     page_type: PageType,
     entries: &'e [Entry<'a>],
 ) -> Option<(&'e [Entry<'a>], &'e [Entry<'a>])> {
-    let min_len = min_entries(page_type);
+    let min_len = min_entries(page_type).get();
     let last = entries
         .len()
         .checked_sub(min_len)
@@ -582,7 +583,7 @@ pub(crate) mod tests {
         };
         for round in 0..500 {
             let page_type = [PageType::Leaf, PageType::Internal][round % 2];
-            let min_len = min_entries(page_type);
+            let min_len = min_entries(page_type).get();
             let mut entries: Vec<Entry<'_>> = (0..min_len * 2 + next(20))
                 .map(|_| {
                     let mut key = vec![b'k'; next(3) * 40];

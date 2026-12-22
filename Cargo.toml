@@ -43,5 +43,10 @@ multiple_unsafe_ops_per_block = "deny"
 # Asercja bez sprawdzenia, jaki to błąd, przepuszcza zły powód.
 assertions_on_result_states = "deny"
 
+# Bez optymalizacji testy trwają 10 razy dłużej i `cargo mutants` nie mieści się w
+# limicie czasu CI. Kontrola przepełnień i `debug_assert!` zostają włączone.
+[profile.test]
+opt-level = 1
+
 [profile.release]
 overflow-checks = true
