@@ -26,7 +26,7 @@ Brak.
 | CD-009 | [Decyzja: format zapytań agenta i język nazw](docs/tasks.md#cd-009) | 3 | 🟢 Łatwe | Maciej + AI |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 
-Następne w kolejce: odbiór CD-002 (PR #3) i CD-005 (PR #6), które są w „Przegląd”, oraz PR #7 (`ci/relax-agent-blockers`). Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzebne.
+Następne w kolejce: odbiór CD-003 (PR #8) i CD-005 (PR #6), które są w „Przegląd”. Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzebne.
 
 ## Backlog
 
@@ -34,7 +34,6 @@ Następne w kolejce: odbiór CD-002 (PR #3) i CD-005 (PR #6), które są w „Pr
 
 | ID | Zadanie (1 PR) | Trudność | Warunek startu |
 |---|---|---|---|
-| CD-003 | [Udawany dysk](docs/tasks.md#cd-003) | 🔴 Trudne | CD-002 |
 | CD-006 | [Copy-on-write, checkpoint i ponowne otwarcie](docs/tasks.md#cd-006) | 🔴 Trudne | CD-003, CD-005 |
 | CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | 🟡 Średnie | CD-006 |
 
@@ -87,7 +86,7 @@ Następne w kolejce: odbiór CD-002 (PR #3) i CD-005 (PR #6), które są w „Pr
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
-| CD-002 | [Bramka dyskowa i prawdziwy plik](docs/tasks.md#cd-002) | Antigravity | [PR #3](https://github.com/MoviaQ/crashdb/pull/3), gałąź `cd-002-bramka-dyskowa`, head `0908b97`. Cechy `Disk`/`DiskFile`, `RealFs`/`RealFile` (`F_FULLFSYNC` na macOS, trwałe `create` z synchronizacją katalogu) oraz fail-closed `scripts/check-disk-gate.sh` w `scripts/check.sh`. Na CI (`0908b97`): `Reguły`, `Testy` (Ubuntu i macOS) i pokrycie — OK; `cargo mutants` 25 tested: 16 caught, 3 unviable, 6 MISSED (3 macOS-only + 3 `sync` → `Ok(())`; trwałość sprawdza CD-003/CD-017). Nie sprawdzono: `cargo-llvm-cov`/`cargo-mutants` lokalnie, trwałości po zaniku prądu i `F_FULLFSYNC` na różnych systemach plików macOS (CD-017). |
+| CD-003 | [Udawany dysk](docs/tasks.md#cd-003) | Claude Code | [PR #8](https://github.com/MoviaQ/crashdb/pull/8), gałąź `claude/lucid-noether-810504`, kod: `4562970`, `f3b2c95`, `a31d525` i poprawki po przeglądzie. Moduł `sim` (`SimDisk`, `SimFile`, `Fault`). Lokalnie na macOS `scripts/check.sh`: OK, w tym 29 testów `sim_disk` w debug i release. Program bez `sync` traci potwierdzone dane, ten sam program z `sync` nie traci nic (300 ziaren × każdy moment awarii). Plik może zginąć tylko przy awarii lub błędzie w trakcie `create`, bo bramka obiecuje trwałe `create`. Pokrycie i `cargo mutants` sprawdza tylko CI. Nie sprawdzono: zgodności modelu z prawdziwym dyskiem po zaniku prądu. Zjawiska, których model nie pokazuje (np. uszkodzenie sąsiednich bajtów w tym samym sektorze), wymienia początek `sim.rs`. |
 | CD-005 | [Drzewo B+: zapis, odczyt, skan](docs/tasks.md#cd-005) | Claude Code | [PR #6](https://github.com/MoviaQ/crashdb/pull/6) (draft), gałąź `claude/zealous-merkle-0cc04a`, head `54bbac4` (kod: `a37477f`, `4167d1b`). Moduły `tree` (`insert`, `get`, `scan`, `check`) i `tree/node`. Sprawdzone lokalnie na macOS: `cargo fmt`, `clippy` (0 ostrzeżeń), `cargo test` 49/49; ręczne mutacje: 29/30 złapanych (1 nieszkodliwa). CI na Ubuntu i macOS zielone (stary workflow sprzed CD-024). Do zatwierdzenia przez Macieja: układ wpisów w treści strony (brak opisu w `docs/PROJEKT.md`). Nie sprawdzono: Linux lokalnie, `cargo mutants`, szybkość, nowe CI z CD-024. |
 
 ## Gotowe
@@ -96,6 +95,7 @@ Następne w kolejce: odbiór CD-002 (PR #3) i CD-005 (PR #6), które są w „Pr
 |---|---|---|---|
 | CD-000 | Etap 0: decyzje 0001–0011 i dokument projektu | Maciej + Claude Code | [PR #1](https://github.com/MoviaQ/crashdb/pull/1) (połączony `75d7763`). [docs/PROJEKT.md](docs/PROJEKT.md), [docs/decisions/](docs/decisions/). Tylko dokumentacja, kodu jeszcze nie ma. |
 | CD-001 | [Szkielet projektu w Ruście i CI](docs/tasks.md#cd-001) | OpenCode | [PR #2](https://github.com/MoviaQ/crashdb/pull/2) (połączony `abaf258`, 2026-12-21). Workspace `crates/crashdb` i `crates/crashdb-cli`, CI na Ubuntu i macOS, `AGENTS.md`. Sprawdzone na macOS i w CI (Ubuntu i macOS zielone). |
+| CD-002 | [Bramka dyskowa i prawdziwy plik](docs/tasks.md#cd-002) | Antigravity | [PR #3](https://github.com/MoviaQ/crashdb/pull/3) (połączony `7e626f2`, 2026-12-22), gałąź `cd-002-bramka-dyskowa`, head `0908b97`. Cechy `Disk`/`DiskFile`, `RealFs`/`RealFile` (`F_FULLFSYNC` na macOS, trwałe `create` z synchronizacją katalogu) oraz fail-closed `scripts/check-disk-gate.sh` w `scripts/check.sh`. Na CI (`0908b97`): `Reguły`, `Testy` (Ubuntu i macOS) i pokrycie — OK; `cargo mutants` 25 tested: 16 caught, 3 unviable, 6 MISSED (3 macOS-only + 3 `sync` → `Ok(())`; trwałość sprawdza CD-003/CD-017). Nie sprawdzono: `cargo-llvm-cov`/`cargo-mutants` lokalnie, trwałości po zaniku prądu i `F_FULLFSYNC` na różnych systemach plików macOS (CD-017). |
 | CD-004 | [Format strony i superblocku](docs/tasks.md#cd-004) | Antigravity | [PR #4](https://github.com/MoviaQ/crashdb/pull/4) (połączony `e7ceb65`, 2026-12-21). Moduły `checksum` (CRC32C) i `format` (strona 4096 B, superblock 4096 B, `select_superblock`, odmowa przy nieznanej wersji). Dostosowane do reguł CD-024 w `cc6b16b`. |
 | CD-024 | [Ścisłe CI dla pracy agentów](docs/tasks.md#cd-024) | Claude Code | [PR #5](https://github.com/MoviaQ/crashdb/pull/5) (połączony `7301224`, 2026-12-21). Dodatkowo w `c9cfea1` usunięto workflow `Strażnik` i wymóg etykiety `zgoda-macieja`. |
 
@@ -104,3 +104,4 @@ Następne w kolejce: odbiór CD-002 (PR #3) i CD-005 (PR #6), które są w „Pr
 - 2026-12-21: Maciej zatwierdził dokument projektu i decyzję 0011. Powstała tablica i karty CD-001–CD-023.
 - 2026-12-21: Połączono z `main`: CD-001 (PR #2, `abaf258`), CD-004 (PR #4, `e7ceb65`) i CD-024 (PR #5, `7301224`), następnie w `c9cfea1` usunięto workflow `Strażnik`.
 - 2026-12-22: Zaktualizowano tablicę do faktycznego stanu repo i PR-ów: CD-001, CD-004 i CD-024 w „Gotowe”; CD-002 (PR #3, draft) i CD-005 (PR #6, draft) w „Przegląd”. Otwarty jest też PR #7 (`ci/relax-agent-blockers`).
+- 2026-12-22: Połączono CD-002 (PR #3, `7e626f2`) i PR #7 (`06ae59b`). Claude Code przejął CD-003.

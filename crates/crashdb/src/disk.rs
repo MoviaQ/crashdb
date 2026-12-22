@@ -1,7 +1,7 @@
 //! Bramka dyskowa: jedyne miejsce w silniku, które dotyka plików.
 //!
-//! W działającej bazie za bramką stoi [`RealFs`]. W testach awarii (CD-003)
-//! zastępuje ją udawany dysk w pamięci.
+//! W działającej bazie za bramką stoi [`RealFs`]. W testach awarii
+//! zastępuje ją udawany dysk w pamięci, [`SimDisk`](crate::sim::SimDisk).
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -178,7 +178,7 @@ impl DiskFile for RealFile {
     }
 }
 
-fn validate_file_name(name: &str) -> io::Result<&Path> {
+pub(crate) fn validate_file_name(name: &str) -> io::Result<&Path> {
     if name.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

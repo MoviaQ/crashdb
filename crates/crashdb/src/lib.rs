@@ -8,6 +8,7 @@
 pub mod checksum;
 pub mod disk;
 pub mod format;
+pub mod sim;
 
 /// Wersja silnika.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
