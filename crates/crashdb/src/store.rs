@@ -30,7 +30,7 @@ use crate::tree::{Scan, Tree, TreeError};
 /// Nazwa pliku danych w katalogu bazy.
 pub const DATA_FILE: &str = "data.db";
 
-/// Domyślna liczba ramek cache stron.
+/// Domyślna liczba ramek cache stron (1024 strony, czyli 4 MiB).
 pub const DEFAULT_CACHE_FRAMES: usize = 1024;
 
 const PAGE_LEN: u64 = 4096;
@@ -321,17 +321,11 @@ impl<F: DiskFile> Store<F> {
         let free_ids: Vec<u64> = (FIRST_PAGE_ID..old_page_count)
             .filter(|id| !self.tree.has_page(*id))
             .collect();
-        let rebuilt = match self.tree.rebuild(
+        let rebuilt = self.tree.rebuild(
             &mut self.file,
             generation,
             free_ids.into_iter().chain(old_page_count..u64::MAX),
-        ) {
-            Ok(rebuilt) => rebuilt,
-            Err(err) => {
-                self.tree.discard_uncommitted();
-                return Err(err);
-            }
-        };
+        )?;
         if let Err(err) = self.tree.flush_pages(&mut self.file) {
             self.tree.discard_uncommitted();
             return Err(err);

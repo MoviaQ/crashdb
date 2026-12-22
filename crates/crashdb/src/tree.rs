@@ -86,7 +86,7 @@ pub(crate) struct Tree {
     cache: PageCache,
 }
 
-/// Strona z dysku albo cache wraz z aktywnym użytkownikiem.
+/// Dostęp do stron obowiązującej wersji przez cache i plik.
 struct Pager<'a, F> {
     file: &'a mut F,
     cache: &'a mut PageCache,
