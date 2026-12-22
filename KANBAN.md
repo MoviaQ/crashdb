@@ -17,9 +17,7 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
-|---|---|---|---|---|
-| CD-010 | [Format dziennika i jego czytanie](docs/tasks.md#cd-010) | 3 | 🟡 Średnie | OpenCode |
+Brak.
 
 ## Gotowe do wzięcia
 
@@ -31,7 +29,7 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 | CD-029 | [Blokada pliku bazy](docs/tasks.md#cd-029) | 3 | 🟡 Średnie | — |
 
-Następne w kolejce: CD-007, CD-008 i CD-010, bo czeka na nie CD-011. CD-011 wymaga też decyzji CD-009. CD-029 jest potrzebne przed CD-014, a CD-020 może poczekać.
+Następne w kolejce: CD-007 i CD-008, bo czeka na nie CD-011. CD-011 wymaga też decyzji CD-009 i CD-010 (w Przeglądzie). CD-029 jest potrzebne przed CD-014, a CD-020 może poczekać.
 
 ## Backlog
 
@@ -75,7 +73,9 @@ Następne w kolejce: CD-007, CD-008 i CD-010, bo czeka na nie CD-011. CD-011 wym
 
 ## Przegląd
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-010 | [Format dziennika i jego czytanie](docs/tasks.md#cd-010) | OpenCode | [PR #24](https://github.com/MoviaQ/crashdb/pull/24) (draft), kod `09f779a`, gałąź `cd-010-dziennik`. Moduł `wal` (`Record`, `RecordBody`, `encode`, `decode_record`, `read`, `read_bytes`) i testy w `crates/crashdb/tests/wal.rs`. Lokalnie na macOS: `scripts/check.sh` (kod i testy w debug i release) — OK, `cargo test -p crashdb --test wal` — 18 passed, `cargo clippy --workspace --all-targets --all-features -- -D warnings` — OK. Testy: wszystkie typy i limity, każdy pojedynczy bit, ucięcie na każdym bajcie, skan po uszkodzeniu, rekordy ukryte w wartości (także przy prawdziwej pozycji i po uszkodzeniu), LSN `u64::MAX`. Przegląd: PASS (`1813eb2`), po rundzie bezpieczeństwa poprawiono powtórzony LSN `u64::MAX` (`09f779a`). Nie sprawdzono: Linux, pokrycie `cargo llvm-cov` i `cargo mutants` (sprawdza CI). Decyzja [0016](docs/decisions/0016-format-dziennika.md) czeka na zatwierdzenie przez Macieja. |
 
 ## Gotowe
 
@@ -105,3 +105,4 @@ Brak.
 - 2026-12-22: Maciej zatwierdził decyzję 0014. Doszła karta CD-029 (blokada pliku bazy).
 - 2026-12-22: Połączono CD-006 (PR #17, `1dd9a5c`). CD-007, CD-008 i CD-029 mają spełniony warunek startu.
 - 2026-12-22: CD-025 (PR #16, `7ebadf6`), CD-026 (PR #18, `90cf7b3`), CD-027 (PR #19, `56888b2`) i CD-028 (PR #20, `04c55de`) są połączone z `main`; przeniesiono je do „Gotowe”.
+- 2026-12-22: CD-010 (OpenCode) w „Przeglądzie”: [PR #24](https://github.com/MoviaQ/crashdb/pull/24) (draft), format dziennika i czytnik w module `wal`, propozycja decyzji 0016.
