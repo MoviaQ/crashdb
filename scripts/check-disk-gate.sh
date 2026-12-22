@@ -11,7 +11,7 @@ while [ "$SRC_DIR" != "/" ] && [ "${SRC_DIR%/}" != "$SRC_DIR" ]; do
 done
 # Spacje i nowe linie wokół `::` są poprawną składnią Rusta, więc wzorce je dopuszczają.
 PATTERN='(^|[^A-Za-z0-9_])((std|core|tokio|async_std|smol)[[:space:]]*::[[:space:]]*fs([^A-Za-z0-9_]|$)|fs[[:space:]]*::|File[[:space:]]*::[[:space:]]*(open|create|create_new|options)([^A-Za-z0-9_]|$)|OpenOptions([^A-Za-z0-9_]|$))|::[[:space:]]*fs([^A-Za-z0-9_]|$)'
-GROUPED_PATTERN='(^|[^A-Za-z0-9_])use[[:space:]]+(::[[:space:]]*)?(std|core|tokio|async_std|smol)[[:space:]]*::[[:space:]]*\{[[:space:]]*([^;]*[^A-Za-z0-9_])?fs([^A-Za-z0-9_]|$)'
+GROUPED_PATTERN='(^|[^A-Za-z0-9_])use([[:space:]]+|::[[:space:]]*)(::[[:space:]]*)?(std|core|tokio|async_std|smol)[[:space:]]*::[[:space:]]*\{[[:space:]]*([^;]*[^A-Za-z0-9_])?fs([^A-Za-z0-9_]|$)'
 
 # Usuwa komentarze (w tym zagnieżdżone), zamienia literały na puste i zwija nowe
 # linie do spacji. Dzięki temu łapie `std ::\nfs`, `use\nstd::{...}` i komentarz

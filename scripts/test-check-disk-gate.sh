@@ -88,6 +88,10 @@ check fail "raw-identifiers-in-fs-import" <<'RS'
 use std::r#fs as q;
 let _ = r#std::r#fs::r#File::r#open("x");
 RS
+check fail "grouped-import-without-space-after-use" <<'RS'
+use::std::{fs as q};
+pub fn evil() { let _ = q::read("x"); }
+RS
 check fail "raw-string-before-split-tokens" <<'RS'
 let r = r#"//"#; let _ = std ::
     fs::read(r);
