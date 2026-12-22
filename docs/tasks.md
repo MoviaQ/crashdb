@@ -168,6 +168,8 @@ rekordu. Rekord ukryty w wartości klucza nie zostaje uznany za prawdziwy.
   baza nie wykrywa jeszcze każdej utraty potwierdzonych danych.
 - Dobór momentu checkpointu na podstawie pomiaru, z zapisanym powodem.
 - Po błędzie `fsync` baza nie przyjmuje zapisów.
+- Tworzenie bazy odmawia, gdy dziennik już istnieje, choćby `data.db` był pusty
+  ([decyzja 0014](decisions/0014-uklad-pliku-danych.md)).
 
 **Odbiór:** awaria na każdej operacji dyskowej: potwierdzone zostaje w całości,
 niedokończone jest całe albo go nie ma. Dotyczy to też awarii w czasie odtwarzania.
@@ -200,7 +202,7 @@ ma pełną listę kluczy. Brak wpisu daje jawną odpowiedź.
 
 ## CD-014
 
-**Program w terminalu (CLI)** · 🟡 Średnie · po CD-012 i CD-013
+**Program w terminalu (CLI)** · 🟡 Średnie · po CD-012, CD-013 i CD-029
 
 **Po co:** pierwszy raz można bazy użyć samemu.
 
@@ -401,3 +403,22 @@ poddrzewa ma być zgłaszana od razu, a nie dopiero na pustym liściu
   `zgoda-macieja` (usuniętej w `c9cfea1`).
 
 **Odbiór:** `python3 scripts/check_repo.py` zwraca 0 błędów.
+
+## CD-029
+
+**Blokada pliku bazy** · 🟡 Średnie · po CD-006
+
+**Po co:** dwa programy, które otworzą tę samą bazę naraz, mogą nadpisać sobie dane
+([decyzja 0014](decisions/0014-uklad-pliku-danych.md)).
+
+**Wymagania:**
+- Utworzenie i otwarcie bazy zakłada wyłączną blokadę przed pierwszym odczytem i
+  zapisem pliku, np. przez `File::try_lock`. Trzyma ją do zamknięcia bazy.
+- Gdy blokadę ma ktoś inny, próba od razu kończy się błędem, który mówi, że baza jest
+  już otwarta. Niczego nie zapisuje.
+- Blokada przechodzi przez bramkę dyskową. Udawany dysk też ją ma i zwalnia ją po
+  awarii.
+
+**Odbiór:** drugie otwarcie i drugie utworzenie są odrzucane na udawanym dysku i na
+prawdziwym pliku, także z osobnego procesu. Po zamknięciu bazy i po `kill -9` baza
+otwiera się od razu. Testy działają na Linuksie i macOS.

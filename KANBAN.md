@@ -53,7 +53,8 @@ Następne w kolejce: CD-010. Decyzje CD-009 i CD-020 mogą poczekać, aż będą
 | CD-011 | [Transakcje: cel, warunek, limity, odtwarzanie](docs/tasks.md#cd-011) | 🔴 Trudne | CD-007, CD-008, CD-009, CD-010 |
 | CD-012 | [Znacznik potwierdzenia i odmowa startu](docs/tasks.md#cd-012) | 🔴 Trudne | CD-011 |
 | CD-013 | [Historia celów](docs/tasks.md#cd-013) | 🟡 Średnie | CD-011 |
-| CD-014 | [Program w terminalu (CLI)](docs/tasks.md#cd-014) | 🟡 Średnie | CD-012, CD-013 |
+| CD-014 | [Program w terminalu (CLI)](docs/tasks.md#cd-014) | 🟡 Średnie | CD-012, CD-013, CD-029 |
+| CD-029 | [Blokada pliku bazy](docs/tasks.md#cd-029) | 🟡 Średnie | CD-006 |
 
 ### Etap 4: dowody
 
@@ -88,7 +89,7 @@ Następne w kolejce: CD-010. Decyzje CD-009 i CD-020 mogą poczekać, aż będą
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
-| CD-006 | [Copy-on-write, checkpoint i ponowne otwarcie](docs/tasks.md#cd-006) | Claude Code | [PR #17](https://github.com/MoviaQ/crashdb/pull/17) (draft), gałąź `cd-006-copy-on-write`, kod: `c7d43af`. Moduł `store` (`create`, `open`, `checkpoint`), poprawki obok stron w `tree`. Lokalnie na macOS: `scripts/check.sh` OK. Awaria i błąd na każdej operacji checkpointu (40 ziaren) i tworzenia bazy (100 ziaren), 100 tys. kluczy na prawdziwym pliku, plik nie rośnie przez 500 checkpointów. 18 ręcznych sabotaży złapanych, `cargo mutants` bez `MISSED` i bez zapętleń. Do zatwierdzenia przez Macieja: [decyzja 0014](docs/decisions/0014-uklad-pliku-danych.md). Nie sprawdzono lokalnie: Linux i pokrycie (robi to CI); trwałości po prawdziwym zaniku prądu (CD-017). |
+| CD-006 | [Copy-on-write, checkpoint i ponowne otwarcie](docs/tasks.md#cd-006) | Claude Code | [PR #17](https://github.com/MoviaQ/crashdb/pull/17) (draft), gałąź `cd-006-copy-on-write`, kod: `c7d43af`. Moduł `store` (`create`, `open`, `checkpoint`), poprawki obok stron w `tree`. Lokalnie na macOS: `scripts/check.sh` OK. Awaria i błąd na każdej operacji checkpointu (40 ziaren) i tworzenia bazy (100 ziaren), 100 tys. kluczy na prawdziwym pliku, plik nie rośnie przez 500 checkpointów. 18 ręcznych sabotaży złapanych, `cargo mutants` bez `MISSED` i bez zapętleń. [Decyzja 0014](docs/decisions/0014-uklad-pliku-danych.md) zatwierdzona przez Macieja. Nie sprawdzono lokalnie: Linux i pokrycie (robi to CI); trwałości po prawdziwym zaniku prądu (jest tylko symulacja; CD-017 też tego nie sprawdzi). |
 | CD-025 | [Walidacja nazw plików w bramce dyskowej](docs/tasks.md#cd-025) ([#11](https://github.com/MoviaQ/crashdb/issues/11)) | OpenCode | [PR #16](https://github.com/MoviaQ/crashdb/pull/16) (draft), kod `e7a1cd4`. Lokalnie na macOS `scripts/check.sh` — OK, `cargo test -p crashdb --lib rejects_invalid_file_names` — 2 passed, `python3 scripts/check_repo.py` — 0 błędów. Nie sprawdzono: Linux, CI, pokrycie i `cargo mutants` (sprawdza CI). |
 
 ## Gotowe
@@ -111,3 +112,4 @@ Następne w kolejce: CD-010. Decyzje CD-009 i CD-020 mogą poczekać, aż będą
 - 2026-12-22: Połączono CD-002 (PR #3, `7e626f2`) i PR #7 (`06ae59b`). Claude Code przejął CD-003.
 - 2026-12-22: Połączono CD-003 (PR #8, `0d697b3`) i CD-005 (PR #6, `bbfa9ac`). CD-006 i CD-010 mają spełniony warunek startu.
 - 2026-12-22: Skan repozytorium wykrył 5 problemów (#11–#15). Pogrupowano je w 4 paczki PR: CD-025–CD-028.
+- 2026-12-22: Maciej zatwierdził decyzję 0014. Doszła karta CD-029 (blokada pliku bazy).

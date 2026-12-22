@@ -1,6 +1,6 @@
 # 0014: Układ pliku danych i tworzenie bazy
 
-Data: 2026-12-22 · Status: propozycja, czeka na zatwierdzenie przez Macieja
+Data: 2026-12-22 · Status: przyjęta
 
 ## Kontekst
 
@@ -42,4 +42,5 @@ a kod prostszy.
 - Gdy zepsuje się najnowszy superblock, baza otwiera poprzednią wersję i sama tego
   nie zgłasza, bo wygląda to tak samo jak przerwany checkpoint. Utratę wykryje dopiero
   znacznik potwierdzenia (CD-012).
-- Nie ma blokady przed otwarciem jednej bazy przez dwa programy naraz.
+- Nie ma jeszcze blokady przed otwarciem jednej bazy przez dwa programy naraz; doda ją
+  CD-029, przed pierwszym użyciem bazy z terminala (CD-014).

@@ -60,7 +60,8 @@ przyjmować zapisy.
 **Strona** ma typ, własny numer, liczbę wpisów, generację i sumę kontrolną.
 Numer pozwala wykryć stronę zapisaną w złym miejscu. Wspólny początek kluczy jest
 na stronie zapisany raz, a za nim leżą ciasno wpisy w kolejności kluczy. Dokładny
-układ: [decyzja 0013](decisions/0013-zamrozona-strona-i-poprawki.md).
+układ: [decyzja 0013](decisions/0013-zamrozona-strona-i-poprawki.md). Miejsca stron i
+superblocków w pliku: [decyzja 0014](decisions/0014-uklad-pliku-danych.md).
 
 **Superblock** ma wersję formatu, generację, numer strony głównej, liczbę stron,
 numer ostatniej transakcji objętej checkpointem, jej pozycję w dzienniku (LSN),
