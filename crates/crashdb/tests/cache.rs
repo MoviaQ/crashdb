@@ -42,7 +42,11 @@ fn contents(store: &mut Store<crashdb::sim::SimFile>) -> Result<Model, StoreErro
     let mut all = Model::new();
     for entry in store.scan(..)?.take(200_000) {
         let (key, value) = entry?;
+        let ordered = all.last_key_value().is_none_or(|(last, _)| last < &key);
         all.extend([(key, value)]);
+        if !ordered {
+            break;
+        }
     }
     Ok(all)
 }

@@ -33,7 +33,11 @@ fn contents<F: DiskFile>(store: &mut Store<F>) -> TestResult<Model> {
     let mut all = Model::new();
     for entry in store.scan(..)?.take(200_000) {
         let (key, value) = entry?;
+        let ordered = all.last_key_value().is_none_or(|(last, _)| last < &key);
         all.extend([(key, value)]);
+        if !ordered {
+            break;
+        }
     }
     Ok(all)
 }
@@ -227,7 +231,7 @@ fn disk_error_during_a_checkpoint_leaves_the_whole_old_or_new_version() {
 /// obowiązuje cała stara albo cała nowa wersja.
 fn tiny_cache_fault_during_checkpoint(fault: Fault, cache_frames: usize) -> TestResult<u32> {
     let mut tried = 0_u32;
-    for seed in 0..5 {
+    for seed in 0..10 {
         let mut steps = Steps::new();
         while let Some(step) = steps.next() {
             let (disk, mut store, old) = prepared_with_cache(seed, cache_frames)?;
@@ -266,10 +270,10 @@ fn tiny_cache_fault_during_checkpoint(fault: Fault, cache_frames: usize) -> Test
 
 #[test]
 fn tiny_cache_crash_during_a_checkpoint_leaves_the_whole_old_or_new_version() {
-    assert!(tiny_cache_fault_during_checkpoint(Fault::Crash, 1).unwrap() > 50);
-    assert!(tiny_cache_fault_during_checkpoint(Fault::Crash, 2).unwrap() > 50);
+    assert!(tiny_cache_fault_during_checkpoint(Fault::Crash, 1).unwrap() > 100);
+    assert!(tiny_cache_fault_during_checkpoint(Fault::Crash, 2).unwrap() > 100);
     assert!(
-        tiny_cache_fault_during_checkpoint(Fault::Error(ErrorKind::StorageFull), 1).unwrap() > 50
+        tiny_cache_fault_during_checkpoint(Fault::Error(ErrorKind::StorageFull), 1).unwrap() > 100
     );
 }
 

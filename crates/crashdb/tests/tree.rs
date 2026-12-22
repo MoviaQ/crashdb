@@ -54,7 +54,16 @@ type Rows = Vec<(Vec<u8>, Vec<u8>)>;
 const MAX_ROWS: usize = 200_000;
 
 fn scan(tree: &mut Tree, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Rows, StoreError> {
-    tree.scan((start, end))?.take(MAX_ROWS).collect()
+    let mut rows = Vec::new();
+    for entry in tree.scan((start, end))? {
+        let row = entry?;
+        let ordered = rows.last().is_none_or(|(last, _)| last < &row.0);
+        rows.push(row);
+        if !ordered || rows.len() >= MAX_ROWS {
+            break;
+        }
+    }
+    Ok(rows)
 }
 
 /// Porównuje całą zawartość i budowę drzewa z modelem: najpierw ze zmianami, które

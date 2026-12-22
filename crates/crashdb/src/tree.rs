@@ -1012,12 +1012,12 @@ mod tests {
         fn scan_from(&mut self, start: &[u8]) -> Result<Vec<OwnedEntry>, StoreError> {
             let key = start.to_vec();
             let Self { file, tree } = self;
-            tree.scan(file, key.as_slice()..)?.collect()
+            tree.scan(file, key.as_slice()..)?.take(4096).collect()
         }
 
         fn scan_all(&mut self) -> Result<Vec<OwnedEntry>, StoreError> {
             let Self { file, tree } = self;
-            tree.scan(file, ..)?.collect()
+            tree.scan(file, ..)?.take(4096).collect()
         }
 
         fn scan_take(&mut self, limit: usize) -> Vec<Result<OwnedEntry, StoreError>> {
@@ -1298,6 +1298,31 @@ mod tests {
         fixture.insert(&[0], &[0; PAGE / 4 - 1]).unwrap();
         fixture.fold();
         assert_eq!(fixture.tree.live.len(), 3);
+    }
+
+    #[test]
+    fn discard_uncommitted_leaves_only_live_pages_in_cache() {
+        let mut fixture = Fixture::empty();
+        fixture.check().unwrap();
+        for i in 0..20_u8 {
+            fixture.insert(&[i], &[7; 900]).unwrap();
+        }
+        let rebuilt = fixture.rebuild(1, 10..100).unwrap();
+        assert!(rebuilt.added.len() > 1);
+        assert!(
+            rebuilt
+                .added
+                .iter()
+                .all(|id| fixture.tree.cache.contains(*id))
+        );
+        fixture.tree.discard_uncommitted();
+        assert!(fixture.tree.cache.contains(0));
+        assert!(
+            rebuilt
+                .added
+                .iter()
+                .all(|id| !fixture.tree.cache.contains(*id))
+        );
     }
 
     #[test]

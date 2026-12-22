@@ -227,6 +227,19 @@ mod tests {
     }
 
     #[test]
+    fn eviction_tie_uses_frame_order() {
+        let mut cache = cache(2);
+        // Po wyczerpaniu licznika czasu wszystkie ramki mają ten sam znacznik.
+        cache.tick = u64::MAX.saturating_sub(1);
+        let mut write = |_: &Page| Ok::<(), ()>(());
+        cache.put(page(1), false, &mut write).unwrap();
+        cache.put(page(2), false, &mut write).unwrap();
+        cache.put(page(3), false, &mut write).unwrap();
+        assert!(!cache.contains(1), "przy remisie wypada pierwsza ramka");
+        assert!(cache.contains(2) && cache.contains(3));
+    }
+
+    #[test]
     fn page_in_use_is_not_evicted() {
         let mut cache = cache(2);
         let mut write = |_: &Page| Ok::<(), ()>(());
