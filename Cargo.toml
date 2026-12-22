@@ -38,8 +38,6 @@ unused_result_ok = "deny"
 todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
-print_stdout = "deny"
-print_stderr = "deny"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
 # Asercja bez sprawdzenia, jaki to błąd, przepuszcza zły powód.

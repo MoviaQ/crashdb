@@ -1,6 +1,6 @@
 # crashdb — tablica zadań
 
-Aktualizacja: 2026-12-21. Źródło prawdy o statusie i właścicielu pracy.
+Aktualizacja: 2026-12-22. Źródło prawdy o statusie i właścicielu pracy.
 
 Jak działa baza i co obiecuje: [dokument projektu](docs/PROJEKT.md).
 Zakres i etapy: [plan](docs/PLAN.md). Powody wyborów: [decyzje](docs/decisions/).
@@ -26,7 +26,7 @@ Brak.
 | CD-009 | [Decyzja: format zapytań agenta i język nazw](docs/tasks.md#cd-009) | 3 | 🟢 Łatwe | Maciej + AI |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 
-Następne po przyjęciu CD-001: CD-002 i CD-004 (etap 1). Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzebne.
+Następne w kolejce: odbiór CD-002 (PR #3) i CD-005 (PR #6), które są w „Przegląd”, oraz PR #7 (`ci/relax-agent-blockers`). Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzebne.
 
 ## Backlog
 
@@ -34,7 +34,6 @@ Następne po przyjęciu CD-001: CD-002 i CD-004 (etap 1). Decyzje CD-009 i CD-02
 
 | ID | Zadanie (1 PR) | Trudność | Warunek startu |
 |---|---|---|---|
-| CD-002 | [Bramka dyskowa i prawdziwy plik](docs/tasks.md#cd-002) | 🟡 Średnie | CD-001 |
 | CD-003 | [Udawany dysk](docs/tasks.md#cd-003) | 🔴 Trudne | CD-002 |
 | CD-006 | [Copy-on-write, checkpoint i ponowne otwarcie](docs/tasks.md#cd-006) | 🔴 Trudne | CD-003, CD-005 |
 | CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | 🟡 Średnie | CD-006 |
@@ -88,18 +87,20 @@ Następne po przyjęciu CD-001: CD-002 i CD-004 (etap 1). Decyzje CD-009 i CD-02
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
-| CD-024 | [Ścisłe CI dla pracy agentów](docs/tasks.md#cd-024) | Claude Code | [PR nr 5](https://github.com/MoviaQ/crashdb/pull/5). `63a4beb`: pierwsza wersja, CI na GitHubie zielone (Ubuntu i macOS). `cc6b16b`: poprawki po niezależnym przeglądzie i dostosowanie kodu CD-004. Lokalnie na macOS: `scripts/check.sh`, `pokrycie` i `zizmor` OK, `mutanty` 21 (19 złapanych, 2 się nie kompilują). Logika `Strażnika` na atrapie GitHuba: 23 przypadki OK. Kod CD-004 po zmianach daje te same bajty co przed nimi (2000 zapisów, 8000 odczytów). Nie sprawdzono: `Strażnik` na GitHubie, bo ruszy dopiero po połączeniu z `main`. |
-| CD-001 | [Szkielet projektu w Ruście i CI](docs/tasks.md#cd-001) | OpenCode | PR #2. Commity: `2db732d` (przejęcie), `0e5e385` (szkielet), `91b7ae7` (poprawki po przeglądzie). Workspace: `crates/crashdb` (biblioteka silnika) i `crates/crashdb-cli` (program); CI na Ubuntu i macOS; `AGENTS.md`. Sprawdzone na macOS: `cargo fmt --all --check` — OK; `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` — OK, 0 ostrzeżeń; `cargo test --workspace --all-features --locked` — 1/1 + 0 doctestów; celowo zepsuty test — `cargo test` kończy się kodem 101, po przywróceniu 1/1; `cargo run --quiet --locked -p crashdb-cli` — `crashdb 0.1.0`. CI GitHub Actions: zielone na Ubuntu i macOS. Nie sprawdzono lokalnie na Linuksie (sprawdza to CI). |
-| CD-004 | [Format strony i superblocku](docs/tasks.md#cd-004) | Antigravity | Gałąź `cd-004-format-strony-i-superblocku`, commit `a254674`. Moduły `checksum` (CRC32C, bez zewnętrznych zależności) i `format` (strona 4096 B, superblock 4096 B, `select_superblock`, odmowa przy nieznanej wersji formatu). Sprawdzone na macOS: `cargo fmt --all --check` — OK; `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` — OK, 0 ostrzeżeń; `cargo test --workspace --all-features --locked` — 15/15 (3 unit testy `checksum`, 11 testów integracyjnych `format`, w tym zmiana każdego pojedynczego bitu w stronie i superblocku, 1 test CLI) + 0 doctestów. Nie sprawdzono: CI na Linuksie i macOS (brak push/PR), pełny fuzzing poza 200 losowymi buforami. |
+| CD-002 | [Bramka dyskowa i prawdziwy plik](docs/tasks.md#cd-002) | Antigravity | [PR #3](https://github.com/MoviaQ/crashdb/pull/3), gałąź `cd-002-bramka-dyskowa`, head `0908b97`. Cechy `Disk`/`DiskFile`, `RealFs`/`RealFile` (`F_FULLFSYNC` na macOS, trwałe `create` z synchronizacją katalogu) oraz fail-closed `scripts/check-disk-gate.sh` w `scripts/check.sh`. Na CI (`0908b97`): `Reguły`, `Testy` (Ubuntu i macOS) i pokrycie — OK; `cargo mutants` 25 tested: 16 caught, 3 unviable, 6 MISSED (3 macOS-only + 3 `sync` → `Ok(())`; trwałość sprawdza CD-003/CD-017). Nie sprawdzono: `cargo-llvm-cov`/`cargo-mutants` lokalnie, trwałości po zaniku prądu i `F_FULLFSYNC` na różnych systemach plików macOS (CD-017). |
 | CD-005 | [Drzewo B+: zapis, odczyt, skan](docs/tasks.md#cd-005) | Claude Code | [PR nr 6](https://github.com/MoviaQ/crashdb/pull/6). Kod w commitach `a37477f`, `4167d1b` i `46acc9a` (układ strony z [decyzji 0013](docs/decisions/0013-zamrozona-strona-i-poprawki.md), część 1). Moduł `tree` (`insert`, `get`, `scan`, `check`) i `tree/node` (układ wpisów na stronie). Sprawdzone na macOS: `scripts/check.sh` — OK, testy 59/59 w wersji zwykłej i `--release`, w tym losowe operacje porównane z `BTreeMap`, klucze z długim wspólnym początkiem, 100 tys. kluczy i 500 wpisów o maksymalnym rozmiarze; budowa drzewa sprawdzana po każdej serii. Ręcznie zepsuty kod (31 usterek): 29 złapanych, 2 pokazały zbędne porównania, które usunięto. Liczba stron przed i po zmianie układu: historia 3184 → 2268, małe wartości 1637 → 1097, wartości 400 B 4717 → 4782. Koszt: skan i wstawianie wolniejsze, liczby w decyzji 0013. Nie sprawdzono lokalnie: Linux, pokrycie i `cargo mutants` (sprawdza to CI); szybkość względem innych baz (CD-018). |
 
 ## Gotowe
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
-| CD-000 | Etap 0: decyzje 0001–0011 i dokument projektu | Maciej + Claude Code | [docs/PROJEKT.md](docs/PROJEKT.md), [docs/decisions/](docs/decisions/). Tylko dokumentacja, kodu jeszcze nie ma. |
+| CD-000 | Etap 0: decyzje 0001–0011 i dokument projektu | Maciej + Claude Code | [PR #1](https://github.com/MoviaQ/crashdb/pull/1) (połączony `75d7763`). [docs/PROJEKT.md](docs/PROJEKT.md), [docs/decisions/](docs/decisions/). Tylko dokumentacja, kodu jeszcze nie ma. |
+| CD-001 | [Szkielet projektu w Ruście i CI](docs/tasks.md#cd-001) | OpenCode | [PR #2](https://github.com/MoviaQ/crashdb/pull/2) (połączony `abaf258`, 2026-12-21). Workspace `crates/crashdb` i `crates/crashdb-cli`, CI na Ubuntu i macOS, `AGENTS.md`. Sprawdzone na macOS i w CI (Ubuntu i macOS zielone). |
+| CD-004 | [Format strony i superblocku](docs/tasks.md#cd-004) | Antigravity | [PR #4](https://github.com/MoviaQ/crashdb/pull/4) (połączony `e7ceb65`, 2026-12-21). Moduły `checksum` (CRC32C) i `format` (strona 4096 B, superblock 4096 B, `select_superblock`, odmowa przy nieznanej wersji). Dostosowane do reguł CD-024 w `cc6b16b`. |
+| CD-024 | [Ścisłe CI dla pracy agentów](docs/tasks.md#cd-024) | Claude Code | [PR #5](https://github.com/MoviaQ/crashdb/pull/5) (połączony `7301224`, 2026-12-21). Dodatkowo w `c9cfea1` usunięto workflow `Strażnik` i wymóg etykiety `zgoda-macieja`. |
 
 ## Dziennik
 
 - 2026-12-21: Maciej zatwierdził dokument projektu i decyzję 0011. Powstała tablica i karty CD-001–CD-023.
-- 2026-12-21: CD-001 po niezależnym przeglądzie w „Przegląd” (PR #2, commity `2db732d`, `0e5e385`, `91b7ae7`); poprawiono podwójny run CI, dodano doctesty do `cargo test` i usunięto zbędny test wersji. CD-002 i CD-004 czekają w backlogu na przyjęcie CD-001.
+- 2026-12-21: Połączono z `main`: CD-001 (PR #2, `abaf258`), CD-004 (PR #4, `e7ceb65`) i CD-024 (PR #5, `7301224`), następnie w `c9cfea1` usunięto workflow `Strażnik`.
+- 2026-12-22: Zaktualizowano tablicę do faktycznego stanu repo i PR-ów: CD-001, CD-004 i CD-024 w „Gotowe”; CD-002 (PR #3, draft) i CD-005 (PR #6, draft) w „Przegląd”. Otwarty jest też PR #7 (`ci/relax-agent-blockers`).
