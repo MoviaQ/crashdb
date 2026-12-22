@@ -185,6 +185,14 @@ pub(crate) fn validate_file_name(name: &str) -> io::Result<&Path> {
             "file name must not be empty",
         ));
     }
+    // `Path::components()` pomija końcowe `/` i `/.`, a `Path` dopuszcza bajt NUL.
+    // Odrzucamy je jawnie, żeby bramka realna i symulowana zgadzały się co do nazw.
+    if name.contains('/') || name.contains('\0') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("file name must not contain '/' or NUL: {name:?}"),
+        ));
+    }
     let path = Path::new(name);
     let mut components = path.components();
     match (components.next(), components.next()) {
@@ -365,7 +373,16 @@ mod tests {
         let dir = TempDir::new("bad-names");
         let fs = RealFs::new(&dir.path).unwrap();
 
-        for bad in ["", ".", "..", "sub/data.db", "/tmp/data.db"] {
+        for bad in [
+            "",
+            ".",
+            "..",
+            "sub/data.db",
+            "/tmp/data.db",
+            "data.db/",
+            "data.db/.",
+            "a\0b",
+        ] {
             assert_eq!(
                 fs.create(bad).unwrap_err().kind(),
                 io::ErrorKind::InvalidInput,

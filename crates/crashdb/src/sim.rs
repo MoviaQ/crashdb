@@ -539,6 +539,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_invalid_file_names() {
+        let disk = SimDisk::new(7);
+        for bad in [
+            "",
+            ".",
+            "..",
+            "sub/data.db",
+            "/tmp/data.db",
+            "data.db/",
+            "data.db/.",
+            "a\0b",
+        ] {
+            assert_eq!(
+                disk.create(bad).unwrap_err().kind(),
+                ErrorKind::InvalidInput,
+                "create accepted {bad:?}"
+            );
+            assert_eq!(
+                disk.open(bad).unwrap_err().kind(),
+                ErrorKind::InvalidInput,
+                "open accepted {bad:?}"
+            );
+        }
+        assert_eq!(disk.operations().unwrap(), 0);
+    }
+
+    #[test]
     fn rng_matches_the_reference_splitmix64_sequence() {
         let mut rng = Rng(1_234_567);
         let drawn: Vec<u64> = (0..5).map(|_| rng.next_u64()).collect();

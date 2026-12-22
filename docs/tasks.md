@@ -337,3 +337,67 @@ pochodzą z raportów.
 - Zmiana zasad projektu wymaga etykiety `zgoda-macieja`.
 
 **Odbiór:** każda reguła zostaje sprawdzona celową usterką. `CI OK` jest zielone.
+
+## CD-025
+
+**Walidacja nazw plików w bramce dyskowej** · 🟢 Łatwe · po CD-003
+
+**Po co:** `RealFs` i `SimDisk` muszą tak samo odrzucać niepoprawne nazwy plików
+([#11](https://github.com/MoviaQ/crashdb/issues/11)).
+
+**Wymagania:**
+- W `validate_file_name` odrzucać nazwy zawierające `/` albo bajt `\0`, zanim
+  zadziała `Path::components()` (który pomija końcowe `/` i `/.`).
+- Testy dla `"data.db/"`, `"data.db/."` i `"a\0b"` na `RealFs` i `SimDisk`.
+
+**Odbiór:** obie bramki zwracają `InvalidInput` dla tych nazw; `scripts/check.sh`
+i `CI OK` zielone.
+
+## CD-026
+
+**Uszczelnienie bramki CI i filtra macOS** · 🟢 Łatwe · po CD-024
+
+**Po co:** reguły w CI nie mogą przepuszczać obejść bramki dyskowej ani pomijać
+testów macOS przy zmianach platformowych
+([#12](https://github.com/MoviaQ/crashdb/issues/12),
+[#13](https://github.com/MoviaQ/crashdb/issues/13)).
+
+**Wymagania:**
+- W `scripts/check-disk-gate.sh` wykrywać spacje wokół `::` (np. `std :: fs`,
+  `use std :: { fs };`, `fs :: read`) oraz importy `use ...::fs;` bez końcowego `::`.
+- Bezpieczna iteracja po plikach w `check-disk-gate.sh` (odporna na spacje w nazwie).
+- Nowe przypadki negatywne w `scripts/test-check-disk-gate.sh`.
+- W `.github/workflows/ci.yml` rozszerzyć filtr `czy-macos` o
+  `crates/crashdb/src/disk/.*` i `(^|/)Cargo\.toml`.
+
+**Odbiór:** testy bramki wykrywają oba obejścia; `scripts/check.sh` i `CI OK` zielone.
+
+## CD-027
+
+**Ścisły warunek separatora w `Tree::check`** · 🟢 Łatwe · po CD-005
+
+**Po co:** uszkodzona strona wewnętrzna z separatorem równym dolnej granicy
+poddrzewa ma być zgłaszana od razu, a nie dopiero na pustym liściu
+([#14](https://github.com/MoviaQ/crashdb/issues/14)).
+
+**Wymagania:**
+- W `check_node` (`crates/crashdb/src/tree.rs`) wymagać dla `PageType::Internal`,
+  aby `*key > subtree.lower` (ściśle większe).
+- Test wykrywający taki błąd na stronie wewnętrznej.
+
+**Odbiór:** `Tree::check` wskazuje stronę wewnętrzną; `scripts/check.sh` i
+`CI OK` zielone.
+
+## CD-028
+
+**Aktualizacja `README.md` i karty CD-024** · 🟢 Łatwe · po CD-005
+
+**Po co:** dokumentacja ma odpowiadać aktualnemu stanowi `main`
+([#15](https://github.com/MoviaQ/crashdb/issues/15)).
+
+**Wymagania:**
+- Zaktualizować sekcję `Status` w `README.md` (następne: CD-006 i CD-010).
+- W karcie CD-024 (`docs/tasks.md`) poprawić nieaktualną wzmiankę o etykiecie
+  `zgoda-macieja` (usuniętej w `c9cfea1`).
+
+**Odbiór:** `python3 scripts/check_repo.py` zwraca 0 błędów.
