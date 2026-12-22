@@ -115,8 +115,7 @@ impl<'a> Node<'a> {
             let all = matches(prefix.cmp(key));
             return Ok(if all { len } else { unknown.start });
         };
-        while !unknown.is_empty() {
-            let middle = usize::midpoint(unknown.start, unknown.end);
+        while let Some(middle) = unknown.clone().nth(unknown.len() / 2) {
             if matches(self.cell(middle)?.0.cmp(wanted)) {
                 unknown.start = middle.saturating_add(1);
             } else {
@@ -198,18 +197,6 @@ pub(crate) fn shortest_separator(left: &[u8], right: &[u8]) -> Vec<u8> {
     right.iter().take(len).copied().collect()
 }
 
-/// Dzieli wpisy na te bez zapisanego klucza i te z kluczem.
-fn split_unstored<'e, 'a>(
-    page_type: PageType,
-    entries: &'e [Entry<'a>],
-) -> (&'e [Entry<'a>], &'e [Entry<'a>]) {
-    let unstored = match page_type {
-        PageType::Leaf => 0,
-        PageType::Internal => entries.len().min(1),
-    };
-    entries.split_at(unstored)
-}
-
 /// Wspólny początek wszystkich kluczy. Są posortowane, więc wystarczą skrajne.
 fn shared_prefix<'e>(entries: &'e [Entry<'_>]) -> &'e [u8] {
     match entries {
@@ -219,20 +206,55 @@ fn shared_prefix<'e>(entries: &'e [Entry<'_>]) -> &'e [u8] {
     }
 }
 
+/// Układ wpisów na stronie. Z niego wynika i rozmiar, i zapis strony, więc
+/// decyzja o podziale nie może się rozjechać z tym, co trafi na stronę.
+struct Layout<'e, 'a> {
+    /// Wpisy bez zapisanego klucza: na stronie wewnętrznej pierwszy.
+    unstored: &'e [Entry<'a>],
+    stored: &'e [Entry<'a>],
+    prefix: &'e [u8],
+    /// Pozycja pierwszego wpisu, zaraz za opisami.
+    cells_start: usize,
+}
+
+impl<'e, 'a> Layout<'e, 'a> {
+    fn new(page_type: PageType, entries: &'e [Entry<'a>]) -> Self {
+        let (unstored, stored) = entries.split_at(match page_type {
+            PageType::Leaf => 0,
+            PageType::Internal => entries.len().min(1),
+        });
+        let prefix = shared_prefix(stored);
+        let slots = entries.len().saturating_mul(slot_size(page_type));
+        Self {
+            unstored,
+            stored,
+            prefix,
+            cells_start: [1, prefix.len(), slots].into_iter().sum(),
+        }
+    }
+
+    /// Reszta klucza i dane każdego wpisu. `None` oznacza klucz bez wspólnego
+    /// początku, czyli złą kolejność kluczy.
+    fn cells(&self) -> impl Iterator<Item = Option<(&'e [u8], &'a [u8])>> {
+        let prefix = self.prefix;
+        let unstored = self.unstored.iter().map(|(_, data)| Some((&[][..], *data)));
+        let stored = self
+            .stored
+            .iter()
+            .map(move |(key, data)| Some((key.strip_prefix(prefix)?, *data)));
+        unstored.chain(stored)
+    }
+}
+
 /// Miejsce, które wpisy zajmą w treści strony.
+///
+/// Wpis, którego nie da się zapisać, nie liczy się tutaj; odrzuci go `build`.
 pub(crate) fn encoded_size(page_type: PageType, entries: &[Entry<'_>]) -> usize {
-    let (unstored, stored) = split_unstored(page_type, entries);
-    let prefix_len = shared_prefix(stored).len();
-    let slots = entries.len().saturating_mul(slot_size(page_type));
-    let rests = stored
-        .iter()
-        .map(|(key, _)| key.len().saturating_sub(prefix_len));
-    let data = unstored.iter().chain(stored).map(|(_, data)| data.len());
-    [1, prefix_len, slots]
-        .into_iter()
-        .chain(rests)
-        .chain(data)
-        .sum()
+    let layout = Layout::new(page_type, entries);
+    let cells = layout.cells().flatten();
+    cells.fold(layout.cells_start, |size, (rest, data)| {
+        size.saturating_add(rest.len()).saturating_add(data.len())
+    })
 }
 
 /// Buduje stronę z wpisów podanych w kolejności kluczy.
@@ -255,23 +277,16 @@ pub(crate) fn build(
 
 fn write_entries(page: &mut Page, entries: &[Entry<'_>]) -> Option<()> {
     page.entry_count = u32::try_from(entries.len()).ok()?;
-    let (unstored, stored) = split_unstored(page.page_type, entries);
-    let prefix = shared_prefix(stored);
-    let mut content = vec![u8::try_from(prefix.len()).ok()?];
-    content.extend(prefix);
+    let layout = Layout::new(page.page_type, entries);
+    let mut content = vec![u8::try_from(layout.prefix.len()).ok()?];
+    content.extend(layout.prefix);
 
     let mut cells: Vec<u8> = Vec::new();
-    let slots_len = entries.len().checked_mul(slot_size(page.page_type))?;
-    let cells_start = content.len().checked_add(slots_len)?;
-    let unstored = unstored.iter().map(|(_, data)| Some((&[][..], *data)));
-    let stored = stored
-        .iter()
-        .map(|(key, data)| Some((key.strip_prefix(prefix)?, *data)));
-    for cell in unstored.chain(stored) {
+    for cell in layout.cells() {
         let (rest, data) = cell?;
         cells.extend(rest);
         cells.extend(data);
-        let end = cells_start.checked_add(cells.len())?;
+        let end = layout.cells_start.checked_add(cells.len())?;
         content.extend(u16::try_from(end).ok()?.to_le_bytes());
         if page.page_type == PageType::Leaf {
             content.push(u8::try_from(rest.len()).ok()?);
@@ -373,6 +388,16 @@ pub(crate) mod tests {
         assert!(encoded_size(PageType::Leaf, &entries[..3]) <= PAGE_BODY_SIZE);
         let page = build(PageType::Leaf, 1, &entries[..3]).unwrap();
         assert_eq!(Node::new(&page).entries().unwrap(), entries[..3]);
+        assert_eq!(
+            build(PageType::Leaf, 1, &entries).unwrap_err(),
+            corrupt(1, "wpisy nie mieszczą się na stronie")
+        );
+    }
+
+    #[test]
+    fn keys_out_of_order_are_not_written() {
+        // Skrajne klucze mają wspólny początek, którego środkowy nie ma.
+        let entries = owned(&[(b"ab", b""), (b"x", b""), (b"ac", b"")]);
         assert_eq!(
             build(PageType::Leaf, 1, &entries).unwrap_err(),
             corrupt(1, "wpisy nie mieszczą się na stronie")
@@ -512,7 +537,7 @@ pub(crate) mod tests {
                 PageType::Leaf => Vec::new(),
                 PageType::Internal => owned(&[(b"", CHILD)]),
             };
-            for i in 100_000.. {
+            for i in 100_000..101_000 {
                 let key = format!("{}{i}", "m".repeat(MAX_KEY_LEN - 6));
                 full.push((key.into_bytes(), CHILD));
                 if encoded_size(page_type, &full) > PAGE_BODY_SIZE {
