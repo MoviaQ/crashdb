@@ -17,9 +17,7 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
-|---|---|---|---|---|
-| CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | 1 | 🟡 Średnie | Claude Code |
+Brak.
 
 ## Gotowe do wzięcia
 
@@ -86,6 +84,7 @@ Brak.
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
+| CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | Claude Code | [PR #22](https://github.com/MoviaQ/crashdb/pull/22), gałąź `cd-007-usuwanie`, kod: `0a0239e`. `Store::delete`, [decyzja 0015](docs/decisions/0015-strona-wewnetrzna-z-jednym-potomkiem.md) wybrana przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK. Model z usuwaniem do pustej bazy, 600 checkpointów dopisywania i usuwania bez wzrostu pliku, awaria na każdej operacji checkpointu z usuwaniem (20 ziaren). Lokalnie nie sprawdzono: `cargo mutants`, pokrycie, `cargo-deny`, `zizmor` (robi to CI). |
 | CD-006 | [Copy-on-write, checkpoint i ponowne otwarcie](docs/tasks.md#cd-006) | Claude Code | [PR #17](https://github.com/MoviaQ/crashdb/pull/17) (draft), gałąź `cd-006-copy-on-write`, kod: `c7d43af`. Moduł `store` (`create`, `open`, `checkpoint`), poprawki obok stron w `tree`. Lokalnie na macOS: `scripts/check.sh` OK. Awaria i błąd na każdej operacji checkpointu (40 ziaren) i tworzenia bazy (100 ziaren), 100 tys. kluczy na prawdziwym pliku, plik nie rośnie przez 500 checkpointów. 18 ręcznych sabotaży złapanych, `cargo mutants` bez `MISSED` i bez zapętleń. [Decyzja 0014](docs/decisions/0014-uklad-pliku-danych.md) zatwierdzona przez Macieja. W CI na `cec19f5`: Linux, macOS, pokrycie 97,86% linii i `cargo mutants` OK. Nie sprawdzono: trwałości po prawdziwym zaniku prądu (jest tylko symulacja; CD-017 też tego nie sprawdzi). |
 | CD-028 | [Aktualizacja `README.md` i karty CD-024](docs/tasks.md#cd-028) ([#15](https://github.com/MoviaQ/crashdb/issues/15)) | Mistral Vibe | [PR #20](https://github.com/MoviaQ/crashdb/pull/20), kod `5217f55`. Lokalnie na macOS `scripts/check.sh` — OK (testy w debug i release), `python3 scripts/check_repo.py` — 0 błędów. Nie sprawdzono lokalnie: Linux, CI, pokrycie, `cargo mutants` i `scripts/check.sh otoczenie` (wymagają CI lub dodatkowych narzędzi). |
 | CD-026 | [Uszczelnienie bramki CI i filtra macOS](docs/tasks.md#cd-026) ([#12](https://github.com/MoviaQ/crashdb/issues/12), [#13](https://github.com/MoviaQ/crashdb/issues/13)) | OpenCode | [PR #18](https://github.com/MoviaQ/crashdb/pull/18), kod `74c529e`, `dd6015c` i `1f51872`. Lokalnie na macOS `scripts/check.sh` (kod i testy w debug i release) — OK, `sh scripts/test-check-disk-gate.sh` — OK, `python3 scripts/check_repo.py` — 0 błędów, filtr `czy-macos` sprawdzony ręcznie dla `disk.rs`, `disk/...`, `Cargo.toml` i plików spoza filtra. Nie sprawdzono: Linux, CI, `scripts/check.sh otoczenie` (brak `zizmor` i `cargo-deny` lokalnie). |
