@@ -336,7 +336,8 @@ pochodzą z raportów.
 - Testy na Linuksie i macOS, pokrycie co najmniej 90% linii i sprawdzenie, czy
   testy łapią celowo zepsuty kod.
 - Kontrola cudzych bibliotek, spójności dokumentów i samych workflow.
-- Zmiana zasad projektu wymaga etykiety `zgoda-macieja`.
+
+Workflow `Strażnik` i wymóg etykiety `zgoda-macieja` zostały usunięte w `c9cfea1`.
 
 **Odbiór:** każda reguła zostaje sprawdzona celową usterką. `CI OK` jest zielone.
 
