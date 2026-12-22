@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
+|---|---|---|---|---|
+| CD-010 | [Format dziennika i jego czytanie](docs/tasks.md#cd-010) | 3 | 🟡 Średnie | OpenCode |
 
 ## Gotowe do wzięcia
 
@@ -26,7 +28,6 @@ Brak.
 | CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | 1 | 🟡 Średnie | — |
 | CD-008 | [Cache stron](docs/tasks.md#cd-008) | 2 | 🟡 Średnie | — |
 | CD-009 | [Decyzja: format zapytań agenta i język nazw](docs/tasks.md#cd-009) | 3 | 🟢 Łatwe | Maciej + AI |
-| CD-010 | [Format dziennika i jego czytanie](docs/tasks.md#cd-010) | 3 | 🟡 Średnie | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 | CD-029 | [Blokada pliku bazy](docs/tasks.md#cd-029) | 3 | 🟡 Średnie | — |
 
