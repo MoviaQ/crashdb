@@ -361,9 +361,11 @@ pub fn read_bytes(bytes: &[u8], wal_id: &[u8; WAL_ID_LEN]) -> JournalRead {
         let damage_at = usize::try_from(corruption.offset).unwrap_or(bytes.len());
         let mut position = damage_at.saturating_add(1);
         let mut last_lsn = previous_lsn;
-        while position < bytes.len() {
+        while let Some(rest) = bytes.get(position..) {
+            if rest.is_empty() {
+                break;
+            }
             let position_u64 = u64::try_from(position).unwrap_or(u64::MAX);
-            let rest = bytes.get(position..).unwrap_or_default();
             match decode_record(rest, position_u64, wal_id) {
                 Ok((record, consumed)) if last_lsn.is_none_or(|seen| record.lsn > seen) => {
                     last_lsn = Some(record.lsn);

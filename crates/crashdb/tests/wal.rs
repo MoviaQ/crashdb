@@ -116,6 +116,59 @@ impl DiskFile for FailingFile {
 }
 
 #[test]
+fn format_constants_match_the_decision() {
+    assert_eq!(MIN_RECORD_LEN, 36);
+    assert_eq!(MAX_RECORD_LEN, 1192);
+    let max_put = rec(
+        1,
+        1,
+        RecordBody::Put {
+            key: vec![b'k'; MAX_KEY_LEN],
+            value: vec![b'v'; MAX_VALUE_LEN],
+        },
+    );
+    assert_eq!(encode_at(&max_put, 0).len(), MAX_RECORD_LEN);
+}
+
+#[test]
+fn every_error_variant_has_an_explanation() {
+    let errors = [
+        WalError::KeyTooLong { len: 129 },
+        WalError::ValueTooLong { len: 1025 },
+        WalError::GoalTooManyChars { chars: 501 },
+        WalError::GoalTooLong { bytes: 1001 },
+        WalError::TooManyChanges { count: 1001 },
+        WalError::InvalidUtf8,
+        WalError::BadMagic,
+        WalError::InvalidLength { len: 10 },
+        WalError::Truncated {
+            expected: 40,
+            available: 10,
+        },
+        WalError::NonZeroReserved { offset: 25 },
+        WalError::ChecksumMismatch {
+            expected: 1,
+            actual: 2,
+        },
+        WalError::UnknownType { raw: 9 },
+        WalError::InvalidPayload {
+            kind: "Put",
+            expected: 4,
+            actual: 1,
+        },
+        WalError::UnexpectedLsn {
+            expected: 2,
+            found: 3,
+        },
+        WalError::LsnExhausted { found: u64::MAX },
+    ];
+    for error in errors {
+        let message = error.to_string();
+        assert!(!message.is_empty(), "brak komunikatu dla {error:?}");
+    }
+}
+
+#[test]
 fn all_record_types_round_trip() {
     let bodies = [
         RecordBody::Begin {
