@@ -1,6 +1,6 @@
 # 0016: Format dziennika i jego czytanie
 
-Data: 2026-12-22 · Status: propozycja, czeka na zatwierdzenie przez Macieja
+Data: 2026-12-22 · Status: przyjęta
 
 ## Kontekst
 

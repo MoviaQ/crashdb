@@ -70,7 +70,8 @@ ustawienia bazy, losowy identyfikator bieżącego dziennika i sumę kontrolną.
 **Rekord dziennika** ma długość, kolejny numer (LSN), numer transakcji, typ,
 treść i sumę kontrolną. Do sumy wliczany jest identyfikator dziennika z
 superblocku. Dzięki temu baza nie pomyli rekordu ze starym dziennikiem ani z
-wartością, którą ktoś spreparował tak, by wyglądała jak rekord.
+wartością, którą ktoś spreparował tak, by wyglądała jak rekord. Dokładny układ:
+[decyzja 0016](decisions/0016-format-dziennika.md).
 
 | Typ rekordu | Treść |
 |---|---|
