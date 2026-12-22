@@ -483,7 +483,11 @@ fn check_node(node: Node<'_>, entries: &[Entry<'_>], subtree: &Subtree) -> Resul
         },
     };
     let in_range = |key: &Vec<u8>| {
-        *key >= subtree.lower && subtree.upper.as_ref().is_none_or(|upper| key < upper)
+        let above_lower = match node.page_type() {
+            PageType::Leaf => *key >= subtree.lower,
+            PageType::Internal => *key > subtree.lower,
+        };
+        above_lower && subtree.upper.as_ref().is_none_or(|upper| key < upper)
     };
     if !bounded.iter().all(|(key, _)| in_range(key)) {
         return Err(node.corrupt("klucz poza zakresem podanym przez stronę wyżej"));
@@ -956,6 +960,24 @@ mod tests {
                 page_id: 0,
                 reason: "wpisu nie da się zmieścić na żadnej stronie"
             })
+        );
+    }
+
+    #[test]
+    fn check_reports_an_internal_separator_equal_to_the_lower_bound() {
+        let tree = tree([
+            internal(0, &[(b"", 1), (b"m", 2)]),
+            leaf(1, &[(b"a", b"")]),
+            internal(2, &[(b"", 3), (b"m", 4)]),
+            leaf(3, &[]),
+            leaf(4, &[(b"m", b"")]),
+        ]);
+        assert_eq!(
+            tree.check().unwrap_err(),
+            TreeError::CorruptPage {
+                page_id: 2,
+                reason: "klucz poza zakresem podanym przez stronę wyżej"
+            }
         );
     }
 
