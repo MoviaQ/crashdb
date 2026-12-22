@@ -8,4 +8,7 @@ Plan MVP: [docs/PLAN.md](docs/PLAN.md).
 
 ## Status
 
-Etap 1 — szkielet silnika w Ruście i CI. [Dokument projektu](docs/PROJEKT.md) zatwierdzony. Zadania: [KANBAN.md](KANBAN.md). Następne: bramka dyskowa (CD-002) i format strony (CD-004).
+Etap 1 — szkielet silnika w Ruście i CI. [Dokument projektu](docs/PROJEKT.md) zatwierdzony.
+Zadania: [KANBAN.md](KANBAN.md). Połączone z `main`: bramka dyskowa (CD-002), udawany dysk
+(CD-003), format strony (CD-004), drzewo B+ (CD-005) i ścisłe CI (CD-024). Następne: copy-on-write
+i checkpoint (CD-006) oraz format dziennika (CD-010).

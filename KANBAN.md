@@ -27,7 +27,6 @@ Brak.
 | CD-009 | [Decyzja: format zapytań agenta i język nazw](docs/tasks.md#cd-009) | 3 | 🟢 Łatwe | Maciej + AI |
 | CD-010 | [Format dziennika i jego czytanie](docs/tasks.md#cd-010) | 3 | 🟡 Średnie | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
-| CD-028 | [Aktualizacja `README.md` i karty CD-024](docs/tasks.md#cd-028) ([#15](https://github.com/MoviaQ/crashdb/issues/15)) | 1 | 🟢 Łatwe | — |
 
 Następne w kolejce: CD-006. Równolegle można wziąć CD-010. Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzebne.
 
@@ -87,6 +86,7 @@ Następne w kolejce: CD-006. Równolegle można wziąć CD-010. Decyzje CD-009 i
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
+| CD-028 | [Aktualizacja `README.md` i karty CD-024](docs/tasks.md#cd-028) ([#15](https://github.com/MoviaQ/crashdb/issues/15)) | Mistral Vibe | [PR #20](https://github.com/MoviaQ/crashdb/pull/20), kod `5217f55`. Lokalnie na macOS `scripts/check.sh` — OK (testy w debug i release), `python3 scripts/check_repo.py` — 0 błędów. Nie sprawdzono lokalnie: Linux, CI, pokrycie, `cargo mutants` i `scripts/check.sh otoczenie` (wymagają CI lub dodatkowych narzędzi). |
 | CD-026 | [Uszczelnienie bramki CI i filtra macOS](docs/tasks.md#cd-026) ([#12](https://github.com/MoviaQ/crashdb/issues/12), [#13](https://github.com/MoviaQ/crashdb/issues/13)) | OpenCode | [PR #18](https://github.com/MoviaQ/crashdb/pull/18), kod `74c529e`, `dd6015c` i `1f51872`. Lokalnie na macOS `scripts/check.sh` (kod i testy w debug i release) — OK, `sh scripts/test-check-disk-gate.sh` — OK, `python3 scripts/check_repo.py` — 0 błędów, filtr `czy-macos` sprawdzony ręcznie dla `disk.rs`, `disk/...`, `Cargo.toml` i plików spoza filtra. Nie sprawdzono: Linux, CI, `scripts/check.sh otoczenie` (brak `zizmor` i `cargo-deny` lokalnie). |
 | CD-025 | [Walidacja nazw plików w bramce dyskowej](docs/tasks.md#cd-025) ([#11](https://github.com/MoviaQ/crashdb/issues/11)) | OpenCode | [PR #16](https://github.com/MoviaQ/crashdb/pull/16) (draft), kod `e7a1cd4`. Lokalnie na macOS `scripts/check.sh` — OK, `cargo test -p crashdb --lib rejects_invalid_file_names` — 2 passed, `python3 scripts/check_repo.py` — 0 błędów. Nie sprawdzono: Linux, CI, pokrycie i `cargo mutants` (sprawdza CI). |
 | CD-027 | [Ścisły warunek separatora w `Tree::check`](docs/tasks.md#cd-027) ([#14](https://github.com/MoviaQ/crashdb/issues/14)) | OpenCode | [PR #19](https://github.com/MoviaQ/crashdb/pull/19) (draft), kod `c36bbfe`. Lokalnie na macOS `scripts/check.sh` — OK, `cargo test -p crashdb --lib check_reports_an_internal_separator_equal_to_the_lower_bound` — 1 passed, `python3 scripts/check_repo.py` — 0 błędów. Nie sprawdzono: Linux, CI, pokrycie i `cargo mutants` (sprawdza CI). |
