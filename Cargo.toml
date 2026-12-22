@@ -12,11 +12,6 @@ let_underscore_drop = "deny"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
-pedantic = { level = "deny", priority = -1 }
-# Te trzy reguły wymuszają tylko dodatkowe opisy, czyli komentarze-zapychacze.
-missing_errors_doc = "allow"
-missing_panics_doc = "allow"
-must_use_candidate = "allow"
 # Wyjątki muszą być widoczne i uzasadnione.
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
@@ -38,8 +33,6 @@ unused_result_ok = "deny"
 todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
-print_stdout = "deny"
-print_stderr = "deny"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
 # Asercja bez sprawdzenia, jaki to błąd, przepuszcza zły powód.

@@ -4,7 +4,6 @@
 const CRC32C_POLY: u32 = 0x82F6_3B78;
 
 #[expect(
-    clippy::cast_possible_truncation,
     clippy::as_conversions,
     clippy::indexing_slicing,
     reason = "tablica powstaje przy kompilacji: przepełnienie albo zły indeks przerwie budowanie"

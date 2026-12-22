@@ -1,8 +1,3 @@
-#![expect(
-    clippy::print_stdout,
-    reason = "wynik programu trafia na standardowe wyjście"
-)]
-
 fn version_line() -> String {
     format!("crashdb {}", crashdb::VERSION)
 }

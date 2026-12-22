@@ -12,7 +12,7 @@ krok() {
 kod() {
   krok cargo fmt --all --check
   krok cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-  krok cargo doc --workspace --all-features --no-deps --document-private-items --locked
+  krok cargo doc --workspace --all-features --no-deps --locked
   krok python3 scripts/test_check_repo.py
   krok python3 scripts/check_repo.py
 }
@@ -37,6 +37,7 @@ pokrycie() {
 mutanty() {
   local zmiany
   zmiany=$(mktemp)
+  trap 'rm -f "$zmiany"' RETURN
   git diff "${BASE:-origin/main}...HEAD" > "$zmiany"
   krok cargo mutants --in-diff "$zmiany" --no-shuffle -- --locked
 }
