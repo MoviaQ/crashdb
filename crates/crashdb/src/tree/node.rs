@@ -61,10 +61,6 @@ impl<'a> Node<'a> {
         Self { page }
     }
 
-    pub(crate) fn page_id(self) -> u64 {
-        self.page.page_id
-    }
-
     pub(crate) fn page_type(self) -> PageType {
         self.page.page_type
     }
