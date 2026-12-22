@@ -1,7 +1,6 @@
 # 0013: Zamrożona strona i poprawki
 
-Data: 2026-12-22 · Status: proponowana (wariant B i wyjątek od zakazu kompresji
-wybrał Maciej 2026-12-22; ten opis czeka na zatwierdzenie)
+Data: 2026-12-22 · Status: przyjęta
 
 Numer 0012 jest zajęty przez decyzję z karty CD-009.
 
@@ -70,13 +69,14 @@ Przykład: `klient/1` = `69` i `klient/2` = `120` zajmują 21 bajtów zamiast 33
 7 │ klient/ │ 17,1 │ 21,1 │ 1 69 │ 2 120 │ zera…
 ```
 
-**Podział na dwie strony zawsze się udaje:**
+**Podział.** Wybieramy miejsce, przy którym większa z dwóch stron jest
+najmniejsza. Po dodaniu jednego wpisu dwie strony zawsze wystarczą:
 
 - Nowy klucz ze środka strony ma ten sam wspólny początek co sąsiedzi. Strona
-  rośnie tylko o ten wpis, więc wystarczy podział na pół według bajtów.
+  rośnie tylko o ten wpis, więc mieści się po podziale mniej więcej na pół.
 - Wspólny początek może się skrócić tylko wtedy, gdy nowy klucz trafia na sam
-  początek albo koniec. Jeśli połowy się wtedy nie mieszczą, nowy wpis dostaje
-  własny liść, a stare wpisy mieszczą się tak jak wcześniej.
+  początek albo koniec. Nawet wtedy jest dobry podział: nowy wpis dostaje własny
+  liść, a stare wpisy mieszczą się tak jak wcześniej.
 - Strona wewnętrzna musi mieć co najmniej 2 potomków, więc tam nowy wpis odchodzi
   razem z sąsiednim.
 
@@ -111,14 +111,10 @@ Przykład: `klient/1` = `69` i `klient/2` = `120` zajmują 21 bajtów zamiast 33
   tylko wspólnego początku i krótkich drogowskazów. Wartości nie są kompresowane.
 - Przy długich wartościach zysku prawie nie ma.
 - Klucz nie leży już na stronie w jednym kawałku, więc skan musi go skleić i
-  zwraca jego kopię. Szybkości odczytu nie zmierzono; pokaże ją CD-018.
+  zwraca jego kopię. W pierwszym pomiarze (macOS, drzewo w pamięci) skan trwał
+  0,03–0,05 µs na wpis zamiast ok. 0,01 µs, a odczyt jednego klucza tyle samo co
+  wcześniej, tylko przy wartościach 400 B ok. 20% dłużej. Pełne porównanie: CD-018.
 - Do CD-006 każde wstawienie nadal składa stronę od nowa, a historia zapełnia
-  strony w połowie. Do tego czasu drzewo jest tylko w pamięci.
+  strony w połowie. Wstawienie trwa 4–8 µs zamiast 1–2 µs. Do tego czasu drzewo
+  jest tylko w pamięci.
 - Wersja formatu zostaje `1`, bo nie ma jeszcze żadnych plików z danymi.
-
-## Po zatwierdzeniu
-
-- Razem z kodem CD-005: dopisać układ do `docs/PROJEKT.md` (sekcja 3) i wyjątek do
-  `docs/PLAN.md`.
-- Dopisać część 2 do wymagań CD-006 w `docs/tasks.md` oraz do sekcji 2 (krok 6),
-  4 i 7 w `docs/PROJEKT.md`.

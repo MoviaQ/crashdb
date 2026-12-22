@@ -45,7 +45,7 @@ To nie jest klon PostgreSQL ani SQLite. To jest projekt systemowy pokazujący st
 - MVCC i równoległe wykonywanie zatwierdzeń.
 - Serwer sieciowy; „wielu agentów” to w MVP wiele wątków jednego programu.
 - Replikacja, Raft i rozproszenie.
-- Kompresja, szyfrowanie i duże wartości przekraczające stronę.
+- Kompresja, szyfrowanie i duże wartości przekraczające stronę. Wyjątek: wspólny początek kluczy zapisany raz na stronę i skrócone klucze na stronach wewnętrznych ([decyzja 0013](decisions/0013-zamrozona-strona-i-poprawki.md)).
 - Łączenie częściowo pustych węzłów B+ po usunięciach. Wpis znika od razu, a pusty liść wraca do puli wolnych stron ([decyzja 0010](decisions/0010-ustalenia-z-dokumentu-projektu.md)).
 
 ## Architektura

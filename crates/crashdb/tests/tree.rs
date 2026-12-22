@@ -17,8 +17,10 @@ impl Rng {
         x
     }
 
+    /// Liczba mniejsza od `limit`, a dla `limit` równego 0 zero.
     fn below(&mut self, limit: usize) -> usize {
-        usize::try_from(self.next_u64() % u64::try_from(limit).unwrap()).unwrap()
+        let number = usize::from_le_bytes(self.next_u64().to_le_bytes());
+        number.checked_rem(limit).unwrap_or(0)
     }
 
     fn bytes(&mut self, len: usize) -> Vec<u8> {
@@ -27,26 +29,26 @@ impl Rng {
 }
 
 fn insert_both(tree: &mut Tree, model: &mut Model, key: Vec<u8>, value: Vec<u8>) {
-    tree.insert(&key, &value).unwrap();
-    model.insert(key, value);
+    assert_eq!(tree.insert(&key, &value), Ok(()));
+    model.extend([(key, value)]);
 }
 
-fn scan(tree: &Tree, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Vec<(Vec<u8>, Vec<u8>)> {
-    tree.scan((start, end))
-        .unwrap()
-        .map(|entry| entry.map(|(key, value)| (key.to_vec(), value.to_vec())))
-        .collect::<Result<_, _>>()
-        .unwrap()
+type Rows = Vec<(Vec<u8>, Vec<u8>)>;
+
+fn scan(tree: &Tree, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Rows, TreeError> {
+    tree.scan((start, end))?
+        .map(|entry| entry.map(|(key, value)| (key, value.to_vec())))
+        .collect()
 }
 
 /// Porównuje całą zawartość i budowę drzewa z modelem.
 fn assert_matches(tree: &Tree, model: &Model) {
-    tree.check().unwrap();
+    assert_eq!(tree.check(), Ok(()));
     for (key, value) in model {
-        assert_eq!(tree.get(key).unwrap(), Some(value.as_slice()));
+        assert_eq!(tree.get(key), Ok(Some(value.as_slice())));
     }
     let all: Vec<_> = model.clone().into_iter().collect();
-    assert_eq!(scan(tree, Bound::Unbounded, Bound::Unbounded), all);
+    assert_eq!(scan(tree, Bound::Unbounded, Bound::Unbounded), Ok(all));
 }
 
 fn random_bound(rng: &mut Rng, key: &[u8]) -> Bound<Vec<u8>> {
@@ -57,11 +59,7 @@ fn random_bound(rng: &mut Rng, key: &[u8]) -> Bound<Vec<u8>> {
     }
 }
 
-fn expected_range(
-    model: &Model,
-    start: &Bound<Vec<u8>>,
-    end: &Bound<Vec<u8>>,
-) -> Vec<(Vec<u8>, Vec<u8>)> {
+fn expected_range(model: &Model, start: &Bound<Vec<u8>>, end: &Bound<Vec<u8>>) -> Rows {
     model
         .iter()
         .filter(|(key, _)| match start {
@@ -98,7 +96,12 @@ fn insert_overwrites_previous_value() {
     assert_eq!(tree.get(b"cena").unwrap(), Some(b"49".as_slice()));
     assert_eq!(tree.get(b"cen").unwrap(), None);
     assert_eq!(tree.get(b"cena1").unwrap(), None);
-    assert_eq!(scan(&tree, Bound::Unbounded, Bound::Unbounded).len(), 1);
+    assert_eq!(
+        scan(&tree, Bound::Unbounded, Bound::Unbounded)
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -183,6 +186,38 @@ fn ascending_and_descending_order() {
 }
 
 #[test]
+fn keys_with_long_common_prefixes_match_the_model() {
+    for seed in 1..=10_u64 {
+        let mut rng = Rng(0x0005_0000_0013_0000 | seed);
+        let mut tree = Tree::new();
+        let mut model = Model::new();
+        for _ in 0..4 {
+            // Długie, prawie równe klucze dają długie drogowskazy, więc strony
+            // wewnętrzne też się dzielą. Klucze obce psują wspólny początek.
+            for _ in 0..1_500 {
+                let first = b"amz"[rng.below(3)];
+                let prefix_len = [0, 40, MAX_KEY_LEN - 5][rng.below(3)];
+                let mut key = vec![first; prefix_len];
+                key.extend(format!("{:05}", rng.below(100_000)).bytes());
+                let value_len = if rng.below(20) == 0 {
+                    MAX_VALUE_LEN
+                } else {
+                    60
+                };
+                let value = rng.bytes(value_len);
+                insert_both(&mut tree, &mut model, key, value);
+            }
+            let stranger_len = rng.below(MAX_KEY_LEN + 1);
+            for stranger in *b" ~" {
+                let key = vec![stranger; stranger_len];
+                insert_both(&mut tree, &mut model, key, vec![0; MAX_VALUE_LEN]);
+            }
+            assert_matches(&tree, &model);
+        }
+    }
+}
+
+#[test]
 fn random_operations_match_the_model() {
     for seed in 1..=20_u64 {
         let mut rng = Rng(0x0005_0000_0000_0000 | seed);
@@ -228,7 +263,7 @@ fn random_operations_match_the_model() {
                 let (start, end) = (bound(), bound());
                 assert_eq!(
                     scan(&tree, as_slice(&start), as_slice(&end)),
-                    expected_range(&model, &start, &end),
+                    Ok(expected_range(&model, &start, &end)),
                     "ziarno {seed}, zakres {start:?}..{end:?}"
                 );
             }
@@ -244,7 +279,7 @@ fn scan_with_reversed_bounds_is_empty() {
     }
     assert_eq!(
         scan(&tree, Bound::Included(b"c"), Bound::Included(b"a")),
-        []
+        Ok(Vec::new())
     );
 }
 
@@ -255,9 +290,7 @@ fn scan_accepts_plain_ranges() {
         tree.insert(key, b"").unwrap();
     }
     let keys = |entries: crashdb::tree::Scan<'_>| {
-        entries
-            .map(|entry| entry.unwrap().0.to_vec())
-            .collect::<Vec<_>>()
+        entries.map(|entry| entry.unwrap().0).collect::<Vec<_>>()
     };
     assert_eq!(keys(tree.scan(..).unwrap()).len(), 3);
     let range = b"a".as_slice()..b"c".as_slice();

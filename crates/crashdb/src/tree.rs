@@ -10,19 +10,22 @@
 
 mod node;
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 use std::ops::{Bound, RangeBounds};
 
 use crate::format::{PAGE_BODY_SIZE, Page, PageType};
-use node::{Entry, Node, build, encoded_size, split_in_half};
+use node::{Entry, Node, build, encoded_size, shortest_separator, split_in_half};
 
 /// Największa długość klucza w bajtach (decyzja 0009).
 pub const MAX_KEY_LEN: usize = 128;
 
 /// Największa długość wartości w bajtach (decyzja 0009).
 pub const MAX_VALUE_LEN: usize = 1024;
+
+const TOO_FEW_CHILDREN: &str = "strona wewnętrzna ma mniej niż 2 potomków";
 
 /// Błąd operacji na drzewie.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,13 +120,13 @@ impl Tree {
         let mut entries = leaf.node.entries()?;
         match entries.get_mut(leaf.index) {
             Some(entry) if entry.0 == key => entry.1 = value,
-            _ => entries.insert(leaf.index, (key, value)),
+            _ => entries.insert(leaf.index, (key.to_vec(), value)),
         }
         let mut split = changes.write(PageType::Leaf, leaf.node.page_id(), &entries)?;
 
         while let Some(Split { separator, right }) = split {
             let right = right.to_le_bytes();
-            let new_entry = (separator.as_slice(), right.as_slice());
+            let new_entry = (separator, right.as_slice());
             split = if let Some(parent) = parents.pop() {
                 let mut entries = parent.node.entries()?;
                 entries.insert(parent.index.saturating_add(1), new_entry);
@@ -131,7 +134,7 @@ impl Tree {
             } else {
                 let left = root.to_le_bytes();
                 root = changes.allocate()?;
-                changes.write(PageType::Internal, root, &[(&[], &left), new_entry])?
+                changes.write(PageType::Internal, root, &[(Vec::new(), &left), new_entry])?
             };
         }
 
@@ -142,7 +145,7 @@ impl Tree {
         Ok(())
     }
 
-    /// Zwraca wpisy z zakresu w kolejności kluczy.
+    /// Zwraca wpisy z zakresu w kolejności kluczy: kopię klucza i wartość.
     ///
     /// Gdy początek zakresu leży za końcem, wynik jest pusty.
     pub fn scan<'a>(&'a self, range: impl RangeBounds<&'a [u8]>) -> Result<Scan<'a>, TreeError> {
@@ -153,7 +156,7 @@ impl Tree {
         };
         let (mut path, mut leaf) = self.descend(key)?;
         if matches!(start, Bound::Excluded(_)) {
-            leaf.index = leaf.node.count_while(|other| other <= key)?;
+            leaf.index = leaf.node.count_while(key, Ordering::is_le)?;
         }
         // Do bieżącego potomka już zeszliśmy, więc następny jest za nim.
         for step in &mut path {
@@ -178,7 +181,7 @@ impl Tree {
         let mut to_visit = vec![Subtree {
             page_id: self.root,
             depth: 0,
-            lower: &[],
+            lower: Vec::new(),
             upper: None,
         }];
         while let Some(subtree) = to_visit.pop() {
@@ -195,13 +198,13 @@ impl Tree {
                     }
                 }
                 PageType::Internal => {
-                    let uppers = entries.iter().skip(1).map(|(key, _)| Some(*key));
-                    let uppers = uppers.chain([subtree.upper]);
+                    let uppers = entries.iter().skip(1).map(|(key, _)| Some(key.clone()));
+                    let uppers = uppers.chain([subtree.upper.clone()]);
                     for (index, ((key, _), upper)) in entries.iter().zip(uppers).enumerate() {
                         to_visit.push(Subtree {
                             page_id: node.child(index)?,
                             depth: subtree.depth.saturating_add(1),
-                            lower: if index == 0 { subtree.lower } else { key },
+                            lower: if index == 0 { &subtree.lower } else { key }.clone(),
                             upper,
                         });
                     }
@@ -232,15 +235,15 @@ impl Tree {
         let mut parents = Vec::new();
         let mut node = self.node(self.root)?;
         while node.page_type() == PageType::Internal {
-            let not_after = node.count_while(|lower| lower <= key)?;
+            let not_after = node.count_while(key, Ordering::is_le)?;
             let Some(index) = not_after.checked_sub(1) else {
-                return Err(node.corrupt("pierwszy klucz strony wewnętrznej nie jest pusty"));
+                return Err(node.corrupt(TOO_FEW_CHILDREN));
             };
             let child = self.node(node.child(index)?)?;
             parents.push(Step { node, index });
             node = child;
         }
-        let index = node.count_while(|other| other < key)?;
+        let index = node.count_while(key, Ordering::is_lt)?;
         Ok((parents, Step { node, index }))
     }
 }
@@ -277,25 +280,25 @@ impl Changes {
         page_id: u64,
         entries: &[Entry<'_>],
     ) -> Result<Option<Split>, TreeError> {
-        if encoded_size(entries) <= PAGE_BODY_SIZE {
+        if encoded_size(page_type, entries) <= PAGE_BODY_SIZE {
             self.pages.push(build(page_type, page_id, entries)?);
             return Ok(None);
         }
-        let (left, right) = split_in_half(entries);
-        let mut right = right.to_vec();
-        let Some((first_key, _)) = right.first_mut() else {
+        let Some((left @ [.., (before, _)], right @ [(after, _), ..])) =
+            split_in_half(page_type, entries)
+        else {
             return Err(TreeError::CorruptPage {
                 page_id,
                 reason: "wpisu nie da się zmieścić na żadnej stronie",
             });
         };
-        let separator = first_key.to_vec();
-        if page_type == PageType::Internal {
-            *first_key = &[];
-        }
+        let separator = match page_type {
+            PageType::Leaf => shortest_separator(before, after),
+            PageType::Internal => after.clone(),
+        };
         let right_id = self.allocate()?;
         self.pages.push(build(page_type, page_id, left)?);
-        self.pages.push(build(page_type, right_id, &right)?);
+        self.pages.push(build(page_type, right_id, right)?);
         Ok(Some(Split {
             separator,
             right: right_id,
@@ -304,25 +307,21 @@ impl Changes {
 }
 
 /// Poddrzewo do sprawdzenia: klucze muszą być w zakresie `lower..upper`.
-struct Subtree<'a> {
+struct Subtree {
     page_id: u64,
     depth: usize,
-    lower: &'a [u8],
-    upper: Option<&'a [u8]>,
+    lower: Vec<u8>,
+    upper: Option<Vec<u8>>,
 }
 
-fn check_node(
-    node: Node<'_>,
-    entries: &[Entry<'_>],
-    subtree: &Subtree<'_>,
-) -> Result<(), TreeError> {
-    // Układ strony wynika jednoznacznie z wpisów, więc wystarczy zbudować ją
-    // drugi raz. To wykrywa też zły numer strony i śmieci poza wpisami.
-    if !node.has_same_content(&build(node.page_type(), subtree.page_id, entries)?) {
-        return Err(node.corrupt("układ strony nie zgadza się z wpisami"));
-    }
+fn check_node(node: Node<'_>, entries: &[Entry<'_>], subtree: &Subtree) -> Result<(), TreeError> {
     if !entries.is_sorted_by(|(a, _), (b, _)| a < b) {
         return Err(node.corrupt("klucze nie rosną"));
+    }
+    // Układ strony wynika jednoznacznie z wpisów, więc wystarczy zbudować ją
+    // drugi raz. To wykrywa też zły numer strony i śmieci poza wpisami.
+    if !node.matches_rebuilt(&build(node.page_type(), subtree.page_id, entries)?) {
+        return Err(node.corrupt("układ strony nie zgadza się z wpisami"));
     }
     if entries.iter().any(|(key, _)| key.len() > MAX_KEY_LEN) {
         return Err(node.corrupt("klucz przekracza limit"));
@@ -338,15 +337,13 @@ fn check_node(
             entries
         }
         PageType::Internal => match entries {
-            [(b"", _), rest @ ..] if !rest.is_empty() => rest,
-            [(b"", _)] | [] => {
-                return Err(node.corrupt("strona wewnętrzna ma mniej niż 2 potomków"));
-            }
-            _ => return Err(node.corrupt("pierwszy klucz strony wewnętrznej nie jest pusty")),
+            [_, rest @ ..] if !rest.is_empty() => rest,
+            _ => return Err(node.corrupt(TOO_FEW_CHILDREN)),
         },
     };
-    let in_range =
-        |key: &[u8]| subtree.lower <= key && subtree.upper.is_none_or(|upper| key < upper);
+    let in_range = |key: &Vec<u8>| {
+        *key >= subtree.lower && subtree.upper.as_ref().is_none_or(|upper| key < upper)
+    };
     if !bounded.iter().all(|(key, _)| in_range(key)) {
         return Err(node.corrupt("klucz poza zakresem podanym przez stronę wyżej"));
     }
@@ -377,8 +374,8 @@ impl<'a> Scan<'a> {
             }
             let entry = node.entry(index)?;
             let in_range = match self.end {
-                Bound::Included(end) => entry.0 <= end,
-                Bound::Excluded(end) => entry.0 < end,
+                Bound::Included(end) => entry.0.as_slice() <= end,
+                Bound::Excluded(end) => entry.0.as_slice() < end,
                 Bound::Unbounded => true,
             };
             return Ok(in_range.then_some(entry));
@@ -388,7 +385,7 @@ impl<'a> Scan<'a> {
 }
 
 impl<'a> Iterator for Scan<'a> {
-    type Item = Result<(&'a [u8], &'a [u8]), TreeError>;
+    type Item = Result<(Vec<u8>, &'a [u8]), TreeError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let entry = self.advance();
@@ -401,10 +398,11 @@ impl<'a> Iterator for Scan<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::node::tests::owned;
     use super::*;
 
-    fn leaf(page_id: u64, entries: &[Entry<'_>]) -> Page {
-        build(PageType::Leaf, page_id, entries).unwrap()
+    fn leaf(page_id: u64, entries: &[(&[u8], &[u8])]) -> Page {
+        build(PageType::Leaf, page_id, &owned(entries)).unwrap()
     }
 
     fn internal(page_id: u64, children: &[(&[u8], u64)]) -> Page {
@@ -412,7 +410,7 @@ mod tests {
         let entries: Vec<Entry<'_>> = children
             .iter()
             .zip(&ids)
-            .map(|((key, _), id)| (*key, id.as_slice()))
+            .map(|((key, _), id)| (key.to_vec(), id.as_slice()))
             .collect();
         build(PageType::Internal, page_id, &entries).unwrap()
     }
@@ -478,14 +476,14 @@ mod tests {
     #[test]
     fn check_detects_wrong_structure() {
         assert_eq!(defect(leaf(2, &[])), (2, "pusty liść"));
-        assert_eq!(
-            defect(internal(0, &[(b"", 1)])),
-            (0, "strona wewnętrzna ma mniej niż 2 potomków")
-        );
-        assert_eq!(
-            defect(internal(0, &[(b"a", 1), (b"m", 2)])),
-            (0, "pierwszy klucz strony wewnętrznej nie jest pusty")
-        );
+        assert_eq!(defect(internal(0, &[(b"", 1)])), (0, TOO_FEW_CHILDREN));
+        let no_children = tree([internal(0, &[])]);
+        let too_few = TreeError::CorruptPage {
+            page_id: 0,
+            reason: TOO_FEW_CHILDREN,
+        };
+        assert_eq!(no_children.get(b"a").unwrap_err(), too_few);
+        assert_eq!(no_children.check().unwrap_err(), too_few);
         assert_eq!(
             defect(internal(0, &[(b"", 1), (b"m", 1)])).1,
             "klucz poza zakresem podanym przez stronę wyżej"
@@ -550,8 +548,8 @@ mod tests {
         assert_eq!(tree.get(b"z").unwrap_err(), missing);
 
         let mut scan = tree.scan(..).unwrap();
-        assert_eq!(scan.next(), Some(Ok((&b"a"[..], &b"1"[..]))));
-        assert_eq!(scan.next(), Some(Ok((&b"b"[..], &b"2"[..]))));
+        assert_eq!(scan.next(), Some(Ok((b"a".to_vec(), &b"1"[..]))));
+        assert_eq!(scan.next(), Some(Ok((b"b".to_vec(), &b"2"[..]))));
         assert_eq!(scan.next(), Some(Err(missing)));
         assert_eq!(scan.next(), None);
     }
@@ -566,7 +564,7 @@ mod tests {
         ]);
         assert!(tree.pages.remove(&2).is_some());
         let mut scan = tree.scan(..).unwrap();
-        assert_eq!(scan.next(), Some(Ok((&b"a"[..], &b""[..]))));
+        assert_eq!(scan.next(), Some(Ok((b"a".to_vec(), &b""[..]))));
         assert_eq!(
             scan.next(),
             Some(Err(TreeError::MissingPage { page_id: 2 }))
@@ -575,14 +573,42 @@ mod tests {
     }
 
     #[test]
-    fn page_splits_only_when_it_overflows() {
+    fn common_key_prefix_is_stored_once_per_page() {
         let mut tree = Tree::new();
-        // Koszt wpisu poza wartością: 1 B klucza i 6 B układu strony.
-        for key in 0..4 {
-            tree.insert(&[key], &[0; PAGE_BODY_SIZE / 4 - 7]).unwrap();
+        // 1 B długości, 100 B wspólnego początku i 34 wpisy po 3 + 4 + 109 B
+        // to 4045 B; z powtarzanym początkiem zmieściłoby się 18 wpisów.
+        for i in 1000..1034 {
+            let key = format!("{}{i}", "p".repeat(100));
+            tree.insert(key.as_bytes(), &[7; 109]).unwrap();
         }
         assert_eq!(tree.pages.len(), 1);
-        tree.insert(&[0], &[0; PAGE_BODY_SIZE / 4 - 6]).unwrap();
+        tree.check().unwrap();
+    }
+
+    #[test]
+    fn leaf_split_passes_a_short_separator_up() {
+        let mut tree = Tree::new();
+        for key in ["a/dlugi klucz", "b/dlugi klucz", "c/dlugi", "d/dlugi"] {
+            tree.insert(key.as_bytes(), &[0; MAX_VALUE_LEN]).unwrap();
+        }
+        let root = tree.node(tree.root).unwrap().entries().unwrap();
+        let keys: Vec<_> = root.into_iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, [b"".to_vec(), b"c".to_vec()]);
+        tree.check().unwrap();
+    }
+
+    #[test]
+    fn page_splits_only_when_it_overflows() {
+        let mut tree = Tree::new();
+        // Poza wartościami: 1 B długości wspólnego początku i po 4 B na wpis
+        // (1 B klucza, 3 B opisu), czyli 17 B; do pełnej strony brakuje 3 B.
+        for key in 0..4 {
+            tree.insert(&[key], &[0; PAGE_BODY_SIZE / 4 - 5]).unwrap();
+        }
+        assert_eq!(tree.pages.len(), 1);
+        tree.insert(&[0], &[0; PAGE_BODY_SIZE / 4 - 2]).unwrap();
+        assert_eq!(tree.pages.len(), 1);
+        tree.insert(&[0], &[0; PAGE_BODY_SIZE / 4 - 1]).unwrap();
         assert_eq!(tree.pages.len(), 3);
         tree.check().unwrap();
     }
@@ -593,7 +619,7 @@ mod tests {
             pages: Vec::new(),
             next_page_id: 1,
         };
-        let result = changes.write(PageType::Leaf, 0, &[(b"a", &[0; PAGE_BODY_SIZE])]);
+        let result = changes.write(PageType::Leaf, 0, &owned(&[(b"a", &[0; PAGE_BODY_SIZE])]));
         assert_eq!(
             result.err(),
             Some(TreeError::CorruptPage {

@@ -36,8 +36,9 @@ udowodnimy. Powody wyborów są w `docs/decisions/`, a etapy w `docs/PLAN.md`.
 4. `fsync`, czyli polecenie „zapisz naprawdę na dysk”. Transakcje zatwierdzane w
    tym samym czasie tworzą grupę i dzielą jeden `fsync`.
 5. Baza odpowiada „zatwierdzone” wszystkim transakcjom z grupy.
-6. Zmiany i wpis historii trafiają do drzewa w pamięci, a w tle zapisuje się
-   znacznik „potwierdzone do N”.
+6. Zmiany i wpis historii trafiają do drzewa w pamięci jako poprawki czekające obok
+   stron ([decyzja 0013](decisions/0013-zamrozona-strona-i-poprawki.md)),
+   a w tle zapisuje się znacznik „potwierdzone do N”.
 7. Co jakiś czas **checkpoint** przenosi zmiany z pamięci do pliku danych.
 
 Odczyty widzą tylko ostatni zatwierdzony stan.
@@ -57,7 +58,9 @@ przyjmować zapisy.
 | `data.mark` | Znacznik „potwierdzone do transakcji N”, dwie kopie |
 
 **Strona** ma typ, własny numer, liczbę wpisów, generację i sumę kontrolną.
-Numer pozwala wykryć stronę zapisaną w złym miejscu.
+Numer pozwala wykryć stronę zapisaną w złym miejscu. Wspólny początek kluczy jest
+na stronie zapisany raz, a za nim leżą ciasno wpisy w kolejności kluczy. Dokładny
+układ: [decyzja 0013](decisions/0013-zamrozona-strona-i-poprawki.md).
 
 **Superblock** ma wersję formatu, generację, numer strony głównej, liczbę stron,
 numer ostatniej transakcji objętej checkpointem, jej pozycję w dzienniku (LSN),
@@ -86,7 +89,8 @@ zapytaniem.
 
 Checkpoint odbywa się tylko między grupami transakcji.
 
-1. Zapisz zmienione strony w nowych miejscach. Starych nie ruszaj.
+1. Złóż każdą stronę z poprawkami od nowa i zapisz zmienione strony w nowych
+   miejscach. Starych nie ruszaj.
 2. `fsync` pliku danych.
 3. Zapisz superblock w miejscu starszego z dwóch, z nowym identyfikatorem
    dziennika.
@@ -152,7 +156,8 @@ Zepsuty znacznik nie blokuje startu, ale baza to zgłasza.
 
 ## 7. Usuwanie
 
-Usunięcie wyjmuje wpis ze strony. Gdy strona liścia zrobi się pusta, znika z
+Usunięcie czeka w pamięci jako poprawka, a składanie strony w checkpoincie wyjmuje
+z niej wpis. Znacznik „usunięte” nigdy nie trafia do pliku danych. Gdy strona liścia zrobi się pusta, znika z
 drzewa i wraca do puli wolnych. Stron zapełnionych częściowo nie łączymy.
 
 ## 8. Jak to udowodnimy
