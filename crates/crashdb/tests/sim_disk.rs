@@ -103,17 +103,27 @@ fn refuses_files_larger_than_the_limit() {
     let max = u64::try_from(MAX_FILE_LEN).unwrap();
 
     for offset in [max, u64::MAX] {
+        let err = file.write_at(offset, b"x").unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::FileTooLarge);
         assert_eq!(
-            file.write_at(offset, b"x").unwrap_err().kind(),
-            ErrorKind::FileTooLarge
+            err.to_string(),
+            format!("1 bytes at offset {offset} exceed the simulated file limit")
         );
     }
-    assert_eq!(
-        file.set_len(max.saturating_add(1)).unwrap_err().kind(),
-        ErrorKind::FileTooLarge
-    );
+    for len in [max.saturating_add(1), u64::MAX] {
+        let err = file.set_len(len).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::FileTooLarge);
+        assert_eq!(
+            err.to_string(),
+            format!("file length {len} exceeds the simulated file limit")
+        );
+    }
     assert_eq!(file.len().unwrap(), 0);
 
+    // Zapis może skończyć się dokładnie na limicie.
+    file.write_at(max.saturating_sub(1), b"x").unwrap();
+    assert_eq!(file.len().unwrap(), max);
+    file.set_len(0).unwrap();
     file.set_len(max).unwrap();
     assert_eq!(file.len().unwrap(), max);
 }

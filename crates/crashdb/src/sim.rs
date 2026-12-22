@@ -104,7 +104,8 @@ impl SimDisk {
 
     /// Odcina prąd pomiędzy operacjami.
     pub fn crash(&self) -> io::Result<()> {
-        self.lock_running()?.lose_power()
+        self.lock_running()?.lose_power();
+        Ok(())
     }
 
     /// Czy ta wartość jest martwa po awarii.
@@ -222,7 +223,7 @@ impl SimFile {
         let State { files, rng, .. } = &mut *state;
         let file = find(files, &self.name)?;
         let done = match fault {
-            Some(Fault::Error(_)) => change.done_before_error(rng)?,
+            Some(Fault::Error(_)) => change.done_before_error(rng),
             Some(Fault::Crash) | None => Some(change),
         }
         .filter(|change| !change.is_empty_write());
@@ -247,9 +248,8 @@ impl DiskFile for SimFile {
     }
 
     fn write_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()> {
-        let _end = checked_end(offset, buf.len())?;
         self.change(Change::Write {
-            offset: checked_end(offset, 0)?,
+            offset: checked_offset(offset, buf.len())?,
             data: buf.to_vec(),
         })
     }
@@ -260,7 +260,7 @@ impl DiskFile for SimFile {
         let State { files, rng, .. } = &mut *state;
         let file = find(files, &self.name)?;
         if let Some(fault) = fault {
-            file.settle(rng)?;
+            file.settle(rng);
             return Err(state.fail(fault));
         }
         for change in file.pending.drain(..) {
@@ -270,7 +270,7 @@ impl DiskFile for SimFile {
     }
 
     fn set_len(&mut self, len: u64) -> io::Result<()> {
-        self.change(Change::SetLen(checked_end(len, 0)?))
+        self.change(Change::SetLen(checked_len(len)?))
     }
 
     fn len(&self) -> io::Result<u64> {
@@ -300,7 +300,8 @@ impl State {
         self.faults.remove(&self.operations)
     }
 
-    /// Odlicza operację, która niczego nie zmienia, więc usterka nie zostawia śladu.
+    /// Odlicza operację, która sama niczego nie zmienia. Błąd nie zostawia więc śladu,
+    /// a awaria rozstrzyga tylko los wcześniejszych zmian.
     fn pass_operation(&mut self) -> io::Result<()> {
         match self.next_operation() {
             Some(fault) => Err(self.fail(fault)),
@@ -314,22 +315,24 @@ impl State {
                 kind,
                 format!("simulated error at operation {}", self.operations),
             ),
-            Fault::Crash => self.lose_power().err().unwrap_or_else(power_loss),
+            Fault::Crash => {
+                self.lose_power();
+                power_loss()
+            }
         }
     }
 
-    fn lose_power(&mut self) -> io::Result<()> {
+    fn lose_power(&mut self) {
         self.crashed = true;
         for file in self.files.values_mut() {
-            file.settle(&mut self.rng)?;
+            file.settle(&mut self.rng);
             file.current.clone_from(&file.durable);
         }
         for name in std::mem::take(&mut self.ghosts) {
-            if self.rng.coin()? {
+            if self.rng.coin() {
                 let _file = self.files.entry(name).or_default();
             }
         }
-        Ok(())
     }
 }
 
@@ -345,11 +348,11 @@ struct FileState {
 
 impl FileState {
     /// Losuje, które oczekujące zmiany trafiły na nośnik.
-    fn settle(&mut self, rng: &mut Rng) -> io::Result<()> {
+    fn settle(&mut self, rng: &mut Rng) {
         let pending = std::mem::take(&mut self.pending);
         // Przy niezależnym losie każdej zmiany skrajne wyniki prawie by się nie
         // zdarzały, więc mają osobne przypadki.
-        match rng.up_to(3)? {
+        match rng.up_to(3) {
             0 => {}
             1 => {
                 for change in &pending {
@@ -357,25 +360,24 @@ impl FileState {
                 }
             }
             2 => {
-                let whole = rng.up_to(pending.len())?;
+                let whole = rng.up_to(pending.len());
                 for change in pending.iter().take(whole) {
                     change.apply(&mut self.durable);
                 }
                 if let Some(change) = pending.get(whole) {
-                    change.apply_part(&mut self.durable, rng)?;
+                    change.apply_part(&mut self.durable, rng);
                 }
             }
             _ => {
                 for change in &pending {
-                    match rng.up_to(2)? {
+                    match rng.up_to(2) {
                         0 => {}
                         1 => change.apply(&mut self.durable),
-                        _ => change.apply_part(&mut self.durable, rng)?,
+                        _ => change.apply_part(&mut self.durable, rng),
                     }
                 }
             }
         }
-        Ok(())
     }
 }
 
@@ -388,37 +390,41 @@ enum Change {
 impl Change {
     fn apply(&self, image: &mut Vec<u8>) {
         match self {
-            Self::Write { offset, data } => write_into(image, *offset, data.iter().copied()),
+            Self::Write { offset, data } => write_into(image, *offset, data),
             Self::SetLen(len) => image.resize(*len, 0),
         }
     }
 
-    fn apply_part(&self, image: &mut Vec<u8>, rng: &mut Rng) -> io::Result<()> {
+    fn apply_part(&self, image: &mut Vec<u8>, rng: &mut Rng) {
         match self {
-            Self::Write { offset, data } if rng.coin()? => {
-                let kept = rng.up_to(data.len())?;
-                write_into(image, *offset, data.iter().copied().take(kept));
+            Self::Write { offset, data } if rng.coin() => {
+                let (beginning, _lost) = data.split_at(rng.up_to(data.len()));
+                write_into(image, *offset, beginning);
             }
             Self::Write { offset, data } => {
-                let bytes: Vec<(usize, u8)> = (*offset..).zip(data.iter().copied()).collect();
-                for sector in bytes.chunk_by(|a, b| a.0 / SECTOR_SIZE == b.0 / SECTOR_SIZE) {
-                    if rng.coin()? {
-                        for (position, byte) in sector {
-                            write_into(image, *position, std::iter::once(*byte));
-                        }
+                // Zapis może zacząć się w środku sektora; dalej idą już całe sektory.
+                let to_boundary = offset
+                    .next_multiple_of(SECTOR_SIZE)
+                    .saturating_sub(*offset)
+                    .min(data.len());
+                let (head, tail) = data.split_at(to_boundary);
+                let head = Some(head).filter(|head| !head.is_empty());
+                let mut position = *offset;
+                for sector in head.into_iter().chain(tail.chunks(SECTOR_SIZE)) {
+                    if rng.coin() {
+                        write_into(image, position, sector);
                     }
+                    position = position.saturating_add(sector.len());
                 }
-                if rng.coin()? {
-                    let end = offset.saturating_add(data.len());
-                    image.resize(image.len().max(end), 0);
+                if rng.coin() {
+                    image.resize(image.len().max(position), 0);
                 }
             }
             Self::SetLen(len) => {
-                let reached = rng.up_to(image.len().abs_diff(*len))?;
+                let reached = rng.up_to(image.len().abs_diff(*len));
                 image.resize(image.len().min(*len).saturating_add(reached), 0);
             }
         }
-        Ok(())
     }
 
     /// Zapis zera bajtów niczego nie zmienia, nawet długości pliku.
@@ -427,26 +433,26 @@ impl Change {
     }
 
     /// Co zostaje, gdy operacja zwróci błąd: początek zapisu, a z `set_len` nic.
-    fn done_before_error(self, rng: &mut Rng) -> io::Result<Option<Self>> {
+    fn done_before_error(self, rng: &mut Rng) -> Option<Self> {
         match self {
             Self::Write { offset, mut data } => {
-                data.truncate(rng.up_to(data.len())?);
-                Ok(Some(Self::Write { offset, data }))
+                data.truncate(rng.up_to(data.len()));
+                Some(Self::Write { offset, data })
             }
-            Self::SetLen(_) => Ok(None),
+            Self::SetLen(_) => None,
         }
     }
 }
 
 /// Zapisuje bajty od `offset` i w razie potrzeby wydłuża obraz zerami.
-fn write_into(image: &mut Vec<u8>, offset: usize, bytes: impl ExactSizeIterator<Item = u8>) {
-    if bytes.len() == 0 {
+fn write_into(image: &mut Vec<u8>, offset: usize, bytes: &[u8]) {
+    if bytes.is_empty() {
         return;
     }
     let end = offset.saturating_add(bytes.len());
     image.resize(image.len().max(end), 0);
     for (stored, byte) in image.iter_mut().skip(offset).zip(bytes) {
-        *stored = byte;
+        *stored = *byte;
     }
 }
 
@@ -464,16 +470,19 @@ impl Rng {
     }
 
     /// Liczba od 0 do `max` włącznie.
-    fn up_to(&mut self, max: usize) -> io::Result<usize> {
-        let choices = u64::try_from(max)
-            .map_err(io::Error::other)?
-            .saturating_add(1);
-        let drawn = self.next_u64().checked_rem(choices).unwrap_or_default();
-        usize::try_from(drawn).map_err(io::Error::other)
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "usize mieści się w u64 (sprawdza to asercja), a wynik nie przekracza max"
+    )]
+    fn up_to(&mut self, max: usize) -> usize {
+        const { assert!(usize::BITS <= u64::BITS) };
+        let choices = (max as u64).saturating_add(1);
+        self.next_u64().checked_rem(choices).unwrap_or_default() as usize
     }
 
-    fn coin(&mut self) -> io::Result<bool> {
-        Ok(self.up_to(1)? == 1)
+    fn coin(&mut self) -> bool {
+        self.up_to(1) == 1
     }
 }
 
@@ -486,18 +495,31 @@ fn find<'a>(
         .ok_or_else(|| io::Error::new(ErrorKind::NotFound, format!("no such file: {name:?}")))
 }
 
-/// Koniec zakresu w pliku, o ile mieści się w [`MAX_FILE_LEN`].
-fn checked_end(offset: u64, len: usize) -> io::Result<usize> {
+/// Początek zapisu `len` bajtów, o ile jego koniec mieści się w [`MAX_FILE_LEN`].
+fn checked_offset(offset: u64, len: usize) -> io::Result<usize> {
     usize::try_from(offset)
         .ok()
-        .and_then(|start| start.checked_add(len))
-        .filter(|end| *end <= MAX_FILE_LEN)
-        .ok_or_else(|| {
-            io::Error::new(
-                ErrorKind::FileTooLarge,
-                format!("{len} bytes at {offset} exceed the simulated file limit"),
-            )
+        .filter(|start| {
+            start
+                .checked_add(len)
+                .is_some_and(|end| end <= MAX_FILE_LEN)
         })
+        .ok_or_else(|| too_large(&format!("{len} bytes at offset {offset} exceed")))
+}
+
+/// Długość pliku, o ile mieści się w [`MAX_FILE_LEN`].
+fn checked_len(len: u64) -> io::Result<usize> {
+    usize::try_from(len)
+        .ok()
+        .filter(|len| *len <= MAX_FILE_LEN)
+        .ok_or_else(|| too_large(&format!("file length {len} exceeds")))
+}
+
+fn too_large(what: &str) -> io::Error {
+    io::Error::new(
+        ErrorKind::FileTooLarge,
+        format!("{what} the simulated file limit"),
+    )
 }
 
 fn invalid(message: String) -> io::Error {
@@ -531,8 +553,8 @@ mod tests {
     #[test]
     fn up_to_draws_every_value_including_the_ends() {
         let mut rng = Rng(0);
-        let drawn: BTreeSet<usize> = (0..100).map(|_| rng.up_to(3).unwrap()).collect();
+        let drawn: BTreeSet<usize> = (0..100).map(|_| rng.up_to(3)).collect();
         assert_eq!(drawn, BTreeSet::from([0, 1, 2, 3]));
-        assert_eq!(rng.up_to(0).unwrap(), 0);
+        assert_eq!(rng.up_to(0), 0);
     }
 }
