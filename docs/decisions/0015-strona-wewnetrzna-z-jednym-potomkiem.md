@@ -24,6 +24,9 @@ Wariant A, wybrany przez Macieja.
 - Podział nadal daje każdej części co najmniej dwóch (decyzja 0013).
 - Strona główna z jednym potomkiem ustępuje mu miejsca w tym samym checkpoincie.
 - Gdy znikną wszystkie klucze, stroną główną jest pusty liść.
+- Kontrola drzewa odrzuca więcej niż 64 poziomy pod stroną główną. Bez minimum
+  dwóch potomków spreparowany plik mógłby mieć łańcuch tysięcy stron i przepełnić
+  stos.
 
 ## Koszt i ograniczenia
 

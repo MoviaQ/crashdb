@@ -32,6 +32,11 @@ pub const MAX_KEY_LEN: usize = 128;
 /// Największa długość wartości w bajtach (decyzja 0009).
 pub const MAX_VALUE_LEN: usize = 1024;
 
+/// Najwięcej poziomów pod stroną główną. Zdrowe drzewo ma ich kilka, bo rośnie
+/// tylko przez podział strony głównej. Składanie stron jest rekurencyjne, więc
+/// długi łańcuch stron z jednym potomkiem przepełniłby stos.
+const MAX_DEPTH: usize = 64;
+
 const NO_CHILDREN: &str = "strona wewnętrzna nie ma potomków";
 const CYCLE: &str = "drzewo prowadzi z niej z powrotem do niej samej";
 
@@ -254,6 +259,9 @@ impl Tree {
             let node = self.node(subtree.page_id)?;
             if !seen.insert(subtree.page_id) {
                 return Err(node.corrupt("prowadzi do niej więcej niż jedna droga"));
+            }
+            if subtree.depth > MAX_DEPTH {
+                return Err(node.corrupt("drzewo jest za głębokie"));
             }
             let entries = node.entries()?;
             check_node(node, &entries, &subtree)?;
@@ -1129,6 +1137,28 @@ mod tests {
         // Po zniknięciu całego poddrzewa strona główna też znika.
         delete_and_fold(&mut tree, &[b"m", b"t"]);
         assert_eq!(tree.pages.len(), 1);
+    }
+
+    /// Łańcuch stron z jednym potomkiem zakończony liściem na głębokości `depth`.
+    fn chain(depth: u64) -> Tree {
+        let inner = (0..depth).map(|id| internal(id, &[(b"", id.saturating_add(1))]));
+        tree(inner.chain([leaf(depth, &[(b"a", b"")])]))
+    }
+
+    #[test]
+    fn check_limits_the_depth_of_the_tree() {
+        let limit = u64::try_from(MAX_DEPTH).unwrap();
+        let mut deepest = chain(limit);
+        deepest.check().unwrap();
+        deepest.delete(b"a").unwrap();
+        fold(&mut deepest);
+        assert_eq!(
+            chain(limit.saturating_add(1)).check(),
+            Err(TreeError::CorruptPage {
+                page_id: limit.saturating_add(1),
+                reason: "drzewo jest za głębokie"
+            })
+        );
     }
 
     #[test]
