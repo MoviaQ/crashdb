@@ -12,6 +12,7 @@ pub mod format;
 pub mod sim;
 pub mod store;
 pub mod tree;
+pub mod wal;
 
 /// Wersja silnika.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
