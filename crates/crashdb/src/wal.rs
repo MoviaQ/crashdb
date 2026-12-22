@@ -104,7 +104,9 @@ impl Record {
         let total = HEADER_SIZE
             .saturating_add(payload.len())
             .saturating_add(CHECKSUM_LEN);
-        let total_u32 = u32::try_from(total).unwrap_or(u32::MAX);
+        let Ok(total_u32) = u32::try_from(total) else {
+            return Err(WalError::InvalidLength { len: total });
+        };
         let mut out = Vec::with_capacity(total);
         out.extend_from_slice(&RECORD_MAGIC);
         out.extend_from_slice(&total_u32.to_le_bytes());
@@ -446,10 +448,10 @@ fn encode_payload(body: &RecordBody) -> Result<Vec<u8>, WalError> {
                 return Err(WalError::GoalTooManyChars { chars });
             }
             let bytes = goal.len();
-            if bytes > MAX_GOAL_BYTES {
-                return Err(WalError::GoalTooLong { bytes });
-            }
-            let goal_len = u16::try_from(bytes).unwrap_or(u16::MAX);
+            let goal_len = match u16::try_from(bytes) {
+                Ok(len) if usize::from(len) <= MAX_GOAL_BYTES => len,
+                _ => return Err(WalError::GoalTooLong { bytes }),
+            };
             let mut out = Vec::with_capacity(10_usize.saturating_add(bytes));
             out.extend_from_slice(&confirmed_through.to_le_bytes());
             out.extend_from_slice(&goal_len.to_le_bytes());
@@ -491,17 +493,17 @@ fn encode_payload(body: &RecordBody) -> Result<Vec<u8>, WalError> {
 }
 
 fn checked_key_len(key: &[u8]) -> Result<u16, WalError> {
-    if key.len() > MAX_KEY_LEN {
-        return Err(WalError::KeyTooLong { len: key.len() });
+    match u16::try_from(key.len()) {
+        Ok(len) if usize::from(len) <= MAX_KEY_LEN => Ok(len),
+        _ => Err(WalError::KeyTooLong { len: key.len() }),
     }
-    Ok(u16::try_from(key.len()).unwrap_or(u16::MAX))
 }
 
 fn checked_value_len(value: &[u8]) -> Result<u16, WalError> {
-    if value.len() > MAX_VALUE_LEN {
-        return Err(WalError::ValueTooLong { len: value.len() });
+    match u16::try_from(value.len()) {
+        Ok(len) if usize::from(len) <= MAX_VALUE_LEN => Ok(len),
+        _ => Err(WalError::ValueTooLong { len: value.len() }),
     }
-    Ok(u16::try_from(value.len()).unwrap_or(u16::MAX))
 }
 
 fn check_change_count(count: u32) -> Result<(), WalError> {
