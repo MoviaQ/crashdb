@@ -495,6 +495,8 @@ fn corruption_refuses_what_is_not_stored() {
     assert_eq!(refused("f", 2..4), ErrorKind::InvalidInput, "poza plikiem");
     assert_eq!(refused("absent", 0..1), ErrorKind::NotFound);
     assert_eq!(contents(&disk, "f").unwrap(), b"abc");
+    file.write_at(0, b"abc").unwrap();
+    assert_eq!(refused("f", 0..1), ErrorKind::InvalidInput, "ta sama treść");
 
     // Po nieudanym `fsync` program widzi co innego, niż leży na nośniku.
     let mut differed = false;
@@ -504,7 +506,12 @@ fn corruption_refuses_what_is_not_stored() {
         file.write_at(0, b"abc").unwrap();
         next_fault(&disk, Fault::Error(ErrorKind::Other)).unwrap();
         assert_eq!(file.sync().unwrap_err().kind(), ErrorKind::Other);
-        differed |= disk.corrupt("f", 0..1).is_err();
+        if disk.corrupt("f", 0..1).is_ok() {
+            let stored = contents(&restarted(&disk).unwrap(), "f").unwrap();
+            assert_eq!(&stored[1..], b"bc", "ziarno {seed}");
+        } else {
+            differed = true;
+        }
     }
     assert!(differed);
 }
