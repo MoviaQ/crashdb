@@ -8,6 +8,11 @@
 //! Strony w pamięci się nie zmieniają. Zmiany czekają obok nich, ułożone według
 //! kluczy, aż checkpoint złoży każdą zmienioną stronę raz (decyzja 0013). Strony
 //! czyta z dysku i zapisuje na nim moduł [`store`](crate::store).
+//!
+//! Usunięcie to poprawka „nie ma tego klucza”, która nie trafia na dysk. Pusta
+//! strona znika z drzewa, a częściowo pustych nie łączymy, więc strona
+//! wewnętrzna może mieć jednego potomka (decyzja 0015). Strona główna z jednym
+//! potomkiem ustępuje mu miejsca.
 
 mod node;
 
@@ -27,7 +32,7 @@ pub const MAX_KEY_LEN: usize = 128;
 /// Największa długość wartości w bajtach (decyzja 0009).
 pub const MAX_VALUE_LEN: usize = 1024;
 
-const TOO_FEW_CHILDREN: &str = "strona wewnętrzna ma mniej niż 2 potomków";
+const NO_CHILDREN: &str = "strona wewnętrzna nie ma potomków";
 const CYCLE: &str = "drzewo prowadzi z niej z powrotem do niej samej";
 
 /// Błąd operacji na drzewie.
@@ -75,7 +80,8 @@ pub(crate) struct Tree {
     pages: HashMap<u64, Page>,
     root: u64,
     /// Zmiany od ostatniego checkpointu. Mają pierwszeństwo przed stronami.
-    pending: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// `None` oznacza usunięty klucz.
+    pending: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
 }
 
 impl Tree {
@@ -104,7 +110,7 @@ impl Tree {
     /// Zwraca wartość klucza albo `None`, gdy klucza nie ma.
     pub(crate) fn get(&self, key: &[u8]) -> Result<Option<&[u8]>, TreeError> {
         if let Some(value) = self.pending.get(key) {
-            return Ok(Some(value));
+            return Ok(value.as_deref());
         }
         let (_, leaf) = self.descend(key)?;
         if leaf.index == leaf.node.len()? {
@@ -118,13 +124,18 @@ impl Tree {
     ///
     /// Gdy zwraca błąd, drzewo pozostaje niezmienione.
     pub(crate) fn insert(&mut self, key: &[u8], value: &[u8]) -> Result<(), TreeError> {
-        if key.len() > MAX_KEY_LEN {
-            return Err(TreeError::KeyTooLong { len: key.len() });
-        }
+        check_key_len(key)?;
         if value.len() > MAX_VALUE_LEN {
             return Err(TreeError::ValueTooLong { len: value.len() });
         }
-        let _previous = self.pending.insert(key.to_vec(), value.to_vec());
+        let _previous = self.pending.insert(key.to_vec(), Some(value.to_vec()));
+        Ok(())
+    }
+
+    /// Usuwa klucz. Gdy go nie ma, nic się nie zmienia.
+    pub(crate) fn delete(&mut self, key: &[u8]) -> Result<(), TreeError> {
+        check_key_len(key)?;
+        let _previous = self.pending.insert(key.to_vec(), None);
         Ok(())
     }
 
@@ -147,7 +158,7 @@ impl Tree {
         let changes: Vec<Change<'_>> = self
             .pending
             .iter()
-            .map(|(key, value)| (key.as_slice(), value.as_slice()))
+            .map(|(key, value)| (key.as_slice(), value.as_deref()))
             .collect();
         let mut rebuild = Rebuild {
             tree: self,
@@ -157,11 +168,8 @@ impl Tree {
             replaced: HashSet::new(),
         };
         let mut top = rebuild.subtree(self.root, &changes)?;
-        let root = loop {
-            if let [(_, root)] = top.as_slice() {
-                break u64::from_le_bytes(*root);
-            }
-            // Strona główna się podzieliła, więc nad częściami staje nowa.
+        // Strona główna się podzieliła, więc nad częściami staje nowa.
+        while top.len() > 1 {
             let parts =
                 rebuild.write(PageType::Internal, self.root, &as_entries(&top), top.len())?;
             if parts.len() >= top.len() {
@@ -170,6 +178,11 @@ impl Tree {
                     .corrupt("podział strony się nie kończy"));
             }
             top = parts;
+        }
+        let root = match top.first() {
+            Some((_, id)) => rebuild.drop_single_child_roots(u64::from_le_bytes(*id))?,
+            // Znikły wszystkie klucze. Stroną główną zostaje pusty liść.
+            None => rebuild.add_page(PageType::Leaf, &[])?,
         };
         Ok(Rebuilt {
             root,
@@ -304,7 +317,7 @@ impl Tree {
         while node.page_type() == PageType::Internal {
             let not_after = node.count_while(key, Ordering::is_le)?;
             let Some(index) = not_after.checked_sub(1) else {
-                return Err(node.corrupt(TOO_FEW_CHILDREN));
+                return Err(node.corrupt(NO_CHILDREN));
             };
             parents.push(Step { node, index });
             node = self.next_node(&parents, node.child(index)?)?;
@@ -314,14 +327,21 @@ impl Tree {
     }
 }
 
+fn check_key_len(key: &[u8]) -> Result<(), TreeError> {
+    if key.len() > MAX_KEY_LEN {
+        return Err(TreeError::KeyTooLong { len: key.len() });
+    }
+    Ok(())
+}
+
 /// Miejsce na ścieżce od strony głównej do liścia.
 struct Step<'a> {
     node: Node<'a>,
     index: usize,
 }
 
-/// Czekająca zmiana: klucz i nowa wartość.
-type Change<'t> = (&'t [u8], &'t [u8]);
+/// Czekająca zmiana: klucz i nowa wartość albo `None` po usunięciu.
+type Change<'t> = (&'t [u8], Option<&'t [u8]>);
 
 /// Dolna granica kluczy potomka i jego numer.
 type Child = (Vec<u8>, [u8; 8]);
@@ -351,7 +371,8 @@ struct Rebuild<'t, I> {
 }
 
 impl<'t, I: Iterator<Item = u64>> Rebuild<'t, I> {
-    /// Składa stronę z jej zmianami. Zwraca strony, które ją zastępują.
+    /// Składa stronę z jej zmianami. Zwraca strony, które ją zastępują, a gdy
+    /// nic na niej nie zostaje, żadnej.
     ///
     /// Pierwsza ma pustą dolną granicę, bo prawdziwą zna strona wyżej.
     fn subtree(&mut self, page_id: u64, changes: &[Change<'t>]) -> Result<Vec<Child>, TreeError> {
@@ -365,15 +386,28 @@ impl<'t, I: Iterator<Item = u64>> Rebuild<'t, I> {
                 (Some((last, _)), Some((first, _))) => last.as_slice() < *first,
                 _ => true,
             };
-            let appended = if is_append { changes.len() } else { 0 };
+            let appended = if is_append {
+                changes.iter().filter(|(_, value)| value.is_some()).count()
+            } else {
+                0
+            };
             let mut merged: BTreeMap<_, _> = old.into_iter().collect();
-            merged.extend(changes.iter().map(|(key, value)| (key.to_vec(), *value)));
+            for &(key, value) in changes {
+                let _previous = match value {
+                    Some(value) => merged.insert(key.to_vec(), value),
+                    None => merged.remove(key),
+                };
+            }
             let entries: Vec<_> = merged.into_iter().collect();
             return self.write(PageType::Leaf, page_id, &entries, appended);
         }
 
+        if old.is_empty() {
+            return Err(node.corrupt(NO_CHILDREN));
+        }
         let mut children: Vec<Child> = Vec::new();
         let mut appended = 0;
+        let mut grew = false;
         let mut rest = changes;
         let uppers = old.iter().skip(1).map(|(key, _)| Some(key.as_slice()));
         for (index, ((key, _), upper)) in old.iter().zip(uppers.chain([None])).enumerate() {
@@ -383,9 +417,6 @@ impl<'t, I: Iterator<Item = u64>> Rebuild<'t, I> {
                 None => rest.len(),
             });
             let child = node.child(index)?;
-            // Nowe strony na końcu liczą się jako dopisane, gdy wcześniej żadna
-            // nie doszła.
-            let nothing_added = children.len() == index;
             if mine.is_empty() {
                 children.push((key.clone(), child.to_le_bytes()));
             } else {
@@ -393,14 +424,14 @@ impl<'t, I: Iterator<Item = u64>> Rebuild<'t, I> {
                 if let Some((lower, _)) = parts.first_mut() {
                     lower.clone_from(key);
                 }
-                if upper.is_none() && nothing_added {
+                // Nowe strony na końcu liczą się jako dopisane, gdy wcześniej żadna
+                // nie doszła.
+                if upper.is_none() && !grew {
                     appended = parts.len().saturating_sub(1);
                 }
+                grew |= parts.len() > 1;
                 children.extend(parts);
             }
-        }
-        if children.is_empty() {
-            return Err(node.corrupt(TOO_FEW_CHILDREN));
         }
         self.write(
             PageType::Internal,
@@ -420,6 +451,9 @@ impl<'t, I: Iterator<Item = u64>> Rebuild<'t, I> {
         entries: &[Entry<'_>],
         appended: usize,
     ) -> Result<Vec<Child>, TreeError> {
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
         let Some(parts) = divide(page_type, entries, appended) else {
             return Err(TreeError::CorruptPage {
                 page_id: old_page_id,
@@ -437,13 +471,41 @@ impl<'t, I: Iterator<Item = u64>> Rebuild<'t, I> {
                 _ => Vec::new(),
             };
             last_key = part.last().map(|(key, _)| key);
-            let page_id = self.free_ids.next().ok_or(TreeError::PageIdsExhausted)?;
-            let mut page = build(page_type, page_id, part)?;
-            page.generation = self.generation;
-            self.pages.push(page);
+            let page_id = self.add_page(page_type, part)?;
             written.push((lower, page_id.to_le_bytes()));
         }
         Ok(written)
+    }
+
+    /// Buduje nową stronę i zwraca jej numer.
+    fn add_page(&mut self, page_type: PageType, entries: &[Entry<'_>]) -> Result<u64, TreeError> {
+        let page_id = self.free_ids.next().ok_or(TreeError::PageIdsExhausted)?;
+        let mut page = build(page_type, page_id, entries)?;
+        page.generation = self.generation;
+        self.pages.push(page);
+        Ok(page_id)
+    }
+
+    /// Usuwa z góry drzewa strony wewnętrzne z jednym potomkiem i zwraca nową
+    /// stronę główną. Liście pozostają przy tym na równej głębokości.
+    fn drop_single_child_roots(&mut self, mut root: u64) -> Result<u64, TreeError> {
+        loop {
+            let new_at = self.pages.iter().position(|page| page.page_id == root);
+            let node = match new_at.and_then(|at| self.pages.get(at)) {
+                Some(page) => Node::new(page),
+                None => self.tree.node(root)?,
+            };
+            if node.page_type() == PageType::Leaf || node.len()? != 1 {
+                return Ok(root);
+            }
+            let child = node.child(0)?;
+            if let Some(at) = new_at {
+                let _dropped = self.pages.remove(at);
+            } else if !self.replaced.insert(root) {
+                return Err(node.corrupt(CYCLE));
+            }
+            root = child;
+        }
     }
 }
 
@@ -478,8 +540,8 @@ fn check_node(node: Node<'_>, entries: &[Entry<'_>], subtree: &Subtree) -> Resul
             entries
         }
         PageType::Internal => match entries {
-            [_, rest @ ..] if !rest.is_empty() => rest,
-            _ => return Err(node.corrupt(TOO_FEW_CHILDREN)),
+            [_, rest @ ..] => rest,
+            [] => return Err(node.corrupt(NO_CHILDREN)),
         },
     };
     let in_range = |key: &Vec<u8>| {
@@ -502,28 +564,32 @@ pub struct Scan<'a> {
     path: Vec<Step<'a>>,
     /// Wpis odczytany ze strony, który czeka na mniejsze klucze ze zmian.
     page_entry: Option<Entry<'a>>,
-    pending: Peekable<btree_map::Range<'a, Vec<u8>, Vec<u8>>>,
+    pending: Peekable<btree_map::Range<'a, Vec<u8>, Option<Vec<u8>>>>,
     end: Bound<&'a [u8]>,
     done: bool,
 }
 
 impl<'a> Scan<'a> {
-    /// Następny wpis z obu źródeł. Przy tym samym kluczu wygrywa zmiana.
+    /// Następny wpis z obu źródeł. Przy tym samym kluczu wygrywa zmiana, a
+    /// usunięte klucze są pomijane.
     fn advance(&mut self) -> Result<Option<Entry<'a>>, TreeError> {
-        if self.page_entry.is_none() {
-            self.page_entry = self.next_from_pages()?;
-        }
-        let page_key = self.page_entry.as_ref().map(|(key, _)| key);
-        let change = self
-            .pending
-            .next_if(|(key, _)| page_key.is_none_or(|page_key| *key <= page_key));
-        let entry = if let Some((key, value)) = change {
+        let entry = loop {
+            if self.page_entry.is_none() {
+                self.page_entry = self.next_from_pages()?;
+            }
+            let page_key = self.page_entry.as_ref().map(|(key, _)| key);
+            let change = self
+                .pending
+                .next_if(|(key, _)| page_key.is_none_or(|page_key| *key <= page_key));
+            let Some((key, value)) = change else {
+                break self.page_entry.take();
+            };
             if page_key == Some(key) {
                 self.page_entry = None;
             }
-            Some((key.clone(), value.as_slice()))
-        } else {
-            self.page_entry.take()
+            if let Some(value) = value {
+                break Some((key.clone(), value.as_slice()));
+            }
         };
         Ok(entry.filter(|(key, _)| match self.end {
             Bound::Included(end) => key.as_slice() <= end,
@@ -653,11 +719,10 @@ mod tests {
     #[test]
     fn check_detects_wrong_structure() {
         assert_eq!(defect(leaf(2, &[])), (2, "pusty liść"));
-        assert_eq!(defect(internal(0, &[(b"", 1)])), (0, TOO_FEW_CHILDREN));
         let no_children = tree([internal(0, &[])]);
         let too_few = TreeError::CorruptPage {
             page_id: 0,
-            reason: TOO_FEW_CHILDREN,
+            reason: NO_CHILDREN,
         };
         assert_eq!(no_children.get(b"a").unwrap_err(), too_few);
         assert_eq!(no_children.check().unwrap_err(), too_few);
@@ -953,7 +1018,7 @@ mod tests {
     #[test]
     fn entry_larger_than_a_page_is_refused() {
         let mut tree = empty_tree();
-        tree.pending.extend([(b"a".to_vec(), vec![0; 5000])]);
+        tree.pending.extend([(b"a".to_vec(), Some(vec![0; 5000]))]);
         assert_eq!(
             tree.rebuild(1, 1..).err(),
             Some(TreeError::CorruptPage {
@@ -1015,6 +1080,55 @@ mod tests {
         tree.check().unwrap();
         assert_eq!(tree.scan(..).unwrap().take(10).count(), 9);
         assert_eq!(tree.rebuild(1, 1..5).unwrap().pages.len(), 4);
+    }
+
+    fn delete_and_fold(tree: &mut Tree, keys: &[&[u8]]) {
+        for key in keys {
+            tree.delete(key).unwrap();
+        }
+        fold(tree);
+    }
+
+    #[test]
+    fn empty_leaf_leaves_the_tree_and_a_single_child_root_is_dropped() {
+        let mut tree = tree([
+            internal(0, &[(b"", 1), (b"m", 2), (b"t", 3)]),
+            leaf(1, &[(b"a", b"")]),
+            leaf(2, &[(b"m", b"")]),
+            leaf(3, &[(b"t", b"")]),
+        ]);
+        delete_and_fold(&mut tree, &[b"a"]);
+        assert_eq!(tree.pages.len(), 3);
+        assert!(!tree.has_page(1));
+        delete_and_fold(&mut tree, &[b"t"]);
+        // Zostaje sam liść, który nie był przepisywany.
+        assert_eq!((tree.root, tree.pages.len()), (2, 1));
+        delete_and_fold(&mut tree, &[b"m"]);
+        assert_eq!(tree.pages.len(), 1);
+        assert_eq!(tree.node(tree.root).unwrap().len().unwrap(), 0);
+    }
+
+    #[test]
+    fn internal_page_may_keep_a_single_child() {
+        let mut tree = tree([
+            internal(0, &[(b"", 1), (b"m", 2)]),
+            internal(1, &[(b"", 3), (b"c", 4)]),
+            internal(2, &[(b"", 5), (b"t", 6)]),
+            leaf(3, &[(b"a", b"")]),
+            leaf(4, &[(b"c", b"")]),
+            leaf(5, &[(b"m", b"")]),
+            leaf(6, &[(b"t", b"")]),
+        ]);
+        delete_and_fold(&mut tree, &[b"a"]);
+        assert_eq!(tree.pages.len(), 6);
+        assert_eq!(tree.get(b"c").unwrap(), Some(&b""[..]));
+        // Klucz mniejszy od dawnego drogowskazu trafia do jedynego liścia.
+        tree.insert(b"a", b"2").unwrap();
+        fold(&mut tree);
+        assert_eq!(tree.get(b"a").unwrap(), Some(&b"2"[..]));
+        // Po zniknięciu całego poddrzewa strona główna też znika.
+        delete_and_fold(&mut tree, &[b"m", b"t"]);
+        assert_eq!(tree.pages.len(), 1);
     }
 
     #[test]

@@ -313,6 +313,13 @@ impl<F: DiskFile> Store<F> {
         self.tree.insert(key, value)
     }
 
+    /// Usuwa klucz. Na dysku zniknie w checkpoincie.
+    ///
+    /// Gdy klucza nie ma, nic się nie zmienia. Gdy zwraca błąd, też nie.
+    pub fn delete(&mut self, key: &[u8]) -> Result<(), TreeError> {
+        self.tree.delete(key)
+    }
+
     /// Zwraca wpisy z zakresu w kolejności kluczy: kopię klucza i wartość.
     ///
     /// Gdy początek zakresu leży za końcem, wynik jest pusty.

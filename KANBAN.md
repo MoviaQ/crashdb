@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
+|---|---|---|---|---|
+| CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | 1 | 🟡 Średnie | Claude Code |
 
 ## Gotowe do wzięcia
 
@@ -33,9 +35,7 @@ Następne w kolejce: CD-010. Decyzje CD-009 i CD-020 mogą poczekać, aż będą
 
 ### Etap 1: udawany dysk i drzewo
 
-| ID | Zadanie (1 PR) | Trudność | Warunek startu |
-|---|---|---|---|
-| CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | 🟡 Średnie | CD-006 |
+Brak.
 
 ### Etap 2: pamięć podręczna
 
