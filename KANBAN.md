@@ -23,23 +23,15 @@ Brak.
 
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
+| CD-008 | [Cache stron](docs/tasks.md#cd-008) | 2 | 🟡 Średnie | — |
 | CD-009 | [Decyzja: format zapytań agenta i język nazw](docs/tasks.md#cd-009) | 3 | 🟢 Łatwe | Maciej + AI |
 | CD-010 | [Format dziennika i jego czytanie](docs/tasks.md#cd-010) | 3 | 🟡 Średnie | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
+| CD-029 | [Blokada pliku bazy](docs/tasks.md#cd-029) | 3 | 🟡 Średnie | — |
 
-Następne w kolejce: CD-010. Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzebne.
+Następne w kolejce: CD-008 i CD-010, bo czeka na nie CD-011. CD-011 wymaga też decyzji CD-009. CD-029 jest potrzebne przed CD-014, a CD-020 może poczekać.
 
 ## Backlog
-
-### Etap 1: udawany dysk i drzewo
-
-Brak.
-
-### Etap 2: pamięć podręczna
-
-| ID | Zadanie (1 PR) | Trudność | Warunek startu |
-|---|---|---|---|
-| CD-008 | [Cache stron](docs/tasks.md#cd-008) | 🟡 Średnie | CD-006 |
 
 ### Etap 3: dziennik i transakcje
 
@@ -49,7 +41,6 @@ Brak.
 | CD-012 | [Znacznik potwierdzenia i odmowa startu](docs/tasks.md#cd-012) | 🔴 Trudne | CD-011 |
 | CD-013 | [Historia celów](docs/tasks.md#cd-013) | 🟡 Średnie | CD-011 |
 | CD-014 | [Program w terminalu (CLI)](docs/tasks.md#cd-014) | 🟡 Średnie | CD-012, CD-013, CD-029 |
-| CD-029 | [Blokada pliku bazy](docs/tasks.md#cd-029) | 🟡 Średnie | CD-006 |
 
 ### Etap 4: dowody
 
@@ -84,12 +75,7 @@ Brak.
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
-| CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | Claude Code | [PR #22](https://github.com/MoviaQ/crashdb/pull/22), gałąź `cd-007-usuwanie`, kod: `0a0239e`. `Store::delete`, [decyzja 0015](docs/decisions/0015-strona-wewnetrzna-z-jednym-potomkiem.md) wybrana przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK. Model z usuwaniem do pustej bazy, 600 checkpointów dopisywania i usuwania bez wzrostu pliku, awaria na każdej operacji checkpointu z usuwaniem (20 ziaren). Lokalnie nie sprawdzono: `cargo mutants`, pokrycie, `cargo-deny`, `zizmor` (robi to CI). |
-| CD-006 | [Copy-on-write, checkpoint i ponowne otwarcie](docs/tasks.md#cd-006) | Claude Code | [PR #17](https://github.com/MoviaQ/crashdb/pull/17) (draft), gałąź `cd-006-copy-on-write`, kod: `c7d43af`. Moduł `store` (`create`, `open`, `checkpoint`), poprawki obok stron w `tree`. Lokalnie na macOS: `scripts/check.sh` OK. Awaria i błąd na każdej operacji checkpointu (40 ziaren) i tworzenia bazy (100 ziaren), 100 tys. kluczy na prawdziwym pliku, plik nie rośnie przez 500 checkpointów. 18 ręcznych sabotaży złapanych, `cargo mutants` bez `MISSED` i bez zapętleń. [Decyzja 0014](docs/decisions/0014-uklad-pliku-danych.md) zatwierdzona przez Macieja. W CI na `cec19f5`: Linux, macOS, pokrycie 97,86% linii i `cargo mutants` OK. Nie sprawdzono: trwałości po prawdziwym zaniku prądu (jest tylko symulacja; CD-017 też tego nie sprawdzi). |
-| CD-028 | [Aktualizacja `README.md` i karty CD-024](docs/tasks.md#cd-028) ([#15](https://github.com/MoviaQ/crashdb/issues/15)) | Mistral Vibe | [PR #20](https://github.com/MoviaQ/crashdb/pull/20), kod `5217f55`. Lokalnie na macOS `scripts/check.sh` — OK (testy w debug i release), `python3 scripts/check_repo.py` — 0 błędów. Nie sprawdzono lokalnie: Linux, CI, pokrycie, `cargo mutants` i `scripts/check.sh otoczenie` (wymagają CI lub dodatkowych narzędzi). |
-| CD-026 | [Uszczelnienie bramki CI i filtra macOS](docs/tasks.md#cd-026) ([#12](https://github.com/MoviaQ/crashdb/issues/12), [#13](https://github.com/MoviaQ/crashdb/issues/13)) | OpenCode | [PR #18](https://github.com/MoviaQ/crashdb/pull/18), kod `74c529e`, `dd6015c` i `1f51872`. Lokalnie na macOS `scripts/check.sh` (kod i testy w debug i release) — OK, `sh scripts/test-check-disk-gate.sh` — OK, `python3 scripts/check_repo.py` — 0 błędów, filtr `czy-macos` sprawdzony ręcznie dla `disk.rs`, `disk/...`, `Cargo.toml` i plików spoza filtra. Nie sprawdzono: Linux, CI, `scripts/check.sh otoczenie` (brak `zizmor` i `cargo-deny` lokalnie). |
-| CD-025 | [Walidacja nazw plików w bramce dyskowej](docs/tasks.md#cd-025) ([#11](https://github.com/MoviaQ/crashdb/issues/11)) | OpenCode | [PR #16](https://github.com/MoviaQ/crashdb/pull/16) (draft), kod `e7a1cd4`. Lokalnie na macOS `scripts/check.sh` — OK, `cargo test -p crashdb --lib rejects_invalid_file_names` — 2 passed, `python3 scripts/check_repo.py` — 0 błędów. Nie sprawdzono: Linux, CI, pokrycie i `cargo mutants` (sprawdza CI). |
-| CD-027 | [Ścisły warunek separatora w `Tree::check`](docs/tasks.md#cd-027) ([#14](https://github.com/MoviaQ/crashdb/issues/14)) | OpenCode | [PR #19](https://github.com/MoviaQ/crashdb/pull/19) (draft), kod `c36bbfe`. Lokalnie na macOS `scripts/check.sh` — OK, `cargo test -p crashdb --lib check_reports_an_internal_separator_equal_to_the_lower_bound` — 1 passed, `python3 scripts/check_repo.py` — 0 błędów. Nie sprawdzono: Linux, CI, pokrycie i `cargo mutants` (sprawdza CI). |
+| CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | Claude Code | [PR #22](https://github.com/MoviaQ/crashdb/pull/22), gałąź `cd-007-usuwanie`, kod: `0a0239e`, `c5c71cc`. `Store::delete`, [decyzja 0015](docs/decisions/0015-strona-wewnetrzna-z-jednym-potomkiem.md) wybrana przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK. Model z usuwaniem do pustej bazy, 600 checkpointów dopisywania i usuwania bez wzrostu pliku, awaria na każdej operacji checkpointu z usuwaniem (20 ziaren). Lokalnie nie sprawdzono: `cargo mutants`, pokrycie, `cargo-deny`, `zizmor` (robi to CI). |
 
 ## Gotowe
 
@@ -101,7 +87,12 @@ Brak.
 | CD-003 | [Udawany dysk](docs/tasks.md#cd-003) | Claude Code | [PR #8](https://github.com/MoviaQ/crashdb/pull/8) (połączony `0d697b3`, 2026-12-22), gałąź `claude/lucid-noether-810504`, kod: `4562970`, `f3b2c95`, `a31d525` i poprawki po przeglądzie. Moduł `sim` (`SimDisk`, `SimFile`, `Fault`). Lokalnie na macOS `scripts/check.sh`: OK, w tym 29 testów `sim_disk` w debug i release. Program bez `sync` traci potwierdzone dane, ten sam program z `sync` nie traci nic (300 ziaren × każdy moment awarii). Plik może zginąć tylko przy awarii lub błędzie w trakcie `create`, bo bramka obiecuje trwałe `create`. Pokrycie i `cargo mutants` sprawdza tylko CI. Nie sprawdzono: zgodności modelu z prawdziwym dyskiem po zaniku prądu. Zjawiska, których model nie pokazuje (np. uszkodzenie sąsiednich bajtów w tym samym sektorze), wymienia początek `sim.rs`. |
 | CD-004 | [Format strony i superblocku](docs/tasks.md#cd-004) | Antigravity | [PR #4](https://github.com/MoviaQ/crashdb/pull/4) (połączony `e7ceb65`, 2026-12-21). Moduły `checksum` (CRC32C) i `format` (strona 4096 B, superblock 4096 B, `select_superblock`, odmowa przy nieznanej wersji). Dostosowane do reguł CD-024 w `cc6b16b`. |
 | CD-005 | [Drzewo B+: zapis, odczyt, skan](docs/tasks.md#cd-005) | Claude Code | [PR #6](https://github.com/MoviaQ/crashdb/pull/6) (połączony `bbfa9ac`, 2026-12-22). Kod w commitach `a37477f`, `4167d1b`, `46acc9a`, `441b463` i `2473db0` (układ strony z [decyzji 0013](docs/decisions/0013-zamrozona-strona-i-poprawki.md), część 1). Moduł `tree` (`insert`, `get`, `scan`, `check`) i `tree/node` (układ wpisów na stronie). Sprawdzone na macOS: `scripts/check.sh` — OK, testy 100/100 w wersji zwykłej i `--release` (po dołączeniu `main` z CD-003), w tym losowe operacje porównane z `BTreeMap`, klucze z długim wspólnym początkiem, 100 tys. kluczy i 500 wpisów o maksymalnym rozmiarze; budowa drzewa sprawdzana po każdej serii. Ręcznie zepsuty kod (31 usterek): 29 złapanych, 2 pokazały zbędne porównania, które usunięto. Po przeglądzie: `get`, `insert` i `scan` zgłaszają cykl zamiast się zawieszać, a układ strony jest liczony w jednym miejscu; 110 kolejnych usterek w `tree.rs` i `node.rs`: 109 złapanych, 1 zawieszała wyszukiwanie, więc zmieniono tam pętlę. Liczba stron przed i po zmianie układu: historia 3184 → 2268, małe wartości 1637 → 1097, wartości 400 B 4717 → 4782. Koszt: skan i wstawianie wolniejsze, liczby w decyzji 0013. Nie sprawdzono lokalnie: Linux, pokrycie i `cargo mutants` (sprawdza to CI); szybkość względem innych baz (CD-018). |
+| CD-006 | [Copy-on-write, checkpoint i ponowne otwarcie](docs/tasks.md#cd-006) | Claude Code | [PR #17](https://github.com/MoviaQ/crashdb/pull/17) (połączony `1dd9a5c`, 2026-12-22), gałąź `cd-006-copy-on-write`, kod: `c7d43af`. Moduł `store` (`create`, `open`, `checkpoint`), poprawki obok stron w `tree`. Lokalnie na macOS: `scripts/check.sh` OK. Awaria i błąd na każdej operacji checkpointu (40 ziaren) i tworzenia bazy (100 ziaren), 100 tys. kluczy na prawdziwym pliku, plik nie rośnie przez 500 checkpointów. 18 ręcznych sabotaży złapanych, `cargo mutants` bez `MISSED` i bez zapętleń. [Decyzja 0014](docs/decisions/0014-uklad-pliku-danych.md) zatwierdzona przez Macieja. W CI: Linux, macOS, pokrycie i `cargo mutants` OK na `d99e0ad` (ostatni commit PR); pokrycie 97,86% linii zmierzone na `cec19f5`. Nie sprawdzono: trwałości po prawdziwym zaniku prądu (jest tylko symulacja; CD-017 też tego nie sprawdzi). |
 | CD-024 | [Ścisłe CI dla pracy agentów](docs/tasks.md#cd-024) | Claude Code | [PR #5](https://github.com/MoviaQ/crashdb/pull/5) (połączony `7301224`, 2026-12-21). Dodatkowo w `c9cfea1` usunięto workflow `Strażnik` i wymóg etykiety `zgoda-macieja`. |
+| CD-025 | [Walidacja nazw plików w bramce dyskowej](docs/tasks.md#cd-025) ([#11](https://github.com/MoviaQ/crashdb/issues/11)) | OpenCode | [PR #16](https://github.com/MoviaQ/crashdb/pull/16) (połączony `7ebadf6`, 2026-12-22), kod `e7a1cd4`. Lokalnie na macOS `scripts/check.sh` — OK, `cargo test -p crashdb --lib rejects_invalid_file_names` — 2 passed, `python3 scripts/check_repo.py` — 0 błędów. W CI na `1d30a6a`: `scripts/check.sh` kod i otoczenie, testy na Ubuntu i macOS, pokrycie i `cargo mutants` — OK. |
+| CD-026 | [Uszczelnienie bramki CI i filtra macOS](docs/tasks.md#cd-026) ([#12](https://github.com/MoviaQ/crashdb/issues/12), [#13](https://github.com/MoviaQ/crashdb/issues/13)) | OpenCode | [PR #18](https://github.com/MoviaQ/crashdb/pull/18) (połączony `90cf7b3`, 2026-12-22), kod `74c529e`, `dd6015c` i `1f51872`. Lokalnie na macOS `scripts/check.sh` (kod i testy w debug i release) — OK, `sh scripts/test-check-disk-gate.sh` — OK, `python3 scripts/check_repo.py` — 0 błędów, filtr `czy-macos` sprawdzony ręcznie dla `disk.rs`, `disk/...`, `Cargo.toml` i plików spoza filtra. W CI na `b13940c`: `scripts/check.sh` kod i otoczenie, testy na Ubuntu i macOS, pokrycie i `cargo mutants` — OK. |
+| CD-027 | [Ścisły warunek separatora w `Tree::check`](docs/tasks.md#cd-027) ([#14](https://github.com/MoviaQ/crashdb/issues/14)) | OpenCode | [PR #19](https://github.com/MoviaQ/crashdb/pull/19) (połączony `56888b2`, 2026-12-22), kod `c36bbfe`. Lokalnie na macOS `scripts/check.sh` — OK, `cargo test -p crashdb --lib check_reports_an_internal_separator_equal_to_the_lower_bound` — 1 passed, `python3 scripts/check_repo.py` — 0 błędów. W CI na `428141d`: `scripts/check.sh` kod i otoczenie, testy na Ubuntu, pokrycie i `cargo mutants` — OK. Testy na macOS CI pominęło, bo zmiana nie dotyczy platformy. |
+| CD-028 | [Aktualizacja `README.md` i karty CD-024](docs/tasks.md#cd-028) ([#15](https://github.com/MoviaQ/crashdb/issues/15)) | Mistral Vibe | [PR #20](https://github.com/MoviaQ/crashdb/pull/20) (połączony `04c55de`, 2026-12-22), kod `5217f55`. Lokalnie na macOS `scripts/check.sh` — OK (testy w debug i release), `python3 scripts/check_repo.py` — 0 błędów. W CI na `1c2bbad`: `scripts/check.sh` kod i otoczenie, testy na Ubuntu, pokrycie i `cargo mutants` — OK. Testy na macOS CI pominęło, bo zmiana nie dotyczy platformy. |
 
 ## Dziennik
 
@@ -112,3 +103,5 @@ Brak.
 - 2026-12-22: Połączono CD-003 (PR #8, `0d697b3`) i CD-005 (PR #6, `bbfa9ac`). CD-006 i CD-010 mają spełniony warunek startu.
 - 2026-12-22: Skan repozytorium wykrył 5 problemów (#11–#15). Pogrupowano je w 4 paczki PR: CD-025–CD-028.
 - 2026-12-22: Maciej zatwierdził decyzję 0014. Doszła karta CD-029 (blokada pliku bazy).
+- 2026-12-22: Połączono CD-006 (PR #17, `1dd9a5c`). CD-007, CD-008 i CD-029 mają spełniony warunek startu.
+- 2026-12-22: CD-025 (PR #16, `7ebadf6`), CD-026 (PR #18, `90cf7b3`), CD-027 (PR #19, `56888b2`) i CD-028 (PR #20, `04c55de`) są połączone z `main`; przeniesiono je do „Gotowe”.
