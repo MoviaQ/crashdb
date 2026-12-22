@@ -4,6 +4,7 @@
 //! poleceń jest osobnym programem w pakiecie `crashdb-cli`.
 
 pub mod checksum;
+pub mod disk;
 pub mod format;
 
 /// Wersja silnika.
