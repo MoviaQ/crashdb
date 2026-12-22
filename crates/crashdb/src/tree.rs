@@ -26,6 +26,7 @@ pub const MAX_KEY_LEN: usize = 128;
 pub const MAX_VALUE_LEN: usize = 1024;
 
 const TOO_FEW_CHILDREN: &str = "strona wewnętrzna ma mniej niż 2 potomków";
+const CYCLE: &str = "drzewo prowadzi z niej z powrotem do niej samej";
 
 /// Błąd operacji na drzewie.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,6 +228,20 @@ impl Tree {
         }
     }
 
+    /// Strona, do której prowadzi ostatni krok ścieżki `path`.
+    ///
+    /// Zgłasza cykl, bo w uszkodzonym drzewie zejście mogłoby się nie skończyć.
+    fn next_node(&self, path: &[Step<'_>], page_id: u64) -> Result<Node<'_>, TreeError> {
+        let node = self.node(page_id)?;
+        if path
+            .iter()
+            .any(|step| step.node.page_id() == node.page_id())
+        {
+            return Err(node.corrupt(CYCLE));
+        }
+        Ok(node)
+    }
+
     /// Schodzi do liścia, w którym klucz jest albo powinien być.
     ///
     /// Zwraca mijane strony wewnętrzne z indeksem wybranego potomka oraz liść
@@ -239,9 +254,8 @@ impl Tree {
             let Some(index) = not_after.checked_sub(1) else {
                 return Err(node.corrupt(TOO_FEW_CHILDREN));
             };
-            let child = self.node(node.child(index)?)?;
             parents.push(Step { node, index });
-            node = child;
+            node = self.next_node(&parents, node.child(index)?)?;
         }
         let index = node.count_while(key, Ordering::is_lt)?;
         Ok((parents, Step { node, index }))
@@ -368,7 +382,7 @@ impl<'a> Scan<'a> {
             }
             step.index = index.saturating_add(1);
             if node.page_type() == PageType::Internal {
-                let node = self.tree.node(node.child(index)?)?;
+                let node = self.tree.next_node(&self.path, node.child(index)?)?;
                 self.path.push(Step { node, index: 0 });
                 continue;
             }
@@ -504,6 +518,38 @@ mod tests {
                 reason: "prowadzi do niej więcej niż jedna droga"
             }
         );
+    }
+
+    #[test]
+    fn operations_report_a_cycle_instead_of_hanging() {
+        // Strona 2 prowadzi do siebie (najkrótszy cykl) albo z powrotem do 0.
+        for target in [2, 0] {
+            let mut tree = tree([
+                internal(0, &[(b"", 1), (b"m", 2)]),
+                leaf(1, &[(b"a", b"1")]),
+                internal(2, &[(b"", 3), (b"t", target)]),
+                leaf(3, &[(b"m", b"2")]),
+            ]);
+            let cycle = TreeError::CorruptPage {
+                page_id: target,
+                reason: CYCLE,
+            };
+            assert_eq!(tree.get(b"z").unwrap_err(), cycle);
+            assert_eq!(tree.insert(b"z", b"").unwrap_err(), cycle);
+            assert_eq!(tree.scan(&b"z"[..]..).err(), Some(cycle.clone()));
+
+            // Poza cyklem drzewo nadal działa.
+            assert_eq!(tree.get(b"m").unwrap(), Some(&b"2"[..]));
+            let entries: Vec<_> = tree.scan(..).unwrap().take(4).collect();
+            assert_eq!(
+                entries,
+                [
+                    Ok((b"a".to_vec(), &b"1"[..])),
+                    Ok((b"m".to_vec(), &b"2"[..])),
+                    Err(cycle)
+                ]
+            );
+        }
     }
 
     #[test]
@@ -666,6 +712,7 @@ mod tests {
         let keys: Vec<_> = tree
             .scan(..)
             .unwrap()
+            .take(inserted.len() + 1)
             .map(|entry| entry.unwrap().0)
             .collect();
         assert_eq!(keys, inserted);

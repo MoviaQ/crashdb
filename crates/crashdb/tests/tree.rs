@@ -35,8 +35,13 @@ fn insert_both(tree: &mut Tree, model: &mut Model, key: Vec<u8>, value: Vec<u8>)
 
 type Rows = Vec<(Vec<u8>, Vec<u8>)>;
 
+/// Więcej wpisów nie ma żaden test. Bez limitu skan, który się nie kończy, zająłby
+/// całą pamięć, zamiast dać błąd.
+const MAX_ROWS: usize = 200_000;
+
 fn scan(tree: &Tree, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Rows, TreeError> {
     tree.scan((start, end))?
+        .take(MAX_ROWS)
         .map(|entry| entry.map(|(key, value)| (key, value.to_vec())))
         .collect()
 }
@@ -290,7 +295,10 @@ fn scan_accepts_plain_ranges() {
         tree.insert(key, b"").unwrap();
     }
     let keys = |entries: crashdb::tree::Scan<'_>| {
-        entries.map(|entry| entry.unwrap().0).collect::<Vec<_>>()
+        entries
+            .take(MAX_ROWS)
+            .map(|entry| entry.unwrap().0)
+            .collect::<Vec<_>>()
     };
     assert_eq!(keys(tree.scan(..).unwrap()).len(), 3);
     let range = b"a".as_slice()..b"c".as_slice();
