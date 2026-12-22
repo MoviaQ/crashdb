@@ -477,8 +477,12 @@ impl Rng {
     )]
     fn up_to(&mut self, max: usize) -> usize {
         const { assert!(usize::BITS <= u64::BITS) };
-        let choices = (max as u64).saturating_add(1);
-        self.next_u64().checked_rem(choices).unwrap_or_default() as usize
+        let drawn = self.next_u64();
+        // Gdy `max + 1` nie mieści się w u64, dobra jest każda wylosowana liczba.
+        let choices = (max as u64).checked_add(1);
+        choices
+            .and_then(|choices| drawn.checked_rem(choices))
+            .unwrap_or(drawn) as usize
     }
 
     fn coin(&mut self) -> bool {
@@ -556,5 +560,8 @@ mod tests {
         let drawn: BTreeSet<usize> = (0..100).map(|_| rng.up_to(3)).collect();
         assert_eq!(drawn, BTreeSet::from([0, 1, 2, 3]));
         assert_eq!(rng.up_to(0), 0);
+
+        // Z tego ziarna generator losuje największą liczbę u64.
+        assert_eq!(Rng(3_558_559_446_808_474_027).up_to(usize::MAX), usize::MAX);
     }
 }
