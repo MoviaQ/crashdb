@@ -17,7 +17,14 @@
 //! - Nieudany zapis może zostawić swój początek, a nieudane `create` pusty plik,
 //!   który pojawi się dopiero po awarii.
 //!
-//! Poza modelem: dysk, który kłamie o wykonaniu `sync`, oraz krótkie odczyty.
+//! Poza modelem (zielony test nic o tym nie mówi):
+//!
+//! - dysk, który kłamie o wykonaniu `sync`, i krótkie odczyty;
+//! - ucięty zapis, który psuje utrwalone bajty obok siebie, np. w tym samym sektorze;
+//! - śmieci lub stare dane w miejscu utraconego zapisu (tu są poprzednie bajty
+//!   albo zera);
+//! - powrót starej treści w odczycie po nieudanym `sync`, jeszcze przed awarią;
+//! - plik widoczny od razu po nieudanym `create`.
 
 use crate::disk::{Disk, DiskFile, validate_file_name};
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,8 +48,9 @@ pub enum Fault {
 
 /// Udawany dysk. Kopie wskazują na ten sam nośnik.
 ///
-/// Po awarii ta wartość i jej pliki zwracają już tylko błędy. Dalszą pracę
-/// umożliwia nowy dysk z [`Self::restart`].
+/// Po awarii operacje bramki przez tę wartość i jej pliki zwracają już tylko
+/// błędy. Dalszą pracę umożliwia nowy dysk z [`Self::restart`]. Sterowanie testem
+/// ([`Self::inject`], [`Self::operations`], [`Self::corrupt`]) działa przez każdą kopię.
 #[derive(Debug, Clone)]
 pub struct SimDisk {
     state: Arc<Mutex<State>>,
@@ -76,7 +84,9 @@ impl SimDisk {
 
     /// Ustawia usterkę na operacji o danym numerze. Pierwsza operacja ma numer 1.
     ///
-    /// Zwraca błąd, gdy ta operacja już była albo ma już usterkę.
+    /// Zwraca błąd, gdy ta operacja już była albo ma już usterkę. Usterka za
+    /// ostatnią operacją scenariusza nie zadziała, więc test powinien sprawdzić
+    /// [`Self::is_crashed`] albo [`Self::operations`].
     pub fn inject(&self, operation: u64, fault: Fault) -> io::Result<()> {
         let mut state = self.lock()?;
         if operation <= state.operations {
@@ -214,7 +224,8 @@ impl SimFile {
         let done = match fault {
             Some(Fault::Error(_)) => change.done_before_error(rng)?,
             Some(Fault::Crash) | None => Some(change),
-        };
+        }
+        .filter(|change| !change.is_empty_write());
         if let Some(change) = done {
             change.apply(&mut file.current);
             file.pending.push(change);
@@ -408,6 +419,11 @@ impl Change {
             }
         }
         Ok(())
+    }
+
+    /// Zapis zera bajtów niczego nie zmienia, nawet długości pliku.
+    fn is_empty_write(&self) -> bool {
+        matches!(self, Self::Write { data, .. } if data.is_empty())
     }
 
     /// Co zostaje, gdy operacja zwróci błąd: początek zapisu, a z `set_len` nic.

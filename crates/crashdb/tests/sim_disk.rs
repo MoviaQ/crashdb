@@ -99,6 +99,7 @@ fn rejects_the_same_names_as_a_real_disk() {
 fn refuses_files_larger_than_the_limit() {
     let disk = SimDisk::new(1);
     let mut file = disk.create("f").unwrap();
+    assert_eq!(MAX_FILE_LEN, 67_108_864);
     let max = u64::try_from(MAX_FILE_LEN).unwrap();
 
     for offset in [max, u64::MAX] {
@@ -378,6 +379,24 @@ fn failed_write_can_leave_its_beginning() {
     })
     .unwrap();
     assert_eq!(seen, set(&[b"...", b"N..", b"NN.", b"NNN"]));
+}
+
+#[test]
+fn write_of_no_bytes_leaves_no_trace_after_a_crash() {
+    let empty = outcomes(b"abc", |_, file| file.write_at(100, b"")).unwrap();
+    assert_eq!(empty, set(&[b"abc"]));
+
+    // Nieudany zapis, z którego mógł nie zostać ani jeden bajt.
+    let failed = outcomes(b"abc", |disk, file| {
+        next_fault(disk, Fault::Error(ErrorKind::StorageFull))?;
+        assert_eq!(
+            file.write_at(5, b"N").unwrap_err().kind(),
+            ErrorKind::StorageFull
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(failed, set(&[b"abc", b"abc\0\0N", b"abc\0\0\0"]));
 }
 
 #[test]
