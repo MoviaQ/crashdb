@@ -44,6 +44,10 @@ normalize() {
                 out = out " "
                 continue
             }
+            if (c == "r" && d == "#") {
+                nx = substr(buf, i + 2, 1)
+                if (nx ~ /[A-Za-z_]/) { i += 2; continue }
+            }
             if (c == "r" || (c == "b" && d == "r") || (c == "c" && d == "r")) {
                 prev = (i > 1) ? substr(buf, i - 1, 1) : ""
                 if (prev !~ /[A-Za-z0-9_]/) {

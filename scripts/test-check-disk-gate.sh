@@ -84,6 +84,10 @@ let q = b'\"';
 let _ = std ::
     fs::read("x");
 RS
+check fail "raw-identifiers-in-fs-import" <<'RS'
+use std::r#fs as q;
+let _ = r#std::r#fs::r#File::r#open("x");
+RS
 check fail "raw-string-before-split-tokens" <<'RS'
 let r = r#"//"#; let _ = std ::
     fs::read(r);
