@@ -1024,6 +1024,25 @@ mod tests {
     }
 
     #[test]
+    fn a_change_that_adds_no_page_still_lets_appending_fill_pages() {
+        let mut tree = empty_tree();
+        for i in 0..400_u16 {
+            tree.insert(&i.to_be_bytes(), &[7; 900]).unwrap();
+        }
+        fold(&mut tree);
+        for i in 400..1_400_u16 {
+            tree.insert(&i.to_be_bytes(), &[7; 900]).unwrap();
+        }
+        // Jak w historii: pierwszy liść się zmienia, ale się nie dzieli.
+        tree.delete(&0_u16.to_be_bytes()).unwrap();
+        fold(&mut tree);
+        let root = tree.node(tree.root).unwrap();
+        let first = tree.node(root.child(0).unwrap()).unwrap();
+        // Podział na pół dałby około 175 potomków, zapełnianie do końca ok. 290.
+        assert!(first.len().unwrap() > 250, "{}", first.len().unwrap());
+    }
+
+    #[test]
     fn entry_larger_than_a_page_is_refused() {
         let mut tree = empty_tree();
         tree.pending.extend([(b"a".to_vec(), Some(vec![0; 5000]))]);
