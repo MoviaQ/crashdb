@@ -359,6 +359,84 @@ fn interrupted_creation_leaves_an_empty_database_or_none() {
     }
 }
 
+/// Przerywa tworzenie bazy, potem przerywa jego dokończenie i kończy za trzecim razem.
+fn interrupt_creation_twice(seed: u64, first_step: u64, fault: Fault) -> TestResult<bool> {
+    let mut steps = Steps::new();
+    while let Some(step) = steps.next() {
+        let disk = SimDisk::new(seed);
+        disk.inject(first_step, fault)?;
+        if create(&disk).is_ok() {
+            return Ok(false);
+        }
+        let disk = restarted(&disk)?;
+        // Nowa próba ma inne ustawienia niż przerwana.
+        let settings = Settings {
+            require_goal: false,
+            history_len: u64::MAX,
+        };
+        let retry = |disk: &SimDisk| Store::create(disk, settings, log(u64::MAX));
+        let second = run_step(&disk, &mut steps, step, fault, || retry(&disk))?;
+        drop(second);
+        let disk = restarted(&disk)?;
+        match retry(&disk) {
+            Ok(store) => assert_eq!(store.superblock().settings, settings),
+            Err(StoreError::AlreadyExists) => {}
+            Err(err) => return Err(err.into()),
+        }
+        let store = Store::open(&restarted(&disk)?)
+            .map_err(|err| format!("ziarno {seed}, operacje {first_step} i {step}: {err}"))?;
+        assert_eq!(store.superblock().generation, 2);
+        assert_eq!(contents(&store)?, Model::new());
+    }
+    Ok(true)
+}
+
+#[test]
+fn creation_interrupted_twice_can_still_be_finished() {
+    for fault in [Fault::Crash, Fault::Error(ErrorKind::Other)] {
+        for seed in 0..20 {
+            // Tworzenie to 6 operacji: plik, strona i dwa superblocki z `sync`.
+            for first_step in 1..=6 {
+                assert!(interrupt_creation_twice(seed, first_step, fault).unwrap());
+            }
+            assert!(!interrupt_creation_twice(seed, 7, fault).unwrap());
+        }
+    }
+}
+
+#[test]
+fn half_written_second_superblock_means_unfinished_creation() {
+    let first = Superblock::new(1, 2, 3, 9, 99, Settings::default(), [7; 16]);
+    let second = Superblock {
+        generation: 2,
+        ..first
+    };
+    let page = Page::new(PageType::Leaf, 2, 0, 1).encode();
+    let file_with = |slot_b: &[u8]| {
+        let disk = SimDisk::new(1);
+        let mut file = disk.create(DATA_FILE).unwrap();
+        file.write_at(0, &first.encode()).unwrap();
+        file.write_at(PAGE, slot_b).unwrap();
+        file.write_at(2 * PAGE, &page).unwrap();
+        disk
+    };
+    let disk = file_with(&second.encode()[..50]);
+    assert!(matches!(Store::open(&disk), Err(StoreError::Unfinished)));
+    assert_eq!(create(&disk).unwrap().superblock().generation, 2);
+
+    // Tu superblock był zapisany cały, a potem się zepsuł. Baza istniała.
+    let mut damaged = second.encode();
+    damaged[40] ^= 0xFF;
+    let disk = file_with(&damaged);
+    assert!(matches!(create(&disk), Err(StoreError::AlreadyExists)));
+    // Samo otwarcie nie dopisuje drugiego superblocku.
+    assert_eq!(Store::open(&disk).unwrap().superblock().generation, 1);
+    let mut slot_b = [0; 4096];
+    let file = disk.open(DATA_FILE).unwrap();
+    file.read_exact_at(PAGE, &mut slot_b).unwrap();
+    assert_eq!(slot_b, damaged);
+}
+
 #[test]
 fn repeated_changes_do_not_grow_the_file_forever() {
     let (disk, mut store, mut model) = prepared(1).unwrap();

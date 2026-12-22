@@ -17,7 +17,8 @@ superblocku. CD-006 musi to ustalić, bo pierwszy raz zapisuje plik.
    Nowy zawsze zastępuje więc starszy.
 3. **Tworzenie bazy.** Pusty liść i superblock generacji 1, `fsync`, superblock
    generacji 2, `fsync`. Baza istnieje dopiero od drugiego superblocku.
-4. **Przerwane tworzenie.** Gdy drugi superblock jest pusty, a plik ma najwyżej 3
+4. **Przerwane tworzenie.** Gdy drugi superblock jest pusty
+   albo zapisany tylko w części, a plik ma najwyżej 3
    miejsca i żadnych cudzych danych, otwarcie odmawia z komunikatem „tworzenie
    zostało przerwane”. Dokończyć może je tylko jawne utworzenie bazy, nigdy samo
    otwarcie.

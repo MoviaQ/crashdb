@@ -185,10 +185,14 @@ impl<F: DiskFile> Store<F> {
         let mut file = match disk.create(DATA_FILE) {
             Ok(file) => file,
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-                let file = disk.open(DATA_FILE)?;
+                let mut file = disk.open(DATA_FILE)?;
                 if !Head::read(&file)?.is_unfinished() {
                     return Err(StoreError::AlreadyExists);
                 }
+                // Drugi superblock mógł zostać zapisany w części. Bez wyczyszczenia go
+                // awaria w połowie nowego pierwszego zostawiłaby dwa uszkodzone.
+                file.write_at(offset(1)?, &[0; PAGE_SIZE])?;
+                file.sync()?;
                 file
             }
             Err(err) => return Err(err.into()),
@@ -196,7 +200,10 @@ impl<F: DiskFile> Store<F> {
 
         let root = new_root();
         file.write_at(offset(FIRST_PAGE_ID)?, &root.encode())?;
-        let superblock = confirm_superblock(&mut file, first_superblock(settings, log))?;
+        let first = first_superblock(settings, log);
+        write_superblock(&mut file, &first)?;
+        let superblock = second_superblock(first);
+        write_superblock(&mut file, &superblock)?;
         Ok(Self {
             file,
             superblock,
@@ -234,7 +241,7 @@ impl<F: DiskFile> Store<F> {
         // Poprzedni program mógł zginąć przed `sync` albo dostać z niego błąd. Wtedy
         // ten superblock widać w pliku, choć nie ma go na nośniku, a następny
         // checkpoint zniszczyłby jedyny trwały. Zapisujemy go więc jeszcze raz.
-        let superblock = confirm_superblock(&mut file, superblock)?;
+        write_superblock(&mut file, &superblock)?;
         Ok(Self {
             file,
             superblock,
@@ -347,23 +354,26 @@ impl Head {
 
     /// Czy plik wygląda na ślad po przerwanym [`Store::create`].
     ///
-    /// Drugi superblock powstaje tam na końcu. Pierwszy checkpoint wydłuża plik
-    /// albo podnosi generację pierwszego superblocku, więc bazy w użyciu tu nie ma.
+    /// Drugi superblock powstaje tam na końcu, gdy pierwszy jest już trwały.
+    /// Pierwszy checkpoint wydłuża plik albo podnosi generację pierwszego
+    /// superblocku, więc bazy w użyciu tu nie ma.
     fn is_unfinished(&self) -> bool {
-        let first_is_from_create = match Superblock::decode(&self.slot_a) {
-            Ok(superblock) => superblock.generation == 1,
+        let superblocks_are_cut = match Superblock::decode(&self.slot_a) {
+            Ok(first) => {
+                let second = second_superblock(first).encode();
+                self.slot_b != second && is_cut_write(&self.slot_b, &second, &[])
+            }
             Err(FormatError::UnsupportedVersion { .. }) => false,
-            Err(_) => true,
+            Err(_) => self.slot_b.iter().all(|byte| *byte == 0),
         };
         self.len <= NEW_PAGE_COUNT.saturating_mul(PAGE_LEN)
-            && self.slot_b.iter().all(|byte| *byte == 0)
-            && first_is_from_create
-            && is_cut_write(&self.first_page, &new_root().encode(), &[])
+            && superblocks_are_cut
             && is_cut_write(
                 &self.slot_a,
                 &first_superblock(Settings::default(), NO_LOG).encode(),
                 &[CALLER_FIELDS, CHECKSUM],
             )
+            && is_cut_write(&self.first_page, &new_root().encode(), &[])
     }
 }
 
@@ -410,6 +420,14 @@ fn first_superblock(settings: Settings, log: LogPosition) -> Superblock {
     )
 }
 
+/// Superblock, którego zapis kończy tworzenie bazy.
+fn second_superblock(first: Superblock) -> Superblock {
+    Superblock {
+        generation: 2,
+        ..first
+    }
+}
+
 /// Czyta wszystkie strony, do których prowadzi superblock, i sprawdza drzewo.
 fn read_tree(file: &impl DiskFile, superblock: &Superblock) -> Result<Tree, StoreError> {
     let Superblock {
@@ -454,24 +472,6 @@ fn read_tree(file: &impl DiskFile, superblock: &Superblock) -> Result<Tree, Stor
     let tree = Tree::from_pages(root_page_id, pages.into_values());
     tree.check()?;
     Ok(tree)
-}
-
-/// Zapisuje obowiązujący superblock. Po pierwszym w nowej bazie zapisuje też drugi,
-/// bo dopiero on kończy tworzenie. Zwraca ten, który obowiązuje po zapisie.
-fn confirm_superblock(
-    file: &mut impl DiskFile,
-    superblock: Superblock,
-) -> Result<Superblock, StoreError> {
-    write_superblock(file, &superblock)?;
-    if superblock.generation != 1 {
-        return Ok(superblock);
-    }
-    let second = Superblock {
-        generation: 2,
-        ..superblock
-    };
-    write_superblock(file, &second)?;
-    Ok(second)
 }
 
 fn write_superblock(file: &mut impl DiskFile, superblock: &Superblock) -> Result<(), StoreError> {
