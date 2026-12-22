@@ -28,6 +28,70 @@ mkdir -p "$TMP/pass-disk/disk"
 printf 'use std::fs::File;\n' > "$TMP/pass-disk/disk.rs"
 printf 'use std::{fs, io};\n' > "$TMP/pass-disk/disk/mod.rs"
 sh "$GATE" "$TMP/pass-disk" >/dev/null 2>&1 || { echo "FAIL (expected pass): disk.rs and disk/" >&2; exit 1; }
+sh "$GATE" "$TMP/pass-disk/" >/dev/null 2>&1 || { echo "FAIL (expected pass): trailing slash" >&2; exit 1; }
+
+printf '%s\n' 'use std :: fs :: File;' | check fail "spaces-around-colons-import"
+printf '%s\n' 'let _ = fs :: read("x");' | check fail "spaces-around-colons-fs-call"
+printf '%s\n' 'use std::os::unix::fs;' | check fail "nested-fs-import-without-tail"
+check fail "multiline-grouped-import-with-spaces" <<'RS'
+use std :: {
+    io,
+    fs,
+};
+RS
+check fail "newline-around-colons" <<'RS'
+let _ = std ::
+    fs::read("x");
+RS
+check fail "newline-after-file-colons" <<'RS'
+let _ = File::
+    open("x");
+RS
+check fail "newline-in-grouped-import" <<'RS'
+use
+std::{
+    fs,
+};
+RS
+check fail "block-comment-between-tokens" <<'RS'
+use std::/*x*/fs as q;
+let _ = q::read("x");
+RS
+check fail "line-comment-between-tokens" <<'RS'
+use std:: // komentarz
+    fs as q;
+RS
+check fail "string-with-slashes-before-split-tokens" <<'RS'
+let s = "https://example.com"; let _ = std ::
+    fs::read(s);
+RS
+check fail "char-quote-before-split-tokens" <<'RS'
+let c = '"'; let _ = std ::
+    fs::read("x");
+RS
+check fail "escaped-quote-char-before-split-tokens" <<'RS'
+let q = '\"';
+let _ = std ::
+    fs::read("x");
+RS
+check fail "escaped-backslash-char-before-split-tokens" <<'RS'
+let q = '\\';
+let _ = std ::
+    fs::read("x");
+RS
+check fail "byte-escaped-quote-char-before-split-tokens" <<'RS'
+let q = b'\"';
+let _ = std ::
+    fs::read("x");
+RS
+check fail "raw-string-before-split-tokens" <<'RS'
+let r = r#"//"#; let _ = std ::
+    fs::read(r);
+RS
+
+mkdir -p "$TMP/fail-file-name-with-space"
+printf 'use std::fs::File;\n' > "$TMP/fail-file-name-with-space/plik ze spacją.rs"
+! sh "$GATE" "$TMP/fail-file-name-with-space" >/dev/null 2>&1 || { echo "FAIL (expected fail): file-name-with-space" >&2; exit 1; }
 
 printf '%s\n' 'use std::fs::File;' | check fail "direct-std-fs"
 printf '%s\n' 'use std::{fs, io};' | check fail "grouped-fs-import"
