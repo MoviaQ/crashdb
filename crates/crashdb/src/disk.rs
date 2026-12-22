@@ -22,7 +22,9 @@ pub trait Disk {
     /// usunąć nowo utworzony plik przed zwróceniem błędu.
     fn create(&self, name: &str) -> io::Result<Self::File>;
 
-    /// Otwiera istniejący plik do odczytu i zapisu.
+    /// Otwiera istniejący plik do odczytu i zapisu i utrwala wpis w katalogu.
+    ///
+    /// Program mógł zginąć w trakcie [`Self::create`], zanim wpis był trwały.
     fn open(&self, name: &str) -> io::Result<Self::File>;
 }
 
@@ -144,6 +146,7 @@ impl Disk for RealFs {
     fn open(&self, name: &str) -> io::Result<Self::File> {
         let path = self.resolve_path(name)?;
         let file = OpenOptions::new().read(true).write(true).open(path)?;
+        sync_dir(&self.dir)?;
         Ok(RealFile { file })
     }
 }

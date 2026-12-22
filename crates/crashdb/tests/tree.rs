@@ -1,9 +1,23 @@
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
-use crashdb::tree::{MAX_KEY_LEN, MAX_VALUE_LEN, Tree, TreeError};
+use crashdb::format::Settings;
+use crashdb::sim::{SimDisk, SimFile};
+use crashdb::store::{LogPosition, Store, StoreError};
+use crashdb::tree::{MAX_KEY_LEN, MAX_VALUE_LEN, TreeError};
 
+type Tree = Store<SimFile>;
 type Model = BTreeMap<Vec<u8>, Vec<u8>>;
+
+const LOG: LogPosition = LogPosition {
+    tx_id: 0,
+    lsn: 0,
+    wal_id: [0; 16],
+};
+
+fn new_tree() -> Result<Tree, StoreError> {
+    Store::create(&SimDisk::new(1), Settings::default(), LOG)
+}
 
 struct Rng(u64);
 
@@ -46,8 +60,15 @@ fn scan(tree: &Tree, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Rows, Tre
         .collect()
 }
 
-/// Porównuje całą zawartość i budowę drzewa z modelem.
-fn assert_matches(tree: &Tree, model: &Model) {
+/// Porównuje całą zawartość i budowę drzewa z modelem: najpierw ze zmianami, które
+/// czekają obok stron, a potem po złożeniu ich w checkpoincie.
+fn assert_matches(tree: &mut Tree, model: &Model) {
+    assert_same_contents(tree, model);
+    assert_eq!(tree.checkpoint(LOG).map_err(|err| err.to_string()), Ok(()));
+    assert_same_contents(tree, model);
+}
+
+fn assert_same_contents(tree: &Tree, model: &Model) {
     assert_eq!(tree.check(), Ok(()));
     for (key, value) in model {
         assert_eq!(tree.get(key), Ok(Some(value.as_slice())));
@@ -87,15 +108,15 @@ fn as_slice(bound: &Bound<Vec<u8>>) -> Bound<&[u8]> {
 
 #[test]
 fn empty_tree_has_no_entries() {
-    let tree = Tree::new();
-    assert_matches(&tree, &Model::new());
+    let mut tree = new_tree().unwrap();
+    assert_matches(&mut tree, &Model::new());
     assert_eq!(tree.get(b"").unwrap(), None);
     assert_eq!(tree.get(b"klucz").unwrap(), None);
 }
 
 #[test]
 fn insert_overwrites_previous_value() {
-    let mut tree = Tree::new();
+    let mut tree = new_tree().unwrap();
     tree.insert(b"cena", b"69").unwrap();
     tree.insert(b"cena", b"49").unwrap();
     assert_eq!(tree.get(b"cena").unwrap(), Some(b"49".as_slice()));
@@ -111,18 +132,18 @@ fn insert_overwrites_previous_value() {
 
 #[test]
 fn empty_key_and_value_are_ordinary_entries() {
-    let mut tree = Tree::new();
+    let mut tree = new_tree().unwrap();
     let mut model = Model::new();
     for i in 0..2_000_u32 {
         insert_both(&mut tree, &mut model, i.to_be_bytes().to_vec(), Vec::new());
     }
     insert_both(&mut tree, &mut model, Vec::new(), b"pusty klucz".to_vec());
-    assert_matches(&tree, &model);
+    assert_matches(&mut tree, &model);
 }
 
 #[test]
 fn rejects_too_long_key_and_value_without_changing_the_tree() {
-    let mut tree = Tree::new();
+    let mut tree = new_tree().unwrap();
     tree.insert(b"a", b"1").unwrap();
 
     let key = tree.insert(&[b'k'; MAX_KEY_LEN + 2], b"x").unwrap_err();
@@ -140,12 +161,12 @@ fn rejects_too_long_key_and_value_without_changing_the_tree() {
     );
 
     let model = Model::from([(b"a".to_vec(), b"1".to_vec())]);
-    assert_matches(&tree, &model);
+    assert_matches(&mut tree, &model);
 }
 
 #[test]
 fn looking_up_a_key_over_the_limit_finds_nothing() {
-    let mut tree = Tree::new();
+    let mut tree = new_tree().unwrap();
     tree.insert(&[b'k'; MAX_KEY_LEN], b"x").unwrap();
     assert_eq!(tree.get(&[b'k'; MAX_KEY_LEN + 1]).unwrap(), None);
 }
@@ -153,19 +174,19 @@ fn looking_up_a_key_over_the_limit_finds_nothing() {
 #[test]
 fn accepts_entries_of_maximum_size_in_any_order() {
     let mut rng = Rng(0x0005_0000_0000_0001);
-    let mut tree = Tree::new();
+    let mut tree = new_tree().unwrap();
     let mut model = Model::new();
     for _ in 0..500 {
         let key = rng.bytes(MAX_KEY_LEN);
         let value = rng.bytes(MAX_VALUE_LEN);
         insert_both(&mut tree, &mut model, key, value);
     }
-    assert_matches(&tree, &model);
+    assert_matches(&mut tree, &model);
 }
 
 #[test]
 fn growing_a_value_in_a_full_page_splits_it() {
-    let mut tree = Tree::new();
+    let mut tree = new_tree().unwrap();
     let mut model = Model::new();
     for i in 0..200_u8 {
         insert_both(&mut tree, &mut model, vec![i], vec![i; 10]);
@@ -173,20 +194,20 @@ fn growing_a_value_in_a_full_page_splits_it() {
     for i in 0..200_u8 {
         insert_both(&mut tree, &mut model, vec![i], vec![i; MAX_VALUE_LEN]);
     }
-    assert_matches(&tree, &model);
+    assert_matches(&mut tree, &model);
 }
 
 #[test]
 fn ascending_and_descending_order() {
     for descending in [false, true] {
-        let mut tree = Tree::new();
+        let mut tree = new_tree().unwrap();
         let mut model = Model::new();
         for i in 0..5_000_u32 {
             let i = if descending { 4_999 - i } else { i };
             let key = format!("klucz/{i:05}").into_bytes();
             insert_both(&mut tree, &mut model, key, i.to_le_bytes().to_vec());
         }
-        assert_matches(&tree, &model);
+        assert_matches(&mut tree, &model);
     }
 }
 
@@ -194,7 +215,7 @@ fn ascending_and_descending_order() {
 fn keys_with_long_common_prefixes_match_the_model() {
     for seed in 1..=10_u64 {
         let mut rng = Rng(0x0005_0000_0013_0000 | seed);
-        let mut tree = Tree::new();
+        let mut tree = new_tree().unwrap();
         let mut model = Model::new();
         for _ in 0..4 {
             // Długie, prawie równe klucze dają długie drogowskazy, więc strony
@@ -217,7 +238,7 @@ fn keys_with_long_common_prefixes_match_the_model() {
                 let key = vec![stranger; stranger_len];
                 insert_both(&mut tree, &mut model, key, vec![0; MAX_VALUE_LEN]);
             }
-            assert_matches(&tree, &model);
+            assert_matches(&mut tree, &model);
         }
     }
 }
@@ -226,7 +247,7 @@ fn keys_with_long_common_prefixes_match_the_model() {
 fn random_operations_match_the_model() {
     for seed in 1..=20_u64 {
         let mut rng = Rng(0x0005_0000_0000_0000 | seed);
-        let mut tree = Tree::new();
+        let mut tree = new_tree().unwrap();
         let mut model = Model::new();
         // Krótkie klucze często się powtarzają, więc jest też dużo nadpisań.
         let max_key = if seed % 2 == 0 { 2 } else { MAX_KEY_LEN };
@@ -241,7 +262,7 @@ fn random_operations_match_the_model() {
                 let value = rng.bytes(value_len);
                 insert_both(&mut tree, &mut model, key, value);
             }
-            assert_matches(&tree, &model);
+            assert_matches(&mut tree, &model);
 
             for _ in 0..100 {
                 let key_len = rng.below(max_key + 1);
@@ -278,7 +299,7 @@ fn random_operations_match_the_model() {
 
 #[test]
 fn scan_with_reversed_bounds_is_empty() {
-    let mut tree = Tree::new();
+    let mut tree = new_tree().unwrap();
     for key in [b"a", b"b", b"c"] {
         tree.insert(key, b"").unwrap();
     }
@@ -290,7 +311,7 @@ fn scan_with_reversed_bounds_is_empty() {
 
 #[test]
 fn scan_accepts_plain_ranges() {
-    let mut tree = Tree::new();
+    let mut tree = new_tree().unwrap();
     for key in [b"a", b"b", b"c"] {
         tree.insert(key, b"").unwrap();
     }
@@ -309,7 +330,7 @@ fn scan_accepts_plain_ranges() {
 fn holds_one_hundred_thousand_keys() {
     const COUNT: usize = 100_000;
     let mut rng = Rng(0x0005_0000_0010_0000);
-    let mut tree = Tree::new();
+    let mut tree = new_tree().unwrap();
     let mut model = Model::new();
     while model.len() < COUNT {
         let key = rng.bytes(16);
@@ -318,5 +339,5 @@ fn holds_one_hundred_thousand_keys() {
         insert_both(&mut tree, &mut model, key, value);
     }
     assert_eq!(model.len(), COUNT);
-    assert_matches(&tree, &model);
+    assert_matches(&mut tree, &model);
 }

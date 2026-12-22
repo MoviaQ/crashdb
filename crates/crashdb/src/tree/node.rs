@@ -21,6 +21,7 @@
 //!   strona wyżej.
 
 use std::cmp::Ordering;
+use std::ops::Range;
 
 use super::TreeError;
 use crate::format::{PAGE_BODY_SIZE, Page, PageType};
@@ -299,26 +300,122 @@ fn write_entries(page: &mut Page, entries: &[Entry<'_>]) -> Option<()> {
     Some(())
 }
 
+/// Najmniejsza liczba wpisów po podziale: strona wewnętrzna musi mieć co najmniej
+/// 2 potomków, a liść 1 wpis.
+fn min_entries(page_type: PageType) -> usize {
+    match page_type {
+        PageType::Leaf => 1,
+        PageType::Internal => 2,
+    }
+}
+
+fn fits(page_type: PageType, entries: &[Entry<'_>]) -> bool {
+    encoded_size(page_type, entries) <= PAGE_BODY_SIZE
+}
+
+/// Rozkłada wpisy na tyle stron, ile trzeba (decyzja 0013).
+///
+/// `appended` to liczba końcowych wpisów, jeśli wszystkie zmiany są na końcu, a w
+/// przeciwnym razie 0. Gdy zajmują co najmniej pół strony, strony są zapełniane po
+/// kolei do końca. W pozostałych przypadkach wpisy są dzielone na pół.
+///
+/// Zwraca `None`, gdy jakiś wpis nie mieści się na żadnej stronie.
+pub(crate) fn divide<'e, 'a>(
+    page_type: PageType,
+    entries: &'e [Entry<'a>],
+    appended: usize,
+) -> Option<Vec<&'e [Entry<'a>]>> {
+    if fits(page_type, entries) {
+        return Some(vec![entries]);
+    }
+    let (_, new) = entries.split_at_checked(entries.len().checked_sub(appended)?)?;
+    if encoded_size(page_type, new) >= PAGE_BODY_SIZE / 2 {
+        return fill(page_type, entries);
+    }
+    let mut parts = Vec::new();
+    let mut to_split = vec![entries];
+    while let Some(part) = to_split.pop() {
+        if fits(page_type, part) {
+            parts.push(part);
+        } else {
+            let (left, right) = split_in_half(page_type, part)?;
+            to_split.extend([right, left]);
+        }
+    }
+    Some(parts)
+}
+
+/// Zapełnia strony po kolei. Ostatnia dostaje resztę.
+fn fill<'e, 'a>(page_type: PageType, mut entries: &'e [Entry<'a>]) -> Option<Vec<&'e [Entry<'a>]>> {
+    let min_len = min_entries(page_type);
+    let mut parts = Vec::new();
+    while !entries.is_empty() {
+        let longest = entries.len().min(MAX_ENTRIES);
+        let fitting = first_where(1..longest.saturating_add(1), |len| {
+            !entries.get(..len).is_some_and(|part| fits(page_type, part))
+        });
+        let mut len = fitting.checked_sub(1)?;
+        let rest = entries.len().checked_sub(len)?;
+        if rest > 0 {
+            len = len.checked_sub(min_len.saturating_sub(rest))?;
+        }
+        if len < min_len {
+            return None;
+        }
+        let (part, rest) = entries.split_at_checked(len)?;
+        parts.push(part);
+        entries = rest;
+    }
+    Some(parts)
+}
+
+/// Pierwsza liczba z zakresu, która spełnia warunek, albo koniec zakresu
+/// (wyszukiwanie binarne; za spełniającą warunek wszystkie też go spełniają).
+fn first_where(mut unknown: Range<usize>, matches: impl Fn(usize) -> bool) -> usize {
+    while let Some(middle) = unknown.clone().nth(unknown.len() / 2) {
+        if matches(middle) {
+            unknown.end = middle;
+        } else {
+            unknown.start = middle.saturating_add(1);
+        }
+    }
+    unknown.start
+}
+
 /// Dzieli wpisy przepełnionej strony na dwie części o zbliżonym rozmiarze.
 ///
 /// Wybiera podział, przy którym większa część jest najmniejsza. Po dodaniu jednego
 /// wpisu do pełnej strony obie części zawsze się mieszczą (decyzja 0013).
 ///
-/// Zwraca `None`, gdy wpisów jest za mało: strona wewnętrzna musi mieć co najmniej
-/// 2 potomków, a liść 1 wpis.
-pub(crate) fn split_in_half<'e, 'a>(
+/// Zwraca `None`, gdy wpisów jest za mało na dwie strony.
+fn split_in_half<'e, 'a>(
     page_type: PageType,
     entries: &'e [Entry<'a>],
 ) -> Option<(&'e [Entry<'a>], &'e [Entry<'a>])> {
-    let min_len = match page_type {
-        PageType::Leaf => 1,
-        PageType::Internal => 2,
+    let min_len = min_entries(page_type);
+    let last = entries
+        .len()
+        .checked_sub(min_len)
+        .filter(|last| *last >= min_len)?;
+    let sizes = |left_len: usize| {
+        let (left, right) = entries.split_at(left_len.min(entries.len()));
+        (
+            encoded_size(page_type, left),
+            encoded_size(page_type, right),
+        )
     };
-    (min_len..=entries.len().checked_sub(min_len)?)
-        .map(|left_len| entries.split_at(left_len))
-        .min_by_key(|(left, right)| {
-            encoded_size(page_type, left).max(encoded_size(page_type, right))
-        })
+    // Z każdym wpisem lewa część rośnie, a prawa maleje. Najlepszy podział leży
+    // więc tam, gdzie się zrównują, albo tuż przed tym miejscem.
+    let balanced = first_where(min_len..last, |left_len| {
+        let (left, right) = sizes(left_len);
+        left >= right
+    });
+    let before = balanced.saturating_sub(1).max(min_len);
+    let best = [before, balanced].into_iter().min_by_key(|left_len| {
+        let (left, right) = sizes(*left_len);
+        left.max(right)
+    })?;
+    entries.split_at_checked(best)
 }
 
 #[cfg(test)]
@@ -471,6 +568,93 @@ pub(crate) mod tests {
         assert_eq!(lens(&entries), (1, 3));
         let even = owned(&[(b"a", b"1"), (b"b", b"1"), (b"c", b"1"), (b"d", b"1")]);
         assert_eq!(lens(&even), (2, 2));
+    }
+
+    #[test]
+    fn split_finds_the_same_place_as_trying_every_one() {
+        let data = [0; 700];
+        let mut state = 0x0006_0000_0000_0001_u64;
+        let mut next = |limit: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % limit).unwrap()
+        };
+        for round in 0..500 {
+            let page_type = [PageType::Leaf, PageType::Internal][round % 2];
+            let min_len = min_entries(page_type);
+            let mut entries: Vec<Entry<'_>> = (0..min_len * 2 + next(20))
+                .map(|_| {
+                    let mut key = vec![b'k'; next(3) * 40];
+                    key.extend([u8::try_from(next(256)).unwrap(), 0]);
+                    (key, &data[..next(700)])
+                })
+                .collect();
+            entries.sort();
+            let expected = (min_len..=entries.len() - min_len)
+                .map(|len| entries.split_at(len))
+                .min_by_key(|(left, right)| {
+                    encoded_size(page_type, left).max(encoded_size(page_type, right))
+                });
+            assert_eq!(split_in_half(page_type, &entries), expected);
+        }
+    }
+
+    fn part_lens(page_type: PageType, entries: &[Entry<'_>], appended: usize) -> Vec<usize> {
+        let parts = divide(page_type, entries, appended).unwrap();
+        assert_eq!(parts.concat(), entries);
+        assert!(parts.iter().all(|part| fits(page_type, part)));
+        parts.iter().map(|part| part.len()).collect()
+    }
+
+    #[test]
+    fn appended_entries_fill_pages_to_the_end() {
+        // 3 B opisu, 1 B klucza i 1001 B wartości: na stronie mieszczą się 4 wpisy.
+        let keys: Vec<_> = (0..10).map(|i| vec![i]).collect();
+        let entries: Vec<Entry<'_>> = keys.iter().map(|k| (k.clone(), &[0; 1001][..])).collect();
+        assert_eq!(part_lens(PageType::Leaf, &entries, 10), [4, 4, 2]);
+        assert_eq!(part_lens(PageType::Leaf, &entries, 3), [4, 4, 2]);
+        // Dwa dopisane wpisy zajmują mniej niż pół strony.
+        assert_eq!(part_lens(PageType::Leaf, &entries, 2), [2, 3, 2, 3]);
+        assert_eq!(part_lens(PageType::Leaf, &entries, 0), [2, 3, 2, 3]);
+        assert_eq!(part_lens(PageType::Leaf, &entries[..4], 0), [4]);
+    }
+
+    #[test]
+    fn appending_exactly_half_a_page_fills_pages() {
+        let half = PAGE_BODY_SIZE / 2;
+        // Dopisany wpis to 1 B długości początku, 3 B opisu, 1 B klucza i wartość.
+        for (value_len, expected) in [(half - 5, [7, 1]), (half - 6, [5, 3])] {
+            let value = vec![0; value_len];
+            let small = [0; 505];
+            let mut entries: Vec<Entry<'_>> = (0..7).map(|i| (vec![i], &small[..])).collect();
+            entries.push((vec![7], &value));
+            assert_eq!(part_lens(PageType::Leaf, &entries, 1), expected);
+        }
+    }
+
+    #[test]
+    fn filling_never_leaves_an_internal_page_with_one_child() {
+        let keys: Vec<_> = (0..200_u8).map(|i| vec![i; MAX_KEY_LEN]).collect();
+        let entries: Vec<Entry<'_>> = keys.iter().map(|key| (key.clone(), CHILD)).collect();
+        // Pierwszy wpis nie ma klucza: 1 + 10 + 29 * 138 = 4013 B.
+        assert_eq!(part_lens(PageType::Internal, &entries[..60], 60), [30, 30]);
+        assert_eq!(
+            part_lens(PageType::Internal, &entries[..61], 61),
+            [30, 29, 2]
+        );
+        assert_eq!(
+            part_lens(PageType::Internal, &entries[..62], 62),
+            [30, 30, 2]
+        );
+    }
+
+    #[test]
+    fn entry_larger_than_a_page_cannot_be_divided() {
+        let huge = [0; PAGE_BODY_SIZE];
+        let entries = owned(&[(b"a", b""), (b"b", &huge)]);
+        assert_eq!(divide(PageType::Leaf, &entries, 0), None);
+        assert_eq!(divide(PageType::Leaf, &entries, 2), None);
     }
 
     #[test]

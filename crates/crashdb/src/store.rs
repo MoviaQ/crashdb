@@ -1,0 +1,467 @@
+//! Plik danych `data.db`: tworzenie, otwieranie i checkpoint drzewa.
+//!
+//! Plik składa się z miejsc po [`PAGE_SIZE`] bajtów. Miejsca 0 i 1 zajmują
+//! superblocki, a strona drzewa o numerze `N` leży w miejscu `N`. Superblock o
+//! generacji nieparzystej leży w miejscu 0, a o parzystej w miejscu 1, więc nowy
+//! zawsze zastępuje starszy z dwóch.
+//!
+//! Strona, do której prowadzi obowiązujący superblock, nigdy nie jest nadpisywana
+//! (decyzja 0005). Wolne są wszystkie pozostałe, dlatego lista wolnych stron nie
+//! jest zapisywana.
+//!
+//! Drzewo jest na razie w całości w pamięci; stałą liczbę stron wprowadzi CD-008.
+//! Zmiany od ostatniego checkpointu giną przy awarii, dopóki nie powstanie
+//! dziennik (CD-011).
+
+use std::collections::HashMap;
+use std::error::Error;
+use std::fmt;
+use std::io::{self, ErrorKind};
+use std::ops::RangeBounds;
+
+use crate::disk::{Disk, DiskFile};
+use crate::format::{
+    FormatError, PAGE_MAGIC, PAGE_SIZE, Page, PageType, SUPERBLOCK_MAGIC, Settings, Superblock,
+    WAL_ID_LEN, select_superblock,
+};
+use crate::tree::{Scan, Tree, TreeError};
+
+/// Nazwa pliku danych w katalogu bazy.
+pub const DATA_FILE: &str = "data.db";
+
+const PAGE_LEN: u64 = 4096;
+const _: () = assert!(PAGE_SIZE == 4096);
+
+/// Numer pierwszej strony drzewa, zaraz za superblockami.
+const FIRST_PAGE_ID: u64 = 2;
+
+/// Liczba miejsc w pliku nowej bazy: superblocki i pusty liść.
+const NEW_PAGE_COUNT: u64 = 3;
+
+/// Dokąd sięga checkpoint i jaki dziennik obowiązuje po nim.
+///
+/// Podaje to właściciel dziennika. `wal_id` musi być za każdym razem nowy i losowy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogPosition {
+    pub tx_id: u64,
+    pub lsn: u64,
+    pub wal_id: [u8; WAL_ID_LEN],
+}
+
+/// Błąd pliku danych.
+#[derive(Debug)]
+pub enum StoreError {
+    Io(io::Error),
+    Tree(TreeError),
+    /// Nie ma poprawnego superblocku albo jego wersja jest nieznana.
+    Superblock(FormatError),
+    /// Najnowszy superblock leży w miejscu przeznaczonym dla drugiego.
+    MisplacedSuperblock {
+        generation: u64,
+    },
+    DamagedPage {
+        page_id: u64,
+        cause: FormatError,
+    },
+    /// Na miejscu strony leży strona o innym numerze.
+    WrongPage {
+        page_id: u64,
+        found: u64,
+    },
+    /// Stronę nadpisał już nowszy checkpoint, którego superblock zginął.
+    PageNewerThanSuperblock {
+        page_id: u64,
+        page: u64,
+        superblock: u64,
+    },
+    PageOutOfRange {
+        page_id: u64,
+        page_count: u64,
+    },
+    /// Plik jest krótszy, niż mówi superblock.
+    FileTooShort {
+        len: u64,
+        page_count: u64,
+    },
+    /// Tworzenie bazy zostało przerwane, więc bazy jeszcze nie ma.
+    Unfinished,
+    AlreadyExists,
+    GenerationsExhausted,
+    /// Po błędzie zapisu superblocku nie wiadomo, która wersja leży na dysku.
+    NeedsReopen,
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(err) => write!(f, "błąd dysku: {err}"),
+            Self::Tree(err) => err.fmt(f),
+            Self::Superblock(err) => write!(f, "nie da się odczytać superblocku: {err}"),
+            Self::MisplacedSuperblock { generation } => {
+                write!(f, "superblock generacji {generation} leży w złym miejscu")
+            }
+            Self::DamagedPage { page_id, cause } => {
+                write!(f, "uszkodzona strona {page_id}: {cause}")
+            }
+            Self::WrongPage { page_id, found } => {
+                write!(f, "w miejscu strony {page_id} leży strona {found}")
+            }
+            Self::PageNewerThanSuperblock {
+                page_id,
+                page,
+                superblock,
+            } => write!(
+                f,
+                "strona {page_id} ma generację {page}, nowszą niż superblock ({superblock})"
+            ),
+            Self::PageOutOfRange {
+                page_id,
+                page_count,
+            } => write!(
+                f,
+                "drzewo prowadzi do strony {page_id}, a plik ma {page_count} miejsc"
+            ),
+            Self::FileTooShort { len, page_count } => write!(
+                f,
+                "plik danych ma {len} B, a powinien mieć {page_count} stron po {PAGE_SIZE} B"
+            ),
+            Self::Unfinished => write!(
+                f,
+                "tworzenie bazy zostało przerwane; utwórz ją ponownie, żeby je dokończyć"
+            ),
+            Self::AlreadyExists => write!(f, "plik danych już istnieje"),
+            Self::GenerationsExhausted => write!(f, "skończyły się numery generacji"),
+            Self::NeedsReopen => write!(
+                f,
+                "poprzedni zapis superblocku się nie udał; otwórz bazę ponownie"
+            ),
+        }
+    }
+}
+
+impl Error for StoreError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            Self::Tree(err) => Some(err),
+            Self::Superblock(err) | Self::DamagedPage { cause: err, .. } => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for StoreError {
+    fn from(err: io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+impl From<TreeError> for StoreError {
+    fn from(err: TreeError) -> Self {
+        Self::Tree(err)
+    }
+}
+
+/// Otwarty plik danych razem z drzewem.
+#[derive(Debug)]
+pub struct Store<F> {
+    file: F,
+    /// Obowiązujący superblock, trwały na dysku.
+    superblock: Superblock,
+    tree: Tree,
+    needs_reopen: bool,
+}
+
+impl<F: DiskFile> Store<F> {
+    /// Tworzy pustą bazę albo kończy tworzenie przerwane awarią.
+    ///
+    /// Baza istnieje dopiero od zapisu drugiego superblocku. Wcześniej
+    /// [`Self::open`] zgłasza [`StoreError::Unfinished`].
+    pub fn create<D: Disk<File = F>>(
+        disk: &D,
+        settings: Settings,
+        log: LogPosition,
+    ) -> Result<Self, StoreError> {
+        let mut file = match disk.create(DATA_FILE) {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                let file = disk.open(DATA_FILE)?;
+                if !Head::read(&file)?.is_unfinished() {
+                    return Err(StoreError::AlreadyExists);
+                }
+                file
+            }
+            Err(err) => return Err(err.into()),
+        };
+
+        let root = Page::new(PageType::Leaf, FIRST_PAGE_ID, 0, 1);
+        let first = Superblock::new(
+            1,
+            FIRST_PAGE_ID,
+            NEW_PAGE_COUNT,
+            log.tx_id,
+            log.lsn,
+            settings,
+            log.wal_id,
+        );
+        file.write_at(offset(FIRST_PAGE_ID)?, &root.encode())?;
+        let superblock = confirm_superblock(&mut file, first)?;
+        Ok(Self {
+            file,
+            superblock,
+            tree: Tree::from_pages(FIRST_PAGE_ID, [root]),
+            needs_reopen: false,
+        })
+    }
+
+    /// Otwiera bazę i sprawdza całe drzewo. Zwraca błąd, gdy coś jest uszkodzone.
+    pub fn open<D: Disk<File = F>>(disk: &D) -> Result<Self, StoreError> {
+        let mut file = disk.open(DATA_FILE)?;
+        let head = Head::read(&file)?;
+        if head.is_unfinished() {
+            return Err(StoreError::Unfinished);
+        }
+        let superblock =
+            select_superblock(&head.slot_a, &head.slot_b).map_err(StoreError::Superblock)?;
+        let slot = match superblock_slot(superblock.generation) {
+            0 => &head.slot_a,
+            _ => &head.slot_b,
+        };
+        if *slot != superblock.encode() {
+            return Err(StoreError::MisplacedSuperblock {
+                generation: superblock.generation,
+            });
+        }
+        if head.len < offset(superblock.page_count)? {
+            return Err(StoreError::FileTooShort {
+                len: head.len,
+                page_count: superblock.page_count,
+            });
+        }
+        let tree = read_tree(&file, &superblock)?;
+
+        // Poprzedni program mógł zginąć przed `sync` albo dostać z niego błąd. Wtedy
+        // ten superblock widać w pliku, choć nie ma go na nośniku, a następny
+        // checkpoint zniszczyłby jedyny trwały. Zapisujemy go więc jeszcze raz.
+        let superblock = confirm_superblock(&mut file, superblock)?;
+        Ok(Self {
+            file,
+            superblock,
+            tree,
+            needs_reopen: false,
+        })
+    }
+
+    /// Utrwala wszystkie zmiany: strony, `sync`, superblock, `sync`.
+    ///
+    /// Awaria w dowolnym momencie zostawia całą starą albo całą nową wersję. Po
+    /// błędzie zmiany nadal są w pamięci. Gdy zawiódł zapis stron, checkpoint można
+    /// powtórzyć, a gdy zapis superblocku, trzeba otworzyć bazę ponownie.
+    pub fn checkpoint(&mut self, log: LogPosition) -> Result<(), StoreError> {
+        if self.needs_reopen {
+            return Err(StoreError::NeedsReopen);
+        }
+        let generation = self
+            .superblock
+            .generation
+            .checked_add(1)
+            .ok_or(StoreError::GenerationsExhausted)?;
+        let old_page_count = self.superblock.page_count;
+        // Strony obowiązującej wersji są w drzewie, więc nie trafią do wolnych.
+        let free_ids = (FIRST_PAGE_ID..old_page_count).filter(|id| !self.tree.has_page(*id));
+        let rebuilt = self
+            .tree
+            .rebuild(generation, free_ids.chain(old_page_count..u64::MAX))?;
+
+        let mut page_count = old_page_count;
+        for page in &rebuilt.pages {
+            self.file.write_at(offset(page.page_id)?, &page.encode())?;
+            page_count = page_count.max(page.page_id.saturating_add(1));
+        }
+        self.file.sync()?;
+
+        let superblock = Superblock::new(
+            generation,
+            rebuilt.root,
+            page_count,
+            log.tx_id,
+            log.lsn,
+            self.superblock.settings,
+            log.wal_id,
+        );
+        self.needs_reopen = true;
+        write_superblock(&mut self.file, &superblock)?;
+        self.needs_reopen = false;
+
+        self.superblock = superblock;
+        self.tree.install(rebuilt);
+        Ok(())
+    }
+
+    /// Superblock ostatniego checkpointu.
+    pub fn superblock(&self) -> &Superblock {
+        &self.superblock
+    }
+
+    /// Zwraca wartość klucza albo `None`, gdy klucza nie ma.
+    pub fn get(&self, key: &[u8]) -> Result<Option<&[u8]>, TreeError> {
+        self.tree.get(key)
+    }
+
+    /// Wstawia klucz albo nadpisuje jego wartość. Na dysk trafi w checkpoincie.
+    ///
+    /// Gdy zwraca błąd, baza pozostaje niezmieniona.
+    pub fn insert(&mut self, key: &[u8], value: &[u8]) -> Result<(), TreeError> {
+        self.tree.insert(key, value)
+    }
+
+    /// Zwraca wpisy z zakresu w kolejności kluczy: kopię klucza i wartość.
+    ///
+    /// Gdy początek zakresu leży za końcem, wynik jest pusty.
+    pub fn scan<'a>(&'a self, range: impl RangeBounds<&'a [u8]>) -> Result<Scan<'a>, TreeError> {
+        self.tree.scan(range)
+    }
+
+    /// Sprawdza budowę drzewa z ostatniego checkpointu.
+    pub fn check(&self) -> Result<(), TreeError> {
+        self.tree.check()
+    }
+}
+
+/// Początek pliku: oba superblocki, krótsze, gdy plik się wcześniej kończy.
+struct Head {
+    len: u64,
+    slot_a: Vec<u8>,
+    slot_b: Vec<u8>,
+    first_page: Vec<u8>,
+}
+
+impl Head {
+    fn read(file: &impl DiskFile) -> Result<Self, StoreError> {
+        let len = file.len()?;
+        let slot = |place: u64| -> Result<Vec<u8>, StoreError> {
+            let start = offset(place)?;
+            let available = len.saturating_sub(start).min(PAGE_LEN);
+            let mut bytes = vec![0; usize::try_from(available).map_err(io::Error::other)?];
+            file.read_exact_at(start, &mut bytes)?;
+            Ok(bytes)
+        };
+        Ok(Self {
+            len,
+            slot_a: slot(0)?,
+            slot_b: slot(1)?,
+            first_page: slot(FIRST_PAGE_ID)?,
+        })
+    }
+
+    /// Czy plik wygląda na ślad po przerwanym [`Store::create`].
+    ///
+    /// Drugi superblock powstaje tam na końcu. Pierwszy checkpoint wydłuża plik
+    /// albo podnosi generację pierwszego superblocku, więc bazy w użyciu tu nie ma.
+    fn is_unfinished(&self) -> bool {
+        let first_is_from_create = match Superblock::decode(&self.slot_a) {
+            Ok(superblock) => superblock.generation == 1,
+            Err(FormatError::UnsupportedVersion { .. }) => false,
+            Err(_) => true,
+        };
+        self.len <= NEW_PAGE_COUNT.saturating_mul(PAGE_LEN)
+            && self.slot_b.iter().all(|byte| *byte == 0)
+            && first_is_from_create
+            && is_cut_write(&self.slot_a, SUPERBLOCK_MAGIC)
+            && is_cut_write(&self.first_page, PAGE_MAGIC)
+    }
+}
+
+/// Czy na początku leży znacznik, być może nie w całości zapisany. Cudzego pliku
+/// nie wolno uznać za niedokończoną bazę, bo zostałby nadpisany.
+fn is_cut_write(bytes: &[u8], magic: [u8; 4]) -> bool {
+    bytes
+        .iter()
+        .zip(magic)
+        .all(|(byte, expected)| *byte == 0 || *byte == expected)
+}
+
+/// Czyta wszystkie strony, do których prowadzi superblock, i sprawdza drzewo.
+fn read_tree(file: &impl DiskFile, superblock: &Superblock) -> Result<Tree, StoreError> {
+    let Superblock {
+        generation,
+        root_page_id,
+        page_count,
+        ..
+    } = *superblock;
+    let mut pages = HashMap::new();
+    let mut to_read = vec![root_page_id];
+    while let Some(page_id) = to_read.pop() {
+        if pages.contains_key(&page_id) {
+            // Drugą drogę do tej samej strony zgłosi `check`.
+            continue;
+        }
+        if !(FIRST_PAGE_ID..page_count).contains(&page_id) {
+            return Err(StoreError::PageOutOfRange {
+                page_id,
+                page_count,
+            });
+        }
+        let mut bytes = [0; PAGE_SIZE];
+        file.read_exact_at(offset(page_id)?, &mut bytes)?;
+        let page =
+            Page::decode(&bytes).map_err(|cause| StoreError::DamagedPage { page_id, cause })?;
+        if page.page_id != page_id {
+            return Err(StoreError::WrongPage {
+                page_id,
+                found: page.page_id,
+            });
+        }
+        if page.generation > generation {
+            return Err(StoreError::PageNewerThanSuperblock {
+                page_id,
+                page: page.generation,
+                superblock: generation,
+            });
+        }
+        to_read.extend(Tree::children(&page)?);
+        let _none = pages.insert(page_id, page);
+    }
+    let tree = Tree::from_pages(root_page_id, pages.into_values());
+    tree.check()?;
+    Ok(tree)
+}
+
+/// Zapisuje obowiązujący superblock. Po pierwszym w nowej bazie zapisuje też drugi,
+/// bo dopiero on kończy tworzenie. Zwraca ten, który obowiązuje po zapisie.
+fn confirm_superblock(
+    file: &mut impl DiskFile,
+    superblock: Superblock,
+) -> Result<Superblock, StoreError> {
+    write_superblock(file, &superblock)?;
+    if superblock.generation != 1 {
+        return Ok(superblock);
+    }
+    let second = Superblock {
+        generation: 2,
+        ..superblock
+    };
+    write_superblock(file, &second)?;
+    Ok(second)
+}
+
+fn write_superblock(file: &mut impl DiskFile, superblock: &Superblock) -> Result<(), StoreError> {
+    let slot = superblock_slot(superblock.generation);
+    file.write_at(offset(slot)?, &superblock.encode())?;
+    file.sync()?;
+    Ok(())
+}
+
+fn superblock_slot(generation: u64) -> u64 {
+    u64::from(generation.is_multiple_of(2))
+}
+
+/// Pozycja miejsca w pliku.
+fn offset(place: u64) -> Result<u64, StoreError> {
+    place
+        .checked_mul(PAGE_LEN)
+        .ok_or(StoreError::PageOutOfRange {
+            page_id: place,
+            page_count: u64::MAX / PAGE_LEN,
+        })
+}
