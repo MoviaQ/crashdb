@@ -23,14 +23,13 @@ Brak.
 
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
-| CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | 1 | 🟡 Średnie | — |
 | CD-008 | [Cache stron](docs/tasks.md#cd-008) | 2 | 🟡 Średnie | — |
 | CD-009 | [Decyzja: format zapytań agenta i język nazw](docs/tasks.md#cd-009) | 3 | 🟢 Łatwe | Maciej + AI |
 | CD-010 | [Format dziennika i jego czytanie](docs/tasks.md#cd-010) | 3 | 🟡 Średnie | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 | CD-029 | [Blokada pliku bazy](docs/tasks.md#cd-029) | 3 | 🟡 Średnie | — |
 
-Następne w kolejce: CD-007, CD-008 i CD-010, bo czeka na nie CD-011. CD-011 wymaga też decyzji CD-009. CD-029 jest potrzebne przed CD-014, a CD-020 może poczekać.
+Następne w kolejce: CD-008 i CD-010, bo czeka na nie CD-011. CD-011 wymaga też decyzji CD-009. CD-029 jest potrzebne przed CD-014, a CD-020 może poczekać.
 
 ## Backlog
 
@@ -74,7 +73,9 @@ Następne w kolejce: CD-007, CD-008 i CD-010, bo czeka na nie CD-011. CD-011 wym
 
 ## Przegląd
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | Claude Code | [PR #22](https://github.com/MoviaQ/crashdb/pull/22), gałąź `cd-007-usuwanie`, kod: `0a0239e`, `c5c71cc`. `Store::delete`, [decyzja 0015](docs/decisions/0015-strona-wewnetrzna-z-jednym-potomkiem.md) wybrana przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK. Model z usuwaniem do pustej bazy, 600 checkpointów dopisywania i usuwania bez wzrostu pliku, awaria na każdej operacji checkpointu z usuwaniem (20 ziaren). Lokalnie nie sprawdzono: `cargo mutants`, pokrycie, `cargo-deny`, `zizmor` (robi to CI). |
 
 ## Gotowe
 
