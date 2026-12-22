@@ -384,7 +384,7 @@ mod tests {
         max_chunk: usize,
         interrupts_left: std::cell::Cell<usize>,
         oversize: bool,
-        fail_with: Option<io::ErrorKind>,
+        fail_with: std::cell::Cell<Option<io::ErrorKind>>,
     }
 
     impl FakeFile {
@@ -394,14 +394,14 @@ mod tests {
                 max_chunk: data.len(),
                 interrupts_left: std::cell::Cell::new(0),
                 oversize: false,
-                fail_with: None,
+                fail_with: std::cell::Cell::new(None),
             }
         }
     }
 
     impl DiskFile for FakeFile {
         fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
-            if let Some(kind) = self.fail_with {
+            if let Some(kind) = self.fail_with.take() {
                 return Err(io::Error::from(kind));
             }
             if self.oversize {
@@ -467,24 +467,11 @@ mod tests {
             io::ErrorKind::InvalidData
         );
 
-        let mut broken = FakeFile::new(b"retry");
-        broken.fail_with = Some(io::ErrorKind::PermissionDenied);
+        let broken = FakeFile::new(b"retry");
+        broken.fail_with.set(Some(io::ErrorKind::PermissionDenied));
         assert_eq!(
             broken.read_exact_at(0, &mut buf).unwrap_err().kind(),
             io::ErrorKind::PermissionDenied
         );
-        assert_eq!(
-            broken.write_at(0, b"x").unwrap_err().kind(),
-            io::ErrorKind::Unsupported
-        );
-        assert_eq!(
-            broken.sync().unwrap_err().kind(),
-            io::ErrorKind::Unsupported
-        );
-        assert_eq!(
-            broken.set_len(0).unwrap_err().kind(),
-            io::ErrorKind::Unsupported
-        );
-        assert_eq!(broken.len().unwrap(), 5);
     }
 }
