@@ -167,6 +167,9 @@ pub enum WalError {
         expected: u64,
         found: u64,
     },
+    LsnExhausted {
+        found: u64,
+    },
 }
 
 impl fmt::Display for WalError {
@@ -240,6 +243,10 @@ impl fmt::Display for WalError {
             Self::UnexpectedLsn { expected, found } => {
                 write!(f, "oczekiwano LSN {expected}, otrzymano {found}")
             }
+            Self::LsnExhausted { found } => write!(
+                f,
+                "nie ma następnego LSN po {found}: numer właśnie się skończył"
+            ),
         }
     }
 }
@@ -317,7 +324,13 @@ pub fn read_bytes(bytes: &[u8], wal_id: &[u8; WAL_ID_LEN]) -> JournalRead {
         match decode_record(rest, offset_u64, wal_id) {
             Ok((record, consumed)) => {
                 if let Some(previous) = previous_lsn {
-                    let expected = previous.saturating_add(1);
+                    let Some(expected) = previous.checked_add(1) else {
+                        damaged = Some(Corruption {
+                            offset: offset_u64,
+                            error: WalError::LsnExhausted { found: record.lsn },
+                        });
+                        break;
+                    };
                     if record.lsn != expected {
                         damaged = Some(Corruption {
                             offset: offset_u64,

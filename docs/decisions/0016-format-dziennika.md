@@ -72,12 +72,17 @@ Na końcu rekordu leżą 4 bajty CRC32C obliczone z:
 Identyfikator dziennika odrzuca rekordy ze starego dziennika po checkpoincie
 i spreparowaną wartość bez znajomości bieżącego identyfikatora. Pozycja odrzuca
 rekord skopiowany w inne miejsce pliku, na przykład do wartości klucza.
+`wal_id` leży jawnie w superblocku, więc chroni przed przypadkowymi lub
+skopiowanymi bajtami, a nie przed kimś, kto może dowolnie zmieniać pliki na
+dysku.
 
 ### Czytanie
 
 1. Rekordy są czytane od pozycji 0 po kolei, skacząc o ich długość. Numer LSN
    musi rosnąć o 1; pierwszy rekord może mieć dowolny LSN (po skróceniu
-   dziennika zaczyna się od `checkpoint_lsn + 1`, a nie od 1).
+   dziennika zaczyna się od `checkpoint_lsn + 1`, a nie od 1). Po
+   `u64::MAX` nie ma już następnego numeru, więc kolejny rekord jest
+   uszkodzeniem.
 2. Czytanie kończy się bez uszkodzenia, gdy plik jest pusty albo kończy się
    dokładnie na granicy rekordu.
 3. Pierwszy rekord uszkodzony, ucięty, z niezgodną sumą albo z nieoczekiwanym

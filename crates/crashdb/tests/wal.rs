@@ -974,3 +974,37 @@ fn reads_through_the_disk_gate_and_propagates_errors() {
         ErrorKind::PermissionDenied
     );
 }
+
+#[test]
+fn lsn_at_the_top_of_the_range_cannot_repeat() {
+    let records = vec![
+        rec(
+            u64::MAX - 1,
+            1,
+            RecordBody::Put {
+                key: b"a".to_vec(),
+                value: b"1".to_vec(),
+            },
+        ),
+        rec(u64::MAX, 1, RecordBody::Delete { key: b"a".to_vec() }),
+        rec(
+            u64::MAX,
+            1,
+            RecordBody::Commit {
+                commit_time: 5,
+                change_count: 0,
+            },
+        ),
+    ];
+    let (bytes, starts, _) = build(&records);
+    let read = read_bytes(&bytes, &wal_id());
+    assert_eq!(read.records, records[..2]);
+    assert_eq!(
+        read.damaged,
+        Some(crashdb::wal::Corruption {
+            offset: off(starts[2]),
+            error: WalError::LsnExhausted { found: u64::MAX }
+        })
+    );
+    assert_eq!(read.after_damage, Vec::new());
+}
