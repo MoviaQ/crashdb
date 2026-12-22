@@ -26,6 +26,9 @@ Brak.
 | CD-009 | [Decyzja: format zapytań agenta i język nazw](docs/tasks.md#cd-009) | 3 | 🟢 Łatwe | Maciej + AI |
 | CD-010 | [Format dziennika i jego czytanie](docs/tasks.md#cd-010) | 3 | 🟡 Średnie | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
+| CD-026 | [Uszczelnienie bramki CI i filtra macOS](docs/tasks.md#cd-026) ([#12](https://github.com/MoviaQ/crashdb/issues/12), [#13](https://github.com/MoviaQ/crashdb/issues/13)) | 1 | 🟢 Łatwe | — |
+| CD-027 | [Ścisły warunek separatora w `Tree::check`](docs/tasks.md#cd-027) ([#14](https://github.com/MoviaQ/crashdb/issues/14)) | 1 | 🟢 Łatwe | — |
+| CD-028 | [Aktualizacja `README.md` i karty CD-024](docs/tasks.md#cd-028) ([#15](https://github.com/MoviaQ/crashdb/issues/15)) | 1 | 🟢 Łatwe | — |
 
 Następne w kolejce: CD-010. Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzebne.
 
@@ -86,6 +89,7 @@ Następne w kolejce: CD-010. Decyzje CD-009 i CD-020 mogą poczekać, aż będą
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
 | CD-006 | [Copy-on-write, checkpoint i ponowne otwarcie](docs/tasks.md#cd-006) | Claude Code | [PR #17](https://github.com/MoviaQ/crashdb/pull/17) (draft), gałąź `cd-006-copy-on-write`, kod: `3d7a3a6`. Moduł `store` (`create`, `open`, `checkpoint`), poprawki obok stron w `tree`. Lokalnie na macOS: `scripts/check.sh` OK. Awaria i błąd na każdej operacji checkpointu (40 ziaren) i tworzenia bazy (100 ziaren), 100 tys. kluczy na prawdziwym pliku, plik nie rośnie przez 500 checkpointów. 18 ręcznych sabotaży złapanych. Do zatwierdzenia przez Macieja: [decyzja 0014](docs/decisions/0014-uklad-pliku-danych.md). Nie sprawdzono lokalnie: Linux, pokrycie i `cargo mutants` (robi to CI); trwałości po prawdziwym zaniku prądu (CD-017). |
+| CD-025 | [Walidacja nazw plików w bramce dyskowej](docs/tasks.md#cd-025) ([#11](https://github.com/MoviaQ/crashdb/issues/11)) | OpenCode | [PR #16](https://github.com/MoviaQ/crashdb/pull/16) (draft), kod `e7a1cd4`. Lokalnie na macOS `scripts/check.sh` — OK, `cargo test -p crashdb --lib rejects_invalid_file_names` — 2 passed, `python3 scripts/check_repo.py` — 0 błędów. Nie sprawdzono: Linux, CI, pokrycie i `cargo mutants` (sprawdza CI). |
 
 ## Gotowe
 
@@ -106,3 +110,4 @@ Następne w kolejce: CD-010. Decyzje CD-009 i CD-020 mogą poczekać, aż będą
 - 2026-12-22: Zaktualizowano tablicę do faktycznego stanu repo i PR-ów: CD-001, CD-004 i CD-024 w „Gotowe”; CD-002 (PR #3, draft) i CD-005 (PR #6, draft) w „Przegląd”. Otwarty jest też PR #7 (`ci/relax-agent-blockers`).
 - 2026-12-22: Połączono CD-002 (PR #3, `7e626f2`) i PR #7 (`06ae59b`). Claude Code przejął CD-003.
 - 2026-12-22: Połączono CD-003 (PR #8, `0d697b3`) i CD-005 (PR #6, `bbfa9ac`). CD-006 i CD-010 mają spełniony warunek startu.
+- 2026-12-22: Skan repozytorium wykrył 5 problemów (#11–#15). Pogrupowano je w 4 paczki PR: CD-025–CD-028.
