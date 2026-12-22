@@ -379,13 +379,39 @@ mod tests {
         }
     }
 
-    struct ShortReadFile {
+    struct FakeFile {
         data: Vec<u8>,
         max_chunk: usize,
+        interrupts_left: std::cell::Cell<usize>,
+        oversize: bool,
+        fail_with: Option<io::ErrorKind>,
     }
 
-    impl DiskFile for ShortReadFile {
+    impl FakeFile {
+        fn new(data: &[u8]) -> Self {
+            Self {
+                data: data.to_vec(),
+                max_chunk: data.len(),
+                interrupts_left: std::cell::Cell::new(0),
+                oversize: false,
+                fail_with: None,
+            }
+        }
+    }
+
+    impl DiskFile for FakeFile {
         fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+            if let Some(kind) = self.fail_with {
+                return Err(io::Error::from(kind));
+            }
+            if self.oversize {
+                return Ok(buf.len().saturating_add(1));
+            }
+            let left = self.interrupts_left.get();
+            if left > 0 {
+                self.interrupts_left.set(left.saturating_sub(1));
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
             let start = usize::try_from(offset).unwrap_or(self.data.len());
             let remaining = self.data.len().saturating_sub(start);
             let n = buf.len().min(self.max_chunk).min(remaining);
@@ -395,24 +421,15 @@ mod tests {
         }
 
         fn write_at(&mut self, _offset: u64, _buf: &[u8]) -> io::Result<()> {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "not used in test",
-            ))
+            Err(io::Error::from(io::ErrorKind::Unsupported))
         }
 
         fn sync(&mut self) -> io::Result<()> {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "not used in test",
-            ))
+            Err(io::Error::from(io::ErrorKind::Unsupported))
         }
 
         fn set_len(&mut self, _len: u64) -> io::Result<()> {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "not used in test",
-            ))
+            Err(io::Error::from(io::ErrorKind::Unsupported))
         }
 
         fn len(&self) -> io::Result<u64> {
@@ -423,10 +440,8 @@ mod tests {
 
     #[test]
     fn read_exact_at_handles_short_reads_and_eof() {
-        let file = ShortReadFile {
-            data: b"crashdb".to_vec(),
-            max_chunk: 2,
-        };
+        let mut file = FakeFile::new(b"crashdb");
+        file.max_chunk = 2;
 
         let mut buf = [0u8; 7];
         file.read_exact_at(0, &mut buf).unwrap();
@@ -437,73 +452,39 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
     }
 
-    struct FlakyReadFile {
-        data: Vec<u8>,
-        interrupts_left: std::cell::Cell<usize>,
-        oversize: bool,
-    }
-
-    impl DiskFile for FlakyReadFile {
-        fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
-            if self.oversize {
-                return Ok(buf.len().saturating_add(1));
-            }
-            let left = self.interrupts_left.get();
-            if left > 0 {
-                self.interrupts_left.set(left.saturating_sub(1));
-                return Err(io::Error::from(io::ErrorKind::Interrupted));
-            }
-            let start = usize::try_from(offset).unwrap_or(self.data.len());
-            let n = buf.len().min(self.data.len().saturating_sub(start));
-            let end = start.saturating_add(n);
-            buf[..n].copy_from_slice(&self.data[start..end]);
-            Ok(n)
-        }
-
-        fn write_at(&mut self, _offset: u64, _buf: &[u8]) -> io::Result<()> {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "not used in test",
-            ))
-        }
-
-        fn sync(&mut self) -> io::Result<()> {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "not used in test",
-            ))
-        }
-
-        fn set_len(&mut self, _len: u64) -> io::Result<()> {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "not used in test",
-            ))
-        }
-
-        fn len(&self) -> io::Result<u64> {
-            u64::try_from(self.data.len())
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-        }
-    }
-
     #[test]
-    fn read_exact_at_retries_interrupted_and_rejects_oversize() {
-        let interrupted = FlakyReadFile {
-            data: b"retry".to_vec(),
-            interrupts_left: std::cell::Cell::new(2),
-            oversize: false,
-        };
+    fn read_exact_at_retries_interrupted_and_propagates_errors() {
+        let interrupted = FakeFile::new(b"retry");
+        interrupted.interrupts_left.set(2);
         let mut buf = [0u8; 5];
         interrupted.read_exact_at(0, &mut buf).unwrap();
         assert_eq!(&buf, b"retry");
 
-        let oversize = FlakyReadFile {
-            data: b"retry".to_vec(),
-            interrupts_left: std::cell::Cell::new(0),
-            oversize: true,
-        };
-        let err = oversize.read_exact_at(0, &mut buf).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let mut oversize = FakeFile::new(b"retry");
+        oversize.oversize = true;
+        assert_eq!(
+            oversize.read_exact_at(0, &mut buf).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let mut broken = FakeFile::new(b"retry");
+        broken.fail_with = Some(io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            broken.read_exact_at(0, &mut buf).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            broken.write_at(0, b"x").unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            broken.sync().unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            broken.set_len(0).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(broken.len().unwrap(), 5);
     }
 }
