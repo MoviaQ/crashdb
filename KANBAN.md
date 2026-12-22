@@ -17,9 +17,7 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
-|---|---|---|---|---|
-| CD-008 | [Cache stron](docs/tasks.md#cd-008) | 2 | 🟡 Średnie | OpenCode |
+Brak.
 
 ## Gotowe do wzięcia
 
@@ -75,7 +73,9 @@ Następne w kolejce: CD-007 i CD-010, bo czeka na nie CD-011. CD-011 wymaga też
 
 ## Przegląd
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-008 | [Cache stron](docs/tasks.md#cd-008) | OpenCode | [PR #23](https://github.com/MoviaQ/crashdb/pull/23) (draft), gałąź `cd-008-cache-stron`, kod `565d9f7`. Moduł `cache` (LRU, stała liczba ramek, strona w użyciu chroniona, brudna strona zapisywana przy wypychaniu na nowe miejsce) i drzewo czytające strony przez cache. Lokalnie na macOS: `scripts/check.sh` — OK (testy w debug i release), `scripts/check.sh pokrycie` — 96,64% linii, `scripts/check.sh mutanty` — 102 mutanty: 80 złapanych, 22 nie do zbudowania, 0 pominiętych i 0 przekroczeń czasu; mały cache 1–3 ramki zgodny z modelem, awarie checkpointu przy 1–2 ramkach (10 ziaren) — OK. Nie sprawdzono: Linux i CI (sprawdza CI). |
 
 ## Gotowe
 
