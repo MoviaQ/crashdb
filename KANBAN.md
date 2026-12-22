@@ -83,7 +83,9 @@ Następne w kolejce: CD-010. Decyzje CD-009 i CD-020 mogą poczekać, aż będą
 
 ## Przegląd
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-006 | [Copy-on-write, checkpoint i ponowne otwarcie](docs/tasks.md#cd-006) | Claude Code | [PR #17](https://github.com/MoviaQ/crashdb/pull/17) (draft), gałąź `cd-006-copy-on-write`, kod: `7a6ff94`. Moduł `store` (`create`, `open`, `checkpoint`), poprawki obok stron w `tree`. Lokalnie na macOS: `scripts/check.sh` OK. Awaria i błąd na każdej operacji checkpointu (40 ziaren) i tworzenia bazy (100 ziaren), 100 tys. kluczy na prawdziwym pliku, plik nie rośnie przez 500 checkpointów. 15 ręcznych sabotaży złapanych. Do zatwierdzenia przez Macieja: [decyzja 0014](docs/decisions/0014-uklad-pliku-danych.md). Nie sprawdzono lokalnie: Linux, pokrycie i `cargo mutants` (robi to CI); trwałości po prawdziwym zaniku prądu (CD-017). |
 
 ## Gotowe
 
