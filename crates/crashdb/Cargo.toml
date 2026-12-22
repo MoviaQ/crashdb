@@ -4,3 +4,6 @@ version = "0.1.0"
 edition = "2024"
 description = "Silnik bazy klucz–wartość, w którym zatwierdzone dane przetrwają ubicie procesu"
 publish = false
+
+[lints]
+workspace = true

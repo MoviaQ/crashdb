@@ -23,13 +23,24 @@ oraz karty w [docs/tasks.md](docs/tasks.md).
 
 ## Sprawdzanie
 
-Uruchamiaj z katalogu głównego repozytorium. CI wykonuje te same polecenia na
-Ubuntu i macOS:
+CI wywołuje ten sam skrypt, a testy uruchamia na Ubuntu i macOS:
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-features --locked
+scripts/check.sh            # przed każdym commitem: kod i testy
+scripts/check.sh otoczenie  # cudze biblioteki i workflow (cargo-deny, zizmor)
+scripts/check.sh pokrycie   # testy wykonują co najmniej 90% linii (cargo-llvm-cov)
+scripts/check.sh mutanty    # czy testy łapią zepsuty kod (cargo-mutants)
 ```
 
-Przed commitem możesz poprawić formatowanie przez `cargo fmt --all`.
+Trzy ostatnie wymagają narzędzi podanych w nawiasach. Bez nich poczekaj na CI.
+Praca jest skończona, gdy zielony jest `CI OK`.
+
+## Gdy CI jest czerwone
+
+- Napraw kod albo test. Nie osłabiaj reguły, progu ani testu i nie używaj
+  `#[ignore]`.
+- Wyjątek od reguły to `#[expect(regula, reason = "...")]` przy jednym miejscu,
+  z prawdziwym powodem. `#[allow]` jest zablokowane.
+- `cargo mutants` zgłosił `MISSED`: brakuje testu, który sprawdza wynik. Jeśli
+  zepsuta wersja działa tak samo jak dobra, uprość kod. Dopiero gdy się nie da,
+  zaproponuj wyjątek w `.cargo/mutants.toml`.

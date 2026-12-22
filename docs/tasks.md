@@ -320,3 +320,19 @@ w źródle i podlinkowane.
 
 **Odbiór:** demo działa na świeżo pobranym repo, a wszystkie liczby w README
 pochodzą z raportów.
+
+## CD-024
+
+**Ścisłe CI dla pracy agentów** · 🟡 Średnie · po CD-001
+
+**Po co:** kod piszą agenci, więc sprawdzanie nie może polegać na ich słowie.
+
+**Wymagania:**
+- Ścisłe reguły dla całego kodu: bez wywracania programu, gubienia błędów, cichego
+  przepełnienia i niewyjaśnionych wyjątków.
+- Testy na Linuksie i macOS, pokrycie co najmniej 90% linii i sprawdzenie, czy
+  testy łapią celowo zepsuty kod.
+- Kontrola cudzych bibliotek, spójności dokumentów i samych workflow.
+- Zmiana zasad projektu wymaga etykiety `zgoda-macieja`.
+
+**Odbiór:** każda reguła zostaje sprawdzona celową usterką. `CI OK` jest zielone.

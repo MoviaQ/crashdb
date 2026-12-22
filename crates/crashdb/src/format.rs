@@ -71,15 +71,21 @@ const CHECKSUM_OFFSET: usize = PAGE_SIZE - CHECKSUM_SIZE;
 
 /// Typ strony drzewa B+.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
 pub enum PageType {
     /// Strona liścia z parami klucz–wartość.
-    Leaf = 1,
+    Leaf,
     /// Strona wewnętrzna z kluczami i numerami potomków.
-    Internal = 2,
+    Internal,
 }
 
 impl PageType {
+    fn to_raw(self) -> u8 {
+        match self {
+            Self::Leaf => 1,
+            Self::Internal => 2,
+        }
+    }
+
     fn from_raw(raw: u8) -> Result<Self, FormatError> {
         match raw {
             1 => Ok(Self::Leaf),
@@ -193,7 +199,7 @@ impl Page {
     pub fn encode_into(&self, out: &mut [u8; PAGE_SIZE]) {
         out.fill(0);
         out[0..4].copy_from_slice(&PAGE_MAGIC);
-        out[4] = self.page_type as u8;
+        out[4] = self.page_type.to_raw();
         out[8..16].copy_from_slice(&self.page_id.to_le_bytes());
         out[16..20].copy_from_slice(&self.entry_count.to_le_bytes());
         out[20..28].copy_from_slice(&self.generation.to_le_bytes());
@@ -214,16 +220,16 @@ impl Page {
     pub fn decode(bytes: &[u8]) -> Result<Self, FormatError> {
         const KIND: &str = "strona";
         let buf = require_page_size(bytes, KIND)?;
-        check_magic(&buf[0..4], &PAGE_MAGIC, KIND)?;
+        check_magic(&buf[0..4], PAGE_MAGIC, KIND)?;
         verify_checksum(buf)?;
 
         let page_type = PageType::from_raw(buf[4])?;
         check_zero_range(buf, 5, 8, KIND)?;
         check_zero_range(buf, 28, PAGE_HEADER_SIZE, KIND)?;
 
-        let page_id = read_u64_le(buf, 8);
-        let entry_count = read_u32_le(buf, 16);
-        let generation = read_u64_le(buf, 20);
+        let page_id = read_u64_le(&buf[8..16]);
+        let entry_count = read_u32_le(&buf[16..20]);
+        let generation = read_u64_le(&buf[20..28]);
 
         let mut body = Box::new([0u8; PAGE_BODY_SIZE]);
         body.copy_from_slice(&buf[PAGE_HEADER_SIZE..CHECKSUM_OFFSET]);
@@ -321,10 +327,10 @@ impl Superblock {
     pub fn decode(bytes: &[u8]) -> Result<Self, FormatError> {
         const KIND: &str = "superblock";
         let buf = require_page_size(bytes, KIND)?;
-        check_magic(&buf[0..4], &SUPERBLOCK_MAGIC, KIND)?;
+        check_magic(&buf[0..4], SUPERBLOCK_MAGIC, KIND)?;
         verify_checksum(buf)?;
 
-        let format_version = read_u32_le(buf, 4);
+        let format_version = read_u32_le(&buf[4..8]);
         if format_version != FORMAT_VERSION {
             return Err(FormatError::UnsupportedVersion {
                 found: format_version,
@@ -350,14 +356,14 @@ impl Superblock {
 
         Ok(Self {
             format_version,
-            generation: read_u64_le(buf, 8),
-            root_page_id: read_u64_le(buf, 16),
-            page_count: read_u64_le(buf, 24),
-            checkpoint_tx_id: read_u64_le(buf, 32),
-            checkpoint_lsn: read_u64_le(buf, 40),
+            generation: read_u64_le(&buf[8..16]),
+            root_page_id: read_u64_le(&buf[16..24]),
+            page_count: read_u64_le(&buf[24..32]),
+            checkpoint_tx_id: read_u64_le(&buf[32..40]),
+            checkpoint_lsn: read_u64_le(&buf[40..48]),
             settings: Settings {
                 require_goal,
-                history_len: read_u64_le(buf, 56),
+                history_len: read_u64_le(&buf[56..64]),
             },
             wal_id,
         })
@@ -393,14 +399,17 @@ fn require_page_size<'a>(
     bytes: &'a [u8],
     kind: &'static str,
 ) -> Result<&'a [u8; PAGE_SIZE], FormatError> {
-    bytes.try_into().map_err(|_| FormatError::InvalidLength {
-        kind,
-        expected: PAGE_SIZE,
-        actual: bytes.len(),
-    })
+    let Ok(page) = bytes.try_into() else {
+        return Err(FormatError::InvalidLength {
+            kind,
+            expected: PAGE_SIZE,
+            actual: bytes.len(),
+        });
+    };
+    Ok(page)
 }
 
-fn check_magic(slice: &[u8], expected: &[u8; 4], kind: &'static str) -> Result<(), FormatError> {
+fn check_magic(slice: &[u8], expected: [u8; 4], kind: &'static str) -> Result<(), FormatError> {
     if slice == expected {
         Ok(())
     } else {
@@ -409,7 +418,7 @@ fn check_magic(slice: &[u8], expected: &[u8; 4], kind: &'static str) -> Result<(
 }
 
 fn verify_checksum(buf: &[u8; PAGE_SIZE]) -> Result<(), FormatError> {
-    let expected = read_u32_le(buf, CHECKSUM_OFFSET);
+    let expected = read_u32_le(&buf[CHECKSUM_OFFSET..]);
     let actual = crc32c(&buf[..CHECKSUM_OFFSET]);
     if actual == expected {
         Ok(())
@@ -424,33 +433,21 @@ fn check_zero_range(
     end: usize,
     kind: &'static str,
 ) -> Result<(), FormatError> {
-    if let Some(rel) = buf[start..end].iter().position(|&b| b != 0) {
-        return Err(FormatError::NonZeroReserved {
-            kind,
-            offset: start + rel,
-        });
+    let mut range = buf.iter().enumerate().take(end).skip(start);
+    match range.find(|&(_, &byte)| byte != 0) {
+        Some((offset, _)) => Err(FormatError::NonZeroReserved { kind, offset }),
+        None => Ok(()),
     }
-    Ok(())
 }
 
-fn read_u32_le(buf: &[u8; PAGE_SIZE], offset: usize) -> u32 {
-    u32::from_le_bytes([
-        buf[offset],
-        buf[offset + 1],
-        buf[offset + 2],
-        buf[offset + 3],
-    ])
+fn read_u32_le(bytes: &[u8]) -> u32 {
+    let mut raw = [0u8; 4];
+    raw.copy_from_slice(bytes);
+    u32::from_le_bytes(raw)
 }
 
-fn read_u64_le(buf: &[u8; PAGE_SIZE], offset: usize) -> u64 {
-    u64::from_le_bytes([
-        buf[offset],
-        buf[offset + 1],
-        buf[offset + 2],
-        buf[offset + 3],
-        buf[offset + 4],
-        buf[offset + 5],
-        buf[offset + 6],
-        buf[offset + 7],
-    ])
+fn read_u64_le(bytes: &[u8]) -> u64 {
+    let mut raw = [0u8; 8];
+    raw.copy_from_slice(bytes);
+    u64::from_le_bytes(raw)
 }

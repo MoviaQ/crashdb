@@ -24,15 +24,17 @@ impl Rng {
     fn fill_bytes(&mut self, buf: &mut [u8]) {
         for chunk in buf.chunks_mut(8) {
             let bytes = self.next_u64().to_le_bytes();
-            chunk.copy_from_slice(&bytes[..chunk.len()]);
+            for (dst, src) in chunk.iter_mut().zip(bytes) {
+                *dst = src;
+            }
         }
     }
 }
 
 fn resign(buf: &mut [u8; PAGE_SIZE]) {
-    let end = PAGE_SIZE - CHECKSUM_SIZE;
-    let checksum = crc32c(&buf[..end]);
-    buf[end..].copy_from_slice(&checksum.to_le_bytes());
+    const END: usize = PAGE_SIZE - CHECKSUM_SIZE;
+    let checksum = crc32c(&buf[..END]);
+    buf[END..].copy_from_slice(&checksum.to_le_bytes());
 }
 
 fn sample_superblock(generation: u64, wal_byte: u8) -> Superblock {
@@ -44,7 +46,7 @@ fn sample_superblock(generation: u64, wal_byte: u8) -> Superblock {
         4567,
         Settings {
             require_goal: generation.is_multiple_of(2),
-            history_len: DEFAULT_HISTORY_LEN + generation,
+            history_len: DEFAULT_HISTORY_LEN ^ generation,
         },
         [wal_byte; WAL_ID_LEN],
     )
@@ -59,12 +61,10 @@ fn page_roundtrip_random_data() {
         } else {
             PageType::Internal
         };
-        let mut page = Page::new(
-            page_type,
-            rng.next_u64(),
-            rng.next_u64() as u32,
-            rng.next_u64(),
-        );
+        let page_id = rng.next_u64();
+        let [a, b, c, d, ..] = rng.next_u64().to_le_bytes();
+        let entry_count = u32::from_le_bytes([a, b, c, d]);
+        let mut page = Page::new(page_type, page_id, entry_count, rng.next_u64());
         rng.fill_bytes(page.body.as_mut_slice());
 
         let encoded = page.encode();
@@ -153,9 +153,9 @@ fn random_bytes_and_bad_lengths_never_panic() {
     for len in [0usize, 1, 3, 4, 31, 32, 80, PAGE_SIZE - 1, PAGE_SIZE + 1] {
         let mut buf = vec![0u8; len];
         rng.fill_bytes(&mut buf);
-        let _ = Page::decode(&buf);
-        let _ = Superblock::decode(&buf);
-        let _ = select_superblock(&buf, &buf);
+        drop(Page::decode(&buf));
+        drop(Superblock::decode(&buf));
+        drop(select_superblock(&buf, &buf));
     }
 
     let mut buf = [0u8; PAGE_SIZE];
@@ -169,9 +169,9 @@ fn random_bytes_and_bad_lengths_never_panic() {
         if i % 5 == 0 {
             resign(&mut buf);
         }
-        let _ = Page::decode(&buf);
-        let _ = Superblock::decode(&buf);
-        let _ = select_superblock(&buf, &buf);
+        drop(Page::decode(&buf));
+        drop(Superblock::decode(&buf));
+        drop(select_superblock(&buf, &buf));
     }
 }
 
@@ -346,4 +346,63 @@ fn rejects_swapped_magic_and_checks_page_body_size() {
         Page::decode(&sb_bytes),
         Err(FormatError::InvalidMagic { kind: "strona" })
     );
+}
+
+#[test]
+fn error_messages_name_the_cause() {
+    let magic = FormatError::InvalidMagic { kind: "strona" };
+    let version = FormatError::UnsupportedVersion {
+        found: 2,
+        supported: 1,
+    };
+    let cases = [
+        (
+            FormatError::InvalidLength {
+                kind: "strona",
+                expected: 4096,
+                actual: 5,
+            },
+            "nieprawidłowa długość (strona): oczekiwano 4096 B, otrzymano 5 B",
+        ),
+        (magic.clone(), "nieprawidłowy znacznik początku (strona)"),
+        (
+            FormatError::ChecksumMismatch {
+                expected: 0xAB,
+                actual: 1,
+            },
+            "niezgodna suma kontrolna: oczekiwano 0x000000ab, otrzymano 0x00000001",
+        ),
+        (
+            version.clone(),
+            "nieobsługiwana wersja formatu: 2 (obsługiwana: 1)",
+        ),
+        (
+            FormatError::InvalidPageType { raw: 9 },
+            "nieznany typ strony: 9",
+        ),
+        (
+            FormatError::InvalidSetting {
+                name: "require_goal",
+                raw: 2,
+            },
+            "nieprawidłowa wartość ustawienia require_goal: 2",
+        ),
+        (
+            FormatError::NonZeroReserved {
+                kind: "superblock",
+                offset: 80,
+            },
+            "niezerowy bajt zarezerwowany (superblock) na pozycji 80",
+        ),
+        (
+            FormatError::NoValidSuperblock {
+                slot_a: Box::new(magic),
+                slot_b: Box::new(version),
+            },
+            "oba superblocki są uszkodzone: A=(nieprawidłowy znacznik początku (strona)), B=(nieobsługiwana wersja formatu: 2 (obsługiwana: 1))",
+        ),
+    ];
+    for (error, message) in cases {
+        assert_eq!(error.to_string(), message);
+    }
 }
