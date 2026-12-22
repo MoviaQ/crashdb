@@ -23,10 +23,12 @@ Brak.
 
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
+| CD-006 | [Copy-on-write, checkpoint i ponowne otwarcie](docs/tasks.md#cd-006) | 1 | 🔴 Trudne | — |
 | CD-009 | [Decyzja: format zapytań agenta i język nazw](docs/tasks.md#cd-009) | 3 | 🟢 Łatwe | Maciej + AI |
+| CD-010 | [Format dziennika i jego czytanie](docs/tasks.md#cd-010) | 3 | 🟡 Średnie | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 
-Następne w kolejce: odbiór CD-003 (PR #8) i CD-005 (PR #6), które są w „Przegląd”. Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzebne.
+Następne w kolejce: CD-006. Równolegle można wziąć CD-010. Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzebne.
 
 ## Backlog
 
@@ -34,7 +36,6 @@ Następne w kolejce: odbiór CD-003 (PR #8) i CD-005 (PR #6), które są w „Pr
 
 | ID | Zadanie (1 PR) | Trudność | Warunek startu |
 |---|---|---|---|
-| CD-006 | [Copy-on-write, checkpoint i ponowne otwarcie](docs/tasks.md#cd-006) | 🔴 Trudne | CD-003, CD-005 |
 | CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | 🟡 Średnie | CD-006 |
 
 ### Etap 2: pamięć podręczna
@@ -47,7 +48,6 @@ Następne w kolejce: odbiór CD-003 (PR #8) i CD-005 (PR #6), które są w „Pr
 
 | ID | Zadanie (1 PR) | Trudność | Warunek startu |
 |---|---|---|---|
-| CD-010 | [Format dziennika i jego czytanie](docs/tasks.md#cd-010) | 🟡 Średnie | CD-003, CD-004 |
 | CD-011 | [Transakcje: cel, warunek, limity, odtwarzanie](docs/tasks.md#cd-011) | 🔴 Trudne | CD-007, CD-008, CD-009, CD-010 |
 | CD-012 | [Znacznik potwierdzenia i odmowa startu](docs/tasks.md#cd-012) | 🔴 Trudne | CD-011 |
 | CD-013 | [Historia celów](docs/tasks.md#cd-013) | 🟡 Średnie | CD-011 |
@@ -84,10 +84,7 @@ Następne w kolejce: odbiór CD-003 (PR #8) i CD-005 (PR #6), które są w „Pr
 
 ## Przegląd
 
-| ID | Zadanie | Właściciel | Dowód |
-|---|---|---|---|
-| CD-003 | [Udawany dysk](docs/tasks.md#cd-003) | Claude Code | [PR #8](https://github.com/MoviaQ/crashdb/pull/8), gałąź `claude/lucid-noether-810504`, kod: `4562970`, `f3b2c95`, `a31d525` i poprawki po przeglądzie. Moduł `sim` (`SimDisk`, `SimFile`, `Fault`). Lokalnie na macOS `scripts/check.sh`: OK, w tym 29 testów `sim_disk` w debug i release. Program bez `sync` traci potwierdzone dane, ten sam program z `sync` nie traci nic (300 ziaren × każdy moment awarii). Plik może zginąć tylko przy awarii lub błędzie w trakcie `create`, bo bramka obiecuje trwałe `create`. Pokrycie i `cargo mutants` sprawdza tylko CI. Nie sprawdzono: zgodności modelu z prawdziwym dyskiem po zaniku prądu. Zjawiska, których model nie pokazuje (np. uszkodzenie sąsiednich bajtów w tym samym sektorze), wymienia początek `sim.rs`. |
-| CD-005 | [Drzewo B+: zapis, odczyt, skan](docs/tasks.md#cd-005) | Claude Code | [PR nr 6](https://github.com/MoviaQ/crashdb/pull/6). Kod w commitach `a37477f`, `4167d1b`, `46acc9a`, `441b463` i `2473db0` (układ strony z [decyzji 0013](docs/decisions/0013-zamrozona-strona-i-poprawki.md), część 1). Moduł `tree` (`insert`, `get`, `scan`, `check`) i `tree/node` (układ wpisów na stronie). Sprawdzone na macOS: `scripts/check.sh` — OK, testy 100/100 w wersji zwykłej i `--release` (po dołączeniu `main` z CD-003), w tym losowe operacje porównane z `BTreeMap`, klucze z długim wspólnym początkiem, 100 tys. kluczy i 500 wpisów o maksymalnym rozmiarze; budowa drzewa sprawdzana po każdej serii. Ręcznie zepsuty kod (31 usterek): 29 złapanych, 2 pokazały zbędne porównania, które usunięto. Po przeglądzie: `get`, `insert` i `scan` zgłaszają cykl zamiast się zawieszać, a układ strony jest liczony w jednym miejscu; 110 kolejnych usterek w `tree.rs` i `node.rs`: 109 złapanych, 1 zawieszała wyszukiwanie, więc zmieniono tam pętlę. Liczba stron przed i po zmianie układu: historia 3184 → 2268, małe wartości 1637 → 1097, wartości 400 B 4717 → 4782. Koszt: skan i wstawianie wolniejsze, liczby w decyzji 0013. Nie sprawdzono lokalnie: Linux, pokrycie i `cargo mutants` (sprawdza to CI); szybkość względem innych baz (CD-018). |
+Brak.
 
 ## Gotowe
 
@@ -96,7 +93,9 @@ Następne w kolejce: odbiór CD-003 (PR #8) i CD-005 (PR #6), które są w „Pr
 | CD-000 | Etap 0: decyzje 0001–0011 i dokument projektu | Maciej + Claude Code | [PR #1](https://github.com/MoviaQ/crashdb/pull/1) (połączony `75d7763`). [docs/PROJEKT.md](docs/PROJEKT.md), [docs/decisions/](docs/decisions/). Tylko dokumentacja, kodu jeszcze nie ma. |
 | CD-001 | [Szkielet projektu w Ruście i CI](docs/tasks.md#cd-001) | OpenCode | [PR #2](https://github.com/MoviaQ/crashdb/pull/2) (połączony `abaf258`, 2026-12-21). Workspace `crates/crashdb` i `crates/crashdb-cli`, CI na Ubuntu i macOS, `AGENTS.md`. Sprawdzone na macOS i w CI (Ubuntu i macOS zielone). |
 | CD-002 | [Bramka dyskowa i prawdziwy plik](docs/tasks.md#cd-002) | Antigravity | [PR #3](https://github.com/MoviaQ/crashdb/pull/3) (połączony `7e626f2`, 2026-12-22), gałąź `cd-002-bramka-dyskowa`, head `0908b97`. Cechy `Disk`/`DiskFile`, `RealFs`/`RealFile` (`F_FULLFSYNC` na macOS, trwałe `create` z synchronizacją katalogu) oraz fail-closed `scripts/check-disk-gate.sh` w `scripts/check.sh`. Na CI (`0908b97`): `Reguły`, `Testy` (Ubuntu i macOS) i pokrycie — OK; `cargo mutants` 25 tested: 16 caught, 3 unviable, 6 MISSED (3 macOS-only + 3 `sync` → `Ok(())`; trwałość sprawdza CD-003/CD-017). Nie sprawdzono: `cargo-llvm-cov`/`cargo-mutants` lokalnie, trwałości po zaniku prądu i `F_FULLFSYNC` na różnych systemach plików macOS (CD-017). |
+| CD-003 | [Udawany dysk](docs/tasks.md#cd-003) | Claude Code | [PR #8](https://github.com/MoviaQ/crashdb/pull/8) (połączony `0d697b3`, 2026-12-22), gałąź `claude/lucid-noether-810504`, kod: `4562970`, `f3b2c95`, `a31d525` i poprawki po przeglądzie. Moduł `sim` (`SimDisk`, `SimFile`, `Fault`). Lokalnie na macOS `scripts/check.sh`: OK, w tym 29 testów `sim_disk` w debug i release. Program bez `sync` traci potwierdzone dane, ten sam program z `sync` nie traci nic (300 ziaren × każdy moment awarii). Plik może zginąć tylko przy awarii lub błędzie w trakcie `create`, bo bramka obiecuje trwałe `create`. Pokrycie i `cargo mutants` sprawdza tylko CI. Nie sprawdzono: zgodności modelu z prawdziwym dyskiem po zaniku prądu. Zjawiska, których model nie pokazuje (np. uszkodzenie sąsiednich bajtów w tym samym sektorze), wymienia początek `sim.rs`. |
 | CD-004 | [Format strony i superblocku](docs/tasks.md#cd-004) | Antigravity | [PR #4](https://github.com/MoviaQ/crashdb/pull/4) (połączony `e7ceb65`, 2026-12-21). Moduły `checksum` (CRC32C) i `format` (strona 4096 B, superblock 4096 B, `select_superblock`, odmowa przy nieznanej wersji). Dostosowane do reguł CD-024 w `cc6b16b`. |
+| CD-005 | [Drzewo B+: zapis, odczyt, skan](docs/tasks.md#cd-005) | Claude Code | [PR #6](https://github.com/MoviaQ/crashdb/pull/6) (połączony `bbfa9ac`, 2026-12-22). Kod w commitach `a37477f`, `4167d1b`, `46acc9a`, `441b463` i `2473db0` (układ strony z [decyzji 0013](docs/decisions/0013-zamrozona-strona-i-poprawki.md), część 1). Moduł `tree` (`insert`, `get`, `scan`, `check`) i `tree/node` (układ wpisów na stronie). Sprawdzone na macOS: `scripts/check.sh` — OK, testy 100/100 w wersji zwykłej i `--release` (po dołączeniu `main` z CD-003), w tym losowe operacje porównane z `BTreeMap`, klucze z długim wspólnym początkiem, 100 tys. kluczy i 500 wpisów o maksymalnym rozmiarze; budowa drzewa sprawdzana po każdej serii. Ręcznie zepsuty kod (31 usterek): 29 złapanych, 2 pokazały zbędne porównania, które usunięto. Po przeglądzie: `get`, `insert` i `scan` zgłaszają cykl zamiast się zawieszać, a układ strony jest liczony w jednym miejscu; 110 kolejnych usterek w `tree.rs` i `node.rs`: 109 złapanych, 1 zawieszała wyszukiwanie, więc zmieniono tam pętlę. Liczba stron przed i po zmianie układu: historia 3184 → 2268, małe wartości 1637 → 1097, wartości 400 B 4717 → 4782. Koszt: skan i wstawianie wolniejsze, liczby w decyzji 0013. Nie sprawdzono lokalnie: Linux, pokrycie i `cargo mutants` (sprawdza to CI); szybkość względem innych baz (CD-018). |
 | CD-024 | [Ścisłe CI dla pracy agentów](docs/tasks.md#cd-024) | Claude Code | [PR #5](https://github.com/MoviaQ/crashdb/pull/5) (połączony `7301224`, 2026-12-21). Dodatkowo w `c9cfea1` usunięto workflow `Strażnik` i wymóg etykiety `zgoda-macieja`. |
 
 ## Dziennik
@@ -105,3 +104,4 @@ Następne w kolejce: odbiór CD-003 (PR #8) i CD-005 (PR #6), które są w „Pr
 - 2026-12-21: Połączono z `main`: CD-001 (PR #2, `abaf258`), CD-004 (PR #4, `e7ceb65`) i CD-024 (PR #5, `7301224`), następnie w `c9cfea1` usunięto workflow `Strażnik`.
 - 2026-12-22: Zaktualizowano tablicę do faktycznego stanu repo i PR-ów: CD-001, CD-004 i CD-024 w „Gotowe”; CD-002 (PR #3, draft) i CD-005 (PR #6, draft) w „Przegląd”. Otwarty jest też PR #7 (`ci/relax-agent-blockers`).
 - 2026-12-22: Połączono CD-002 (PR #3, `7e626f2`) i PR #7 (`06ae59b`). Claude Code przejął CD-003.
+- 2026-12-22: Połączono CD-003 (PR #8, `0d697b3`) i CD-005 (PR #6, `bbfa9ac`). CD-006 i CD-010 mają spełniony warunek startu.
