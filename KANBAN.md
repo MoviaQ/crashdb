@@ -17,9 +17,7 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
-|---|---|---|---|---|
-| CD-006 | [Copy-on-write, checkpoint i ponowne otwarcie](docs/tasks.md#cd-006) | 1 | 🔴 Trudne | Claude Code |
+Brak.
 
 ## Gotowe do wzięcia
 

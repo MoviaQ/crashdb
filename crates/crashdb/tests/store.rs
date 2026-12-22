@@ -6,7 +6,7 @@ use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 
 use crashdb::disk::{Disk, DiskFile, RealFs};
-use crashdb::format::{FormatError, Settings, Superblock};
+use crashdb::format::{FormatError, Page, PageType, Settings, Superblock};
 use crashdb::sim::{Fault, SimDisk, SimFile};
 use crashdb::store::{DATA_FILE, LogPosition, Store, StoreError};
 
@@ -521,6 +521,14 @@ fn inconsistent_files_are_refused_with_an_explanation() {
         Ok(file.write_at(root * PAGE, &page)?)
     });
     assert!(wrong_page.unwrap().starts_with("w miejscu strony "));
+
+    // Suma kontrolna się zgadza, ale strona obiecuje wpis, którego nie ma.
+    let wrong_layout = open_after(|file, superblock| {
+        let root = superblock.root_page_id;
+        let page = Page::new(PageType::Leaf, root, 1, 1);
+        Ok(file.write_at(root * PAGE, &page.encode())?)
+    });
+    assert!(wrong_layout.unwrap().starts_with("uszkodzona strona "));
 
     let unknown_version = open_after(|file, mut superblock| {
         superblock.format_version = 2;

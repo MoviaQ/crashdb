@@ -899,6 +899,29 @@ mod tests {
     }
 
     #[test]
+    fn pages_are_not_filled_when_other_changes_come_along() {
+        let mut tree = empty_tree();
+        // Na liściu mieszczą się 4 wpisy, a na stronie wewnętrznej ok. 290 potomków.
+        for i in 0..400_u16 {
+            tree.insert(&i.to_be_bytes(), &[7; 900]).unwrap();
+        }
+        fold(&mut tree);
+        for i in 400..1_400_u16 {
+            tree.insert(&i.to_be_bytes(), &[7; 900]).unwrap();
+        }
+        // Ten klucz dzieli pierwszy liść, więc zmiany nie są tylko na końcu.
+        tree.insert(b"\0\0\0", &[7; 900]).unwrap();
+        fold(&mut tree);
+        let root = tree.node(tree.root).unwrap();
+        let sizes: Vec<_> = (0..root.len().unwrap())
+            .map(|index| tree.node(root.child(index).unwrap()).unwrap())
+            .map(|node| node.len().unwrap())
+            .collect();
+        assert_eq!(sizes.len(), 2);
+        assert!(sizes.iter().all(|len| *len > 100), "{sizes:?}");
+    }
+
+    #[test]
     fn entry_larger_than_a_page_is_refused() {
         let mut tree = empty_tree();
         tree.pending.extend([(b"a".to_vec(), vec![0; 5000])]);

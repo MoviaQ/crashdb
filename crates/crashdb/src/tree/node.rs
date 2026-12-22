@@ -351,10 +351,10 @@ fn fill<'e, 'a>(page_type: PageType, mut entries: &'e [Entry<'a>]) -> Option<Vec
     let mut parts = Vec::new();
     while !entries.is_empty() {
         let longest = entries.len().min(MAX_ENTRIES);
-        let fitting = first_where(1..longest.saturating_add(1), |len| {
+        let too_many = first_where(1..longest.saturating_add(1), |len| {
             !entries.get(..len).is_some_and(|part| fits(page_type, part))
         });
-        let mut len = fitting.checked_sub(1)?;
+        let mut len = too_many.checked_sub(1)?;
         let rest = entries.len().checked_sub(len)?;
         if rest > 0 {
             len = len.checked_sub(min_len.saturating_sub(rest))?;
