@@ -17,9 +17,7 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-| ID | Zadanie | Właściciel | Stan |
-|---|---|---|---|
-| CD-003 | [Udawany dysk](docs/tasks.md#cd-003) | Claude Code | Gałąź `claude/lucid-noether-810504`. |
+Brak.
 
 ## Gotowe do wzięcia
 
@@ -28,7 +26,7 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 | CD-009 | [Decyzja: format zapytań agenta i język nazw](docs/tasks.md#cd-009) | 3 | 🟢 Łatwe | Maciej + AI |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 
-Następne w kolejce: odbiór CD-005 (PR #6), które jest w „Przegląd”. Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzebne.
+Następne w kolejce: odbiór CD-003 (PR #8) i CD-005 (PR #6), które są w „Przegląd”. Decyzje CD-009 i CD-020 mogą poczekać, aż będą potrzebne.
 
 ## Backlog
 
@@ -88,6 +86,7 @@ Następne w kolejce: odbiór CD-005 (PR #6), które jest w „Przegląd”. Decy
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
+| CD-003 | [Udawany dysk](docs/tasks.md#cd-003) | Claude Code | [PR #8](https://github.com/MoviaQ/crashdb/pull/8), gałąź `claude/lucid-noether-810504`, kod: `4562970`, `f3b2c95`. Moduł `sim` (`SimDisk`, `SimFile`, `Fault`). Lokalnie na macOS `scripts/check.sh`: OK, w tym 28 testów `sim_disk` w debug i release. Program bez `sync` traci potwierdzone dane, ten sam program z `sync` nie traci nic (300 ziaren × każdy moment awarii). Plik może zginąć tylko przy awarii lub błędzie w trakcie `create`, bo bramka obiecuje trwałe `create`. Pokrycie i `cargo mutants` sprawdza tylko CI. Nie sprawdzono: zgodności modelu z prawdziwym dyskiem po zaniku prądu. |
 | CD-005 | [Drzewo B+: zapis, odczyt, skan](docs/tasks.md#cd-005) | Claude Code | [PR #6](https://github.com/MoviaQ/crashdb/pull/6) (draft), gałąź `claude/zealous-merkle-0cc04a`, head `54bbac4` (kod: `a37477f`, `4167d1b`). Moduły `tree` (`insert`, `get`, `scan`, `check`) i `tree/node`. Sprawdzone lokalnie na macOS: `cargo fmt`, `clippy` (0 ostrzeżeń), `cargo test` 49/49; ręczne mutacje: 29/30 złapanych (1 nieszkodliwa). CI na Ubuntu i macOS zielone (stary workflow sprzed CD-024). Do zatwierdzenia przez Macieja: układ wpisów w treści strony (brak opisu w `docs/PROJEKT.md`). Nie sprawdzono: Linux lokalnie, `cargo mutants`, szybkość, nowe CI z CD-024. |
 
 ## Gotowe
