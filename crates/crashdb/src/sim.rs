@@ -158,6 +158,13 @@ impl SimDisk {
     fn is_dead(&self, state: &State) -> bool {
         state.crashed || state.session != self.session
     }
+
+    fn handle(&self, name: &str) -> SimFile {
+        SimFile {
+            disk: self.clone(),
+            name: name.to_owned(),
+        }
+    }
 }
 
 impl Disk for SimDisk {
@@ -188,15 +195,6 @@ impl Disk for SimDisk {
         state.pass_operation()?;
         let _file = find(&mut state.files, name)?;
         Ok(self.handle(name))
-    }
-}
-
-impl SimDisk {
-    fn handle(&self, name: &str) -> SimFile {
-        SimFile {
-            disk: self.clone(),
-            name: name.to_owned(),
-        }
     }
 }
 

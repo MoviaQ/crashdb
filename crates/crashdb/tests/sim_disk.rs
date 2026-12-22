@@ -49,8 +49,6 @@ fn next_fault(disk: &SimDisk, fault: Fault) -> io::Result<()> {
     disk.inject(disk.operations()?.saturating_add(1), fault)
 }
 
-// --- Bez awarii: ta sama umowa co prawdziwy plik ---
-
 #[test]
 fn behaves_like_a_real_file_without_faults() {
     let disk = SimDisk::new(1);
@@ -118,8 +116,6 @@ fn refuses_files_larger_than_the_limit() {
     file.set_len(max).unwrap();
     assert_eq!(file.len().unwrap(), max);
 }
-
-// --- Awaria bez `fsync` ---
 
 #[test]
 fn unsynced_write_can_be_lost_cut_or_kept() {
@@ -203,8 +199,6 @@ fn write_after_truncation_can_survive_without_the_truncation() {
     assert!(seen.contains(&b"new"[..]), "przetrwało wszystko");
 }
 
-// --- `fsync` ---
-
 #[test]
 fn synced_data_survives_every_crash() {
     let seen = outcomes(b"old-old", |_, file| {
@@ -246,8 +240,6 @@ fn crash_during_sync_keeps_any_part_of_the_changes() {
     .unwrap();
     assert_eq!(seen, set(&[b"..", b"A.", b".B", b"AB"]));
 }
-
-// --- Awaria na wybranej operacji ---
 
 #[test]
 fn crash_during_write_or_set_len_leaves_it_partly_done() {
@@ -346,8 +338,6 @@ fn nothing_works_through_old_handles_after_a_crash() {
     }
     assert_eq!(contents(&new, "f").unwrap(), b"");
 }
-
-// --- Błąd operacji na żądanie ---
 
 #[test]
 fn injected_error_hits_one_operation_of_each_kind() {
@@ -474,8 +464,6 @@ fn fault_can_hit_the_recovery_after_a_crash() {
     assert_eq!(contents(&disk, "f").unwrap(), b"");
 }
 
-// --- Uszkodzenie zapisanych danych ---
-
 #[test]
 fn corruption_changes_every_byte_of_the_range_and_nothing_else() {
     for seed in SEEDS {
@@ -520,8 +508,6 @@ fn corruption_refuses_what_is_not_stored() {
     }
     assert!(differed);
 }
-
-// --- Powtarzalność ---
 
 /// Wszystkie rodzaje usterek naraz; wynik to treść plików po awarii.
 fn scenario(seed: u64) -> io::Result<Vec<u8>> {
@@ -581,8 +567,6 @@ fn same_seed_gives_the_same_bytes_and_other_seeds_differ() {
     // systemie i w nowszej wersji kodu. Zmiana sumy unieważnia zapisane ziarna.
     assert_eq!(crc32c(&all), 3_524_581_644);
 }
-
-// --- Przykładowy program ---
 
 const NOTE: &[u8] = b"note";
 const NOTES: u64 = 3;
