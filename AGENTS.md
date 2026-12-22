@@ -41,7 +41,6 @@ Praca jest skończona, gdy zielony jest `CI OK`.
   `#[ignore]`.
 - Wyjątek od reguły to `#[expect(regula, reason = "...")]` przy jednym miejscu,
   z prawdziwym powodem. `#[allow]` jest zablokowane.
-- `cargo mutants` działa diagnostycznie (nie blokuje `CI OK`). Gdy zgłosi
-  `MISSED`, sprawdź czy brakuje testu, który sprawdza wynik. Jeśli zepsuta
-  wersja działa tak samo jak dobra, uprość kod albo dodaj uzasadniony wyjątek
-  w `.cargo/mutants.toml`.
+- `cargo mutants` zgłosił `MISSED`: brakuje testu, który sprawdza wynik. Jeśli
+  zepsuta wersja działa tak samo jak dobra, uprość kod. Dopiero gdy się nie da,
+  zaproponuj wyjątek w `.cargo/mutants.toml`.

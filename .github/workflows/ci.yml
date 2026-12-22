@@ -71,7 +71,6 @@ jobs:
         run: scripts/check.sh pokrycie
       - name: Czy testy łapią zepsuty kod
         if: github.event_name == 'pull_request'
-        continue-on-error: true
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: scripts/check.sh mutanty

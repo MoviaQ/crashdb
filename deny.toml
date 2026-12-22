@@ -4,14 +4,14 @@ all-features = true
 
 [advisories]
 yanked = "deny"
-unmaintained = "workspace"
+unmaintained = "all"
 
 [licenses]
 allow = ["MIT", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "Unicode-3.0"]
 private = { ignore = true }
 
 [bans]
-multiple-versions = "warn"
+multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
 
