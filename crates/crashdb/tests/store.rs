@@ -568,6 +568,11 @@ fn foreign_or_used_file_is_never_overwritten_by_create() {
         foreign_page,
         long,
         second_used,
+        [vec![0; 4], b"cudze notatki".repeat(100)].concat(),
+        b"CRSB - notatki, a nie baza".to_vec(),
+        [vec![0; 4000], b"cudze".to_vec()].concat(),
+        [vec![0; 8192], b"CRPG cudza strona".to_vec()].concat(),
+        [vec![0; 12_000], b"cudze".to_vec()].concat(),
     ] {
         let disk = SimDisk::new(1);
         let mut file = disk.create(DATA_FILE).unwrap();
@@ -578,7 +583,20 @@ fn foreign_or_used_file_is_never_overwritten_by_create() {
         assert_eq!(left, data);
     }
     // Ślad po własnym przerwanym tworzeniu nie jest cudzym plikiem.
-    for data in [Vec::new(), vec![0; 3 * 4096], valid(1, 1), b"CRSB".to_vec()] {
+    let own_page = Page::new(PageType::Leaf, 2, 0, 1).encode().to_vec();
+    let mut other_caller = Superblock::new(1, 2, 3, 9, 99, Settings::default(), [7; 16]);
+    other_caller.settings.require_goal = false;
+    let mut torn = other_caller.encode().to_vec();
+    torn[512..].fill(0);
+    for data in [
+        Vec::new(),
+        vec![0; 3 * 4096],
+        valid(1, 1),
+        b"CRSB".to_vec(),
+        other_caller.encode().to_vec(),
+        torn,
+        [vec![0; 8192], own_page].concat(),
+    ] {
         let disk = SimDisk::new(1);
         let mut file = disk.create(DATA_FILE).unwrap();
         file.write_at(0, &data).unwrap();

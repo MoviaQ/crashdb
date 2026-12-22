@@ -38,4 +38,7 @@ a kod prostszy.
 - Plik nie maleje; wolne miejsca są używane ponownie.
 - Plik wyzerowany w całości lub skrócony do zera wygląda jak przerwane tworzenie.
   Gdy powstanie dziennik (CD-011), tworzenie musi odmówić, jeśli dziennik istnieje.
+- Gdy zepsuje się najnowszy superblock, baza otwiera poprzednią wersję i sama tego
+  nie zgłasza, bo wygląda to tak samo jak przerwany checkpoint. Utratę wykryje dopiero
+  znacznik potwierdzenia (CD-012).
 - Nie ma blokady przed otwarciem jednej bazy przez dwa programy naraz.

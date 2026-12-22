@@ -17,12 +17,12 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
 use std::io::{self, ErrorKind};
-use std::ops::RangeBounds;
+use std::ops::{Range, RangeBounds};
 
 use crate::disk::{Disk, DiskFile};
 use crate::format::{
-    FormatError, PAGE_MAGIC, PAGE_SIZE, Page, PageType, SUPERBLOCK_MAGIC, Settings, Superblock,
-    WAL_ID_LEN, select_superblock,
+    CHECKSUM_SIZE, FormatError, PAGE_SIZE, Page, PageType, SUPERBLOCK_HEADER_SIZE, Settings,
+    Superblock, WAL_ID_LEN, select_superblock,
 };
 use crate::tree::{Scan, Tree, TreeError};
 
@@ -194,18 +194,9 @@ impl<F: DiskFile> Store<F> {
             Err(err) => return Err(err.into()),
         };
 
-        let root = Page::new(PageType::Leaf, FIRST_PAGE_ID, 0, 1);
-        let first = Superblock::new(
-            1,
-            FIRST_PAGE_ID,
-            NEW_PAGE_COUNT,
-            log.tx_id,
-            log.lsn,
-            settings,
-            log.wal_id,
-        );
+        let root = new_root();
         file.write_at(offset(FIRST_PAGE_ID)?, &root.encode())?;
-        let superblock = confirm_superblock(&mut file, first)?;
+        let superblock = confirm_superblock(&mut file, first_superblock(settings, log))?;
         Ok(Self {
             file,
             superblock,
@@ -367,18 +358,56 @@ impl Head {
         self.len <= NEW_PAGE_COUNT.saturating_mul(PAGE_LEN)
             && self.slot_b.iter().all(|byte| *byte == 0)
             && first_is_from_create
-            && is_cut_write(&self.slot_a, SUPERBLOCK_MAGIC)
-            && is_cut_write(&self.first_page, PAGE_MAGIC)
+            && is_cut_write(&self.first_page, &new_root().encode(), &[])
+            && is_cut_write(
+                &self.slot_a,
+                &first_superblock(Settings::default(), NO_LOG).encode(),
+                &[CALLER_FIELDS, CHECKSUM],
+            )
     }
 }
 
-/// Czy na początku leży znacznik, być może nie w całości zapisany. Cudzego pliku
-/// nie wolno uznać za niedokończoną bazę, bo zostałby nadpisany.
-fn is_cut_write(bytes: &[u8], magic: [u8; 4]) -> bool {
+/// Pola superblocku, które podaje wywołujący [`Store::create`]: `checkpoint_tx_id`,
+/// `checkpoint_lsn`, ustawienia i `wal_id`.
+const CALLER_FIELDS: Range<usize> = 32..SUPERBLOCK_HEADER_SIZE;
+const CHECKSUM: Range<usize> = PAGE_SIZE - CHECKSUM_SIZE..PAGE_SIZE;
+
+const NO_LOG: LogPosition = LogPosition {
+    tx_id: 0,
+    lsn: 0,
+    wal_id: [0; WAL_ID_LEN],
+};
+
+/// Czy bajty to `expected` zapisane w całości, w części albo wcale. Zakresy
+/// `unknown` mogą zawierać cokolwiek.
+///
+/// Cudzego pliku nie wolno uznać za niedokończoną bazę, bo zostałby nadpisany.
+fn is_cut_write(bytes: &[u8], expected: &[u8; PAGE_SIZE], unknown: &[Range<usize>]) -> bool {
     bytes
         .iter()
-        .zip(magic)
-        .all(|(byte, expected)| *byte == 0 || *byte == expected)
+        .zip(expected)
+        .enumerate()
+        .all(|(position, (byte, expected))| {
+            *byte == 0 || byte == expected || unknown.iter().any(|range| range.contains(&position))
+        })
+}
+
+/// Strona główna nowej bazy: pusty liść.
+fn new_root() -> Page {
+    Page::new(PageType::Leaf, FIRST_PAGE_ID, 0, 1)
+}
+
+/// Superblock, od którego zaczyna się tworzenie bazy.
+fn first_superblock(settings: Settings, log: LogPosition) -> Superblock {
+    Superblock::new(
+        1,
+        FIRST_PAGE_ID,
+        NEW_PAGE_COUNT,
+        log.tx_id,
+        log.lsn,
+        settings,
+        log.wal_id,
+    )
 }
 
 /// Czyta wszystkie strony, do których prowadzi superblock, i sprawdza drzewo.
