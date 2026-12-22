@@ -24,28 +24,58 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      macos: ${{ steps.czy-macos.outputs.macos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-deny@0.22.3,zizmor@1.33.1
+      - name: Czy potrzebne testy na macOS
+        id: czy-macos
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$BASE"...HEAD)
+          if printf '%s\n' "$changed" | grep -Eq '^(crates/crashdb/src/disk\.rs|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|scripts/check\.sh|\.github/workflows/ci\.yml)$'; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "macos=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Kod i dokumenty
         run: scripts/check.sh kod
       - name: Biblioteki i workflow
         run: scripts/check.sh otoczenie
 
-  testy:
-    name: Testy (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  testy-ubuntu:
+    name: Testy (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Testy
+        run: scripts/check.sh testy
+
+  testy-macos:
+    name: Testy (macos-latest)
+    needs: reguly
+    if: needs.reguly.outputs.macos == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,14 +109,23 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [reguly, testy, jakosc-testow]
+    needs: [reguly, testy-ubuntu, testy-macos, jakosc-testow]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
       - name: Sprawdź wyniki
         env:
-          WYNIKI: ${{ join(needs.*.result, ' ') }}
+          REGULY: ${{ needs.reguly.result }}
+          TESTY_UBUNTU: ${{ needs.testy-ubuntu.result }}
+          TESTY_MACOS: ${{ needs.testy-macos.result }}
+          JAKOSC_TESTOW: ${{ needs.jakosc-testow.result }}
         run: |
-          echo "$WYNIKI"
-          for wynik in $WYNIKI; do test "$wynik" = success; done
+          echo "reguly=$REGULY testy-ubuntu=$TESTY_UBUNTU testy-macos=$TESTY_MACOS jakosc-testow=$JAKOSC_TESTOW"
+          test "$REGULY" = success
+          test "$TESTY_UBUNTU" = success
+          test "$JAKOSC_TESTOW" = success
+          case "$TESTY_MACOS" in
+            success | skipped) ;;
+            *) exit 1 ;;
+          esac
