@@ -9,16 +9,17 @@
 //! (decyzja 0005). Wolne są wszystkie pozostałe, dlatego lista wolnych stron nie
 //! jest zapisywana.
 //!
-//! Drzewo jest na razie w całości w pamięci; stałą liczbę stron wprowadzi CD-008.
-//! Zmiany od ostatniego checkpointu giną przy awarii, dopóki nie powstanie
-//! dziennik (CD-011).
+//! Strony drzewa są czytane i zapisywane przez cache o stałej liczbie ramek
+//! (CD-008). Zmiany od ostatniego checkpointu giną przy awarii, dopóki nie
+//! powstanie dziennik (CD-011).
 
-use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
 use std::io::{self, ErrorKind};
+use std::num::NonZeroUsize;
 use std::ops::{Range, RangeBounds};
 
+use crate::cache::CacheError;
 use crate::disk::{Disk, DiskFile};
 use crate::format::{
     CHECKSUM_SIZE, FormatError, PAGE_SIZE, Page, PageType, SUPERBLOCK_HEADER_SIZE, Settings,
@@ -29,11 +30,14 @@ use crate::tree::{Scan, Tree, TreeError};
 /// Nazwa pliku danych w katalogu bazy.
 pub const DATA_FILE: &str = "data.db";
 
+/// Domyślna liczba ramek cache stron.
+pub const DEFAULT_CACHE_FRAMES: usize = 1024;
+
 const PAGE_LEN: u64 = 4096;
 const _: () = assert!(PAGE_SIZE == 4096);
 
 /// Numer pierwszej strony drzewa, zaraz za superblockami.
-const FIRST_PAGE_ID: u64 = 2;
+pub(crate) const FIRST_PAGE_ID: u64 = 2;
 
 /// Liczba miejsc w pliku nowej bazy: superblocki i pusty liść.
 const NEW_PAGE_COUNT: u64 = 3;
@@ -89,6 +93,10 @@ pub enum StoreError {
     GenerationsExhausted,
     /// Po błędzie zapisu superblocku nie wiadomo, która wersja leży na dysku.
     NeedsReopen,
+    /// Cache stron musi mieć co najmniej jedną ramkę.
+    InvalidCacheSize,
+    /// Wszystkie ramki cache są w użyciu, więc nie da się wczytać kolejnej strony.
+    CacheAllInUse,
 }
 
 impl fmt::Display for StoreError {
@@ -135,6 +143,8 @@ impl fmt::Display for StoreError {
                 f,
                 "poprzedni zapis superblocku się nie udał; otwórz bazę ponownie"
             ),
+            Self::InvalidCacheSize => write!(f, "cache stron musi mieć co najmniej jedną ramkę"),
+            Self::CacheAllInUse => write!(f, "wszystkie ramki cache są w użyciu"),
         }
     }
 }
@@ -162,6 +172,15 @@ impl From<TreeError> for StoreError {
     }
 }
 
+impl From<CacheError<StoreError>> for StoreError {
+    fn from(err: CacheError<StoreError>) -> Self {
+        match err {
+            CacheError::AllInUse => Self::CacheAllInUse,
+            CacheError::Write(err) => err,
+        }
+    }
+}
+
 /// Otwarty plik danych razem z drzewem.
 #[derive(Debug)]
 pub struct Store<F> {
@@ -176,12 +195,26 @@ impl<F: DiskFile> Store<F> {
     /// Tworzy pustą bazę albo kończy tworzenie przerwane awarią.
     ///
     /// Baza istnieje dopiero od zapisu drugiego superblocku. Wcześniej
-    /// [`Self::open`] zgłasza [`StoreError::Unfinished`].
+    /// [`Self::open`] zgłasza [`StoreError::Unfinished`]. Drzewo korzysta z cache
+    /// o [`DEFAULT_CACHE_FRAMES`] ramkach.
     pub fn create<D: Disk<File = F>>(
         disk: &D,
         settings: Settings,
         log: LogPosition,
     ) -> Result<Self, StoreError> {
+        Self::create_with_cache(disk, settings, log, DEFAULT_CACHE_FRAMES)
+    }
+
+    /// Tworzy pustą bazę z cache o podanej liczbie ramek.
+    pub fn create_with_cache<D: Disk<File = F>>(
+        disk: &D,
+        settings: Settings,
+        log: LogPosition,
+        cache_frames: usize,
+    ) -> Result<Self, StoreError> {
+        let Some(cache_frames) = NonZeroUsize::new(cache_frames) else {
+            return Err(StoreError::InvalidCacheSize);
+        };
         let mut file = match disk.create(DATA_FILE) {
             Ok(file) => file,
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {
@@ -191,7 +224,7 @@ impl<F: DiskFile> Store<F> {
                 }
                 // Drugi superblock mógł zostać zapisany w części. Bez wyczyszczenia go
                 // awaria w połowie nowego pierwszego zostawiłaby dwa uszkodzone.
-                file.write_at(offset(1)?, &[0; PAGE_SIZE])?;
+                file.write_at(page_offset(1)?, &[0; PAGE_SIZE])?;
                 file.sync()?;
                 file
             }
@@ -199,7 +232,7 @@ impl<F: DiskFile> Store<F> {
         };
 
         let root = new_root();
-        file.write_at(offset(FIRST_PAGE_ID)?, &root.encode())?;
+        file.write_at(page_offset(FIRST_PAGE_ID)?, &root.encode())?;
         let first = first_superblock(settings, log);
         write_superblock(&mut file, &first)?;
         let superblock = second_superblock(first);
@@ -207,13 +240,26 @@ impl<F: DiskFile> Store<F> {
         Ok(Self {
             file,
             superblock,
-            tree: Tree::from_pages(FIRST_PAGE_ID, [root]),
+            tree: Tree::new(FIRST_PAGE_ID, cache_frames),
             needs_reopen: false,
         })
     }
 
     /// Otwiera bazę i sprawdza całe drzewo. Zwraca błąd, gdy coś jest uszkodzone.
+    ///
+    /// Drzewo korzysta z cache o [`DEFAULT_CACHE_FRAMES`] ramkach.
     pub fn open<D: Disk<File = F>>(disk: &D) -> Result<Self, StoreError> {
+        Self::open_with_cache(disk, DEFAULT_CACHE_FRAMES)
+    }
+
+    /// Otwiera bazę z cache o podanej liczbie ramek.
+    pub fn open_with_cache<D: Disk<File = F>>(
+        disk: &D,
+        cache_frames: usize,
+    ) -> Result<Self, StoreError> {
+        let Some(cache_frames) = NonZeroUsize::new(cache_frames) else {
+            return Err(StoreError::InvalidCacheSize);
+        };
         let mut file = disk.open(DATA_FILE)?;
         let head = Head::read(&file)?;
         if head.is_unfinished() {
@@ -230,13 +276,19 @@ impl<F: DiskFile> Store<F> {
                 generation: superblock.generation,
             });
         }
-        if head.len < offset(superblock.page_count)? {
+        if head.len < page_offset(superblock.page_count)? {
             return Err(StoreError::FileTooShort {
                 len: head.len,
                 page_count: superblock.page_count,
             });
         }
-        let tree = read_tree(&file, &superblock)?;
+        let tree = Tree::open(
+            &mut file,
+            superblock.root_page_id,
+            superblock.generation,
+            superblock.page_count,
+            cache_frames,
+        )?;
 
         // Poprzedni program mógł zginąć przed `sync` albo dostać z niego błąd. Wtedy
         // ten superblock widać w pliku, choć nie ma go na nośniku, a następny
@@ -266,18 +318,33 @@ impl<F: DiskFile> Store<F> {
             .ok_or(StoreError::GenerationsExhausted)?;
         let old_page_count = self.superblock.page_count;
         // Strony obowiązującej wersji są w drzewie, więc nie trafią do wolnych.
-        let free_ids = (FIRST_PAGE_ID..old_page_count).filter(|id| !self.tree.has_page(*id));
-        let rebuilt = self
-            .tree
-            .rebuild(generation, free_ids.chain(old_page_count..u64::MAX))?;
-
-        let mut page_count = old_page_count;
-        for page in &rebuilt.pages {
-            self.file.write_at(offset(page.page_id)?, &page.encode())?;
-            page_count = page_count.max(page.page_id.saturating_add(1));
+        let free_ids: Vec<u64> = (FIRST_PAGE_ID..old_page_count)
+            .filter(|id| !self.tree.has_page(*id))
+            .collect();
+        let rebuilt = match self.tree.rebuild(
+            &mut self.file,
+            generation,
+            free_ids.into_iter().chain(old_page_count..u64::MAX),
+        ) {
+            Ok(rebuilt) => rebuilt,
+            Err(err) => {
+                self.tree.discard_uncommitted();
+                return Err(err);
+            }
+        };
+        if let Err(err) = self.tree.flush_pages(&mut self.file) {
+            self.tree.discard_uncommitted();
+            return Err(err);
         }
-        self.file.sync()?;
+        if let Err(err) = self.file.sync() {
+            self.tree.discard_uncommitted();
+            return Err(err.into());
+        }
 
+        let max_added = rebuilt.added.iter().copied().max();
+        let page_count = max_added.map_or(old_page_count, |id| {
+            old_page_count.max(id.saturating_add(1))
+        });
         let superblock = Superblock::new(
             generation,
             rebuilt.root,
@@ -288,7 +355,10 @@ impl<F: DiskFile> Store<F> {
             log.wal_id,
         );
         self.needs_reopen = true;
-        write_superblock(&mut self.file, &superblock)?;
+        if let Err(err) = write_superblock(&mut self.file, &superblock) {
+            self.tree.discard_uncommitted();
+            return Err(err);
+        }
         self.needs_reopen = false;
 
         self.superblock = superblock;
@@ -302,8 +372,8 @@ impl<F: DiskFile> Store<F> {
     }
 
     /// Zwraca wartość klucza albo `None`, gdy klucza nie ma.
-    pub fn get(&self, key: &[u8]) -> Result<Option<&[u8]>, TreeError> {
-        self.tree.get(key)
+    pub fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
+        self.tree.get(&mut self.file, key)
     }
 
     /// Wstawia klucz albo nadpisuje jego wartość. Na dysk trafi w checkpoincie.
@@ -316,13 +386,16 @@ impl<F: DiskFile> Store<F> {
     /// Zwraca wpisy z zakresu w kolejności kluczy: kopię klucza i wartość.
     ///
     /// Gdy początek zakresu leży za końcem, wynik jest pusty.
-    pub fn scan<'a>(&'a self, range: impl RangeBounds<&'a [u8]>) -> Result<Scan<'a>, TreeError> {
-        self.tree.scan(range)
+    pub fn scan<'a>(
+        &'a mut self,
+        range: impl RangeBounds<&'a [u8]>,
+    ) -> Result<Scan<'a, F>, StoreError> {
+        self.tree.scan(&mut self.file, range)
     }
 
     /// Sprawdza budowę drzewa z ostatniego checkpointu.
-    pub fn check(&self) -> Result<(), TreeError> {
-        self.tree.check()
+    pub fn check(&mut self) -> Result<(), StoreError> {
+        self.tree.check(&mut self.file)
     }
 }
 
@@ -338,7 +411,7 @@ impl Head {
     fn read(file: &impl DiskFile) -> Result<Self, StoreError> {
         let len = file.len()?;
         let slot = |place: u64| -> Result<Vec<u8>, StoreError> {
-            let start = offset(place)?;
+            let start = page_offset(place)?;
             let available = len.saturating_sub(start).min(PAGE_LEN);
             let mut bytes = vec![0; usize::try_from(available).map_err(io::Error::other)?];
             file.read_exact_at(start, &mut bytes)?;
@@ -428,55 +501,9 @@ fn second_superblock(first: Superblock) -> Superblock {
     }
 }
 
-/// Czyta wszystkie strony, do których prowadzi superblock, i sprawdza drzewo.
-fn read_tree(file: &impl DiskFile, superblock: &Superblock) -> Result<Tree, StoreError> {
-    let Superblock {
-        generation,
-        root_page_id,
-        page_count,
-        ..
-    } = *superblock;
-    let mut pages = HashMap::new();
-    let mut to_read = vec![root_page_id];
-    while let Some(page_id) = to_read.pop() {
-        if pages.contains_key(&page_id) {
-            // Drugą drogę do tej samej strony zgłosi `check`.
-            continue;
-        }
-        if !(FIRST_PAGE_ID..page_count).contains(&page_id) {
-            return Err(StoreError::PageOutOfRange {
-                page_id,
-                page_count,
-            });
-        }
-        let mut bytes = [0; PAGE_SIZE];
-        file.read_exact_at(offset(page_id)?, &mut bytes)?;
-        let page =
-            Page::decode(&bytes).map_err(|cause| StoreError::DamagedPage { page_id, cause })?;
-        if page.page_id != page_id {
-            return Err(StoreError::WrongPage {
-                page_id,
-                found: page.page_id,
-            });
-        }
-        if page.generation > generation {
-            return Err(StoreError::PageNewerThanSuperblock {
-                page_id,
-                page: page.generation,
-                superblock: generation,
-            });
-        }
-        to_read.extend(Tree::children(&page)?);
-        let _none = pages.insert(page_id, page);
-    }
-    let tree = Tree::from_pages(root_page_id, pages.into_values());
-    tree.check()?;
-    Ok(tree)
-}
-
 fn write_superblock(file: &mut impl DiskFile, superblock: &Superblock) -> Result<(), StoreError> {
     let slot = superblock_slot(superblock.generation);
-    file.write_at(offset(slot)?, &superblock.encode())?;
+    file.write_at(page_offset(slot)?, &superblock.encode())?;
     file.sync()?;
     Ok(())
 }
@@ -486,7 +513,7 @@ fn superblock_slot(generation: u64) -> u64 {
 }
 
 /// Pozycja miejsca w pliku.
-fn offset(place: u64) -> Result<u64, StoreError> {
+pub(crate) fn page_offset(place: u64) -> Result<u64, StoreError> {
     place
         .checked_mul(PAGE_LEN)
         .ok_or(StoreError::PageOutOfRange {
@@ -495,16 +522,69 @@ fn offset(place: u64) -> Result<u64, StoreError> {
         })
 }
 
+/// Czyta stronę z pliku i sprawdza jej numer.
+pub(crate) fn read_page(file: &impl DiskFile, page_id: u64) -> Result<Page, StoreError> {
+    let mut bytes = [0; PAGE_SIZE];
+    file.read_exact_at(page_offset(page_id)?, &mut bytes)?;
+    let page = Page::decode(&bytes).map_err(|cause| StoreError::DamagedPage { page_id, cause })?;
+    if page.page_id != page_id {
+        return Err(StoreError::WrongPage {
+            page_id,
+            found: page.page_id,
+        });
+    }
+    Ok(page)
+}
+
+/// Zapisuje stronę pod jej numerem.
+pub(crate) fn write_page(file: &mut impl DiskFile, page: &Page) -> Result<(), StoreError> {
+    let mut bytes = [0; PAGE_SIZE];
+    page.encode_into(&mut bytes);
+    file.write_at(page_offset(page.page_id)?, &bytes)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sim::SimDisk;
 
     #[test]
-    fn check_reports_a_damaged_tree() {
-        let mut store = Store::create(&SimDisk::new(1), Settings::default(), NO_LOG).unwrap();
-        assert_eq!(store.check(), Ok(()));
-        store.tree = Tree::from_pages(9, []);
-        assert_eq!(store.check(), Err(TreeError::MissingPage { page_id: 9 }));
+    fn cache_errors_have_clear_messages_and_mapping() {
+        assert_eq!(
+            StoreError::InvalidCacheSize.to_string(),
+            "cache stron musi mieć co najmniej jedną ramkę"
+        );
+        assert_eq!(
+            StoreError::CacheAllInUse.to_string(),
+            "wszystkie ramki cache są w użyciu"
+        );
+        assert!(matches!(
+            StoreError::from(CacheError::<StoreError>::AllInUse),
+            StoreError::CacheAllInUse
+        ));
+        assert!(matches!(
+            StoreError::from(CacheError::Write(StoreError::InvalidCacheSize)),
+            StoreError::InvalidCacheSize
+        ));
+    }
+
+    #[test]
+    fn check_reports_a_damaged_page_from_disk() {
+        let disk = SimDisk::new(1);
+        let mut store = Store::create(&disk, Settings::default(), NO_LOG).unwrap();
+        disk.corrupt(
+            DATA_FILE,
+            page_offset(FIRST_PAGE_ID).unwrap()
+                ..page_offset(FIRST_PAGE_ID).unwrap().saturating_add(1),
+        )
+        .unwrap();
+        assert!(matches!(
+            store.check(),
+            Err(StoreError::DamagedPage {
+                page_id: FIRST_PAGE_ID,
+                ..
+            })
+        ));
     }
 }

@@ -28,12 +28,12 @@ fn create(disk: &SimDisk) -> Result<Store<SimFile>, StoreError> {
 }
 
 /// Cała zawartość bazy. Limit chroni test przed skanem, który się nie kończy.
-fn contents<F: DiskFile>(store: &Store<F>) -> TestResult<Model> {
+fn contents<F: DiskFile>(store: &mut Store<F>) -> TestResult<Model> {
     store.check()?;
     let mut all = Model::new();
     for entry in store.scan(..)?.take(200_000) {
         let (key, value) = entry?;
-        all.extend([(key, value.to_vec())]);
+        all.extend([(key, value)]);
     }
     Ok(all)
 }
@@ -114,8 +114,15 @@ fn restarted(disk: &SimDisk) -> io::Result<SimDisk> {
 
 /// Baza po dwóch checkpointach, więc z wolnymi stronami i dwoma superblockami w użyciu.
 fn prepared(seed: u64) -> TestResult<(SimDisk, Store<SimFile>, Model)> {
+    prepared_with_cache(seed, crashdb::store::DEFAULT_CACHE_FRAMES)
+}
+
+fn prepared_with_cache(
+    seed: u64,
+    cache_frames: usize,
+) -> TestResult<(SimDisk, Store<SimFile>, Model)> {
     let disk = SimDisk::new(seed);
-    let mut store = create(&disk)?;
+    let mut store = Store::create_with_cache(&disk, Settings::default(), log(0), cache_frames)?;
     let mut model = Model::new();
     change(&mut store, &mut model, 1, 150)?;
     store.checkpoint(log(1))?;
@@ -133,9 +140,9 @@ fn changes_survive_reopening_only_after_a_checkpoint() {
     store.insert(b"bez checkpointu", b"x").unwrap();
     drop(store);
 
-    let store = Store::open(&disk).unwrap();
+    let mut store = Store::open(&disk).unwrap();
     assert_eq!(*store.superblock(), before);
-    assert_eq!(contents(&store).unwrap(), model);
+    assert_eq!(contents(&mut store).unwrap(), model);
     assert_eq!(store.get(b"bez checkpointu").unwrap(), None);
 }
 
@@ -161,7 +168,7 @@ fn checkpoint_without_changes_writes_only_the_superblock() {
     let after = *store.superblock();
     assert_eq!(after.root_page_id, before.root_page_id);
     assert_eq!(after.generation, before.generation + 1);
-    assert_eq!(contents(&Store::open(&disk).unwrap()).unwrap(), model);
+    assert_eq!(contents(&mut Store::open(&disk).unwrap()).unwrap(), model);
 }
 
 /// Usterka na każdej operacji checkpointu, dla wielu ziaren. Zwraca liczbę
@@ -178,11 +185,11 @@ fn fault_during_checkpoint(fault: Fault) -> TestResult<(u32, u32)> {
             let finished = result.is_ok();
             assert_eq!(finished, step == 0, "ziarno {seed}, operacja {step}");
             // Program, który przeżył błąd, dalej widzi wszystkie zmiany.
-            assert_eq!(contents(&store)?, new);
+            assert_eq!(contents(&mut store)?, new);
 
             let disk = restarted(&disk)?;
             let mut store = Store::open(&disk)?;
-            let found = contents(&store)?;
+            let found = contents(&mut store)?;
             if found == new {
                 assert_eq!(store.superblock().checkpoint_tx_id, 3);
                 kept_new = kept_new.saturating_add(1);
@@ -197,7 +204,7 @@ fn fault_during_checkpoint(fault: Fault) -> TestResult<(u32, u32)> {
             let mut model = found;
             change(&mut store, &mut model, 4, 60)?;
             store.checkpoint(log(4))?;
-            assert_eq!(contents(&Store::open(&restarted(&disk)?)?)?, model);
+            assert_eq!(contents(&mut Store::open(&restarted(&disk)?)?)?, model);
         }
     }
     Ok((kept_old, kept_new))
@@ -216,6 +223,56 @@ fn disk_error_during_a_checkpoint_leaves_the_whole_old_or_new_version() {
     assert!(old > 40 && new > 40, "stare: {old}, nowe: {new}");
 }
 
+/// Awaria na każdej operacji checkpointu przy bardzo małym cache. Po starcie
+/// obowiązuje cała stara albo cała nowa wersja.
+fn tiny_cache_fault_during_checkpoint(fault: Fault, cache_frames: usize) -> TestResult<u32> {
+    let mut tried = 0_u32;
+    for seed in 0..5 {
+        let mut steps = Steps::new();
+        while let Some(step) = steps.next() {
+            let (disk, mut store, old) = prepared_with_cache(seed, cache_frames)?;
+            let mut new = old.clone();
+            change(&mut store, &mut new, 3, 40)?;
+            let result = run_step(&disk, &mut steps, step, fault, || store.checkpoint(log(3)))?;
+            let finished = result.is_ok();
+            assert_eq!(
+                finished,
+                step == 0,
+                "ramki {cache_frames}, ziarno {seed}, operacja {step}"
+            );
+            // Po prawdziwej awarii procesu nie ma, więc stan w pamięci sprawdzamy
+            // tylko wtedy, gdy dysk żyje albo checkpoint się udał.
+            if finished || !matches!(fault, Fault::Crash) {
+                assert_eq!(contents(&mut store)?, new);
+            }
+            let disk = restarted(&disk)?;
+            let mut reopened = Store::open_with_cache(&disk, cache_frames)?;
+            let found = contents(&mut reopened)?;
+            if found == new {
+                assert_eq!(reopened.superblock().checkpoint_tx_id, 3);
+            } else {
+                assert_eq!(
+                    found, old,
+                    "ramki {cache_frames}, ziarno {seed}, operacja {step}"
+                );
+                assert!(!finished, "zginął zakończony checkpoint");
+                assert_eq!(reopened.superblock().checkpoint_tx_id, 2);
+            }
+            tried = tried.saturating_add(1);
+        }
+    }
+    Ok(tried)
+}
+
+#[test]
+fn tiny_cache_crash_during_a_checkpoint_leaves_the_whole_old_or_new_version() {
+    assert!(tiny_cache_fault_during_checkpoint(Fault::Crash, 1).unwrap() > 50);
+    assert!(tiny_cache_fault_during_checkpoint(Fault::Crash, 2).unwrap() > 50);
+    assert!(
+        tiny_cache_fault_during_checkpoint(Fault::Error(ErrorKind::StorageFull), 1).unwrap() > 50
+    );
+}
+
 /// Błąd dysku na każdej operacji checkpointu, a potem druga próba bez zamykania bazy.
 fn retry_after_an_error(seed: u64) -> TestResult<(u32, u32)> {
     let (mut retried, mut refused) = (0_u32, 0_u32);
@@ -230,7 +287,7 @@ fn retry_after_an_error(seed: u64) -> TestResult<(u32, u32)> {
         match store.checkpoint(log(4)) {
             Ok(()) => {
                 retried = retried.saturating_add(1);
-                assert_eq!(contents(&Store::open(&restarted(&disk)?)?)?, model);
+                assert_eq!(contents(&mut Store::open(&restarted(&disk)?)?)?, model);
             }
             Err(StoreError::NeedsReopen) => refused = refused.saturating_add(1),
             Err(err) => return Err(err.into()),
@@ -272,14 +329,14 @@ fn reopen_after_doubt(seed: u64, superblock_step: u64) -> TestResult {
         );
 
         let mut store = Store::open(&disk)?;
-        let old = contents(&store)?;
+        let old = contents(&mut store)?;
         let mut new = old.clone();
         change(&mut store, &mut new, 4, 40)?;
         let finished = run_step(&disk, &mut steps, step, Fault::Crash, || {
             store.checkpoint(log(4))
         })?
         .is_ok();
-        let found = contents(&Store::open(&restarted(&disk)?)?)?;
+        let found = contents(&mut Store::open(&restarted(&disk)?)?)?;
         assert!(
             found == new || (found == old && !finished),
             "ziarno {seed}, operacja {step}"
@@ -306,8 +363,8 @@ fn crash_during_opening_changes_nothing() {
             drop(store);
             let opened = run_step(&disk, &mut steps, step, Fault::Crash, || Store::open(&disk));
             assert_eq!(opened.unwrap().is_ok(), step == 0);
-            let store = Store::open(&restarted(&disk).unwrap()).unwrap();
-            assert_eq!(contents(&store).unwrap(), model);
+            let mut store = Store::open(&restarted(&disk).unwrap()).unwrap();
+            assert_eq!(contents(&mut store).unwrap(), model);
         }
     }
 }
@@ -340,7 +397,7 @@ fn fault_during_creation(fault: Fault, crash: bool) -> TestResult<(u32, u32)> {
                 }
                 Err(err) => return Err(format!("ziarno {seed}, operacja {step}: {err}").into()),
             };
-            assert_eq!(contents(&opened?)?, Model::new());
+            assert_eq!(contents(&mut opened?)?, Model::new());
             // Dokończona baza istnieje także po awarii i nie da się jej utworzyć drugi raz.
             let disk = restarted(&disk)?;
             assert_eq!(Store::open(&disk)?.superblock().generation, 2);
@@ -383,10 +440,10 @@ fn interrupt_creation_twice(seed: u64, first_step: u64, fault: Fault) -> TestRes
             Err(StoreError::AlreadyExists) => {}
             Err(err) => return Err(err.into()),
         }
-        let store = Store::open(&restarted(&disk)?)
+        let mut store = Store::open(&restarted(&disk)?)
             .map_err(|err| format!("ziarno {seed}, operacje {first_step} i {step}: {err}"))?;
         assert_eq!(store.superblock().generation, 2);
-        assert_eq!(contents(&store)?, Model::new());
+        assert_eq!(contents(&mut store)?, Model::new());
     }
     Ok(true)
 }
@@ -451,7 +508,7 @@ fn repeated_changes_do_not_grow_the_file_forever() {
     }
     assert_eq!(file.len().unwrap(), len_after_warmup);
     assert_eq!(len_after_warmup, store.superblock().page_count * PAGE);
-    assert_eq!(contents(&Store::open(&disk).unwrap()).unwrap(), model);
+    assert_eq!(contents(&mut Store::open(&disk).unwrap()).unwrap(), model);
 }
 
 /// Psuje po kolei każde miejsce w pliku. Baza odmawia startu albo oddaje pełną wersję.
@@ -468,8 +525,8 @@ fn damaged_page_is_refused_and_a_free_one_does_not_matter() {
         let start = place * PAGE;
         disk.corrupt(DATA_FILE, start + 100..start + 101).unwrap();
         match Store::open(&disk) {
-            Ok(store) if place >= 2 => {
-                assert_eq!(contents(&store).unwrap(), model);
+            Ok(mut store) if place >= 2 => {
+                assert_eq!(contents(&mut store).unwrap(), model);
                 opened += 1;
             }
             // Generacja 4 leży w miejscu 1. Bez niej obowiązuje poprzednia, o ile jej
@@ -682,7 +739,7 @@ fn foreign_or_used_file_is_never_overwritten_by_create() {
         let mut file = disk.create(DATA_FILE).unwrap();
         file.write_at(0, &data).unwrap();
         assert!(matches!(Store::open(&disk), Err(StoreError::Unfinished)));
-        assert_eq!(contents(&create(&disk).unwrap()).unwrap(), Model::new());
+        assert_eq!(contents(&mut create(&disk).unwrap()).unwrap(), Model::new());
     }
 }
 
@@ -750,8 +807,8 @@ fn one_hundred_thousand_keys_survive_reopening_a_real_file() {
     store.checkpoint(log(1)).unwrap();
     drop(store);
 
-    let store = Store::open(&disk).unwrap();
+    let mut store = Store::open(&disk).unwrap();
     assert_eq!(model.len(), 100_000);
-    let same = contents(&store).unwrap() == model;
+    let same = contents(&mut store).unwrap() == model;
     assert!(same, "zawartość po otwarciu jest inna");
 }

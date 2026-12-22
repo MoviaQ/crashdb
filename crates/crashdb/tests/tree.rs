@@ -53,11 +53,8 @@ type Rows = Vec<(Vec<u8>, Vec<u8>)>;
 /// całą pamięć, zamiast dać błąd.
 const MAX_ROWS: usize = 200_000;
 
-fn scan(tree: &Tree, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Rows, TreeError> {
-    tree.scan((start, end))?
-        .take(MAX_ROWS)
-        .map(|entry| entry.map(|(key, value)| (key, value.to_vec())))
-        .collect()
+fn scan(tree: &mut Tree, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Rows, StoreError> {
+    tree.scan((start, end))?.take(MAX_ROWS).collect()
 }
 
 /// Porównuje całą zawartość i budowę drzewa z modelem: najpierw ze zmianami, które
@@ -68,13 +65,19 @@ fn assert_matches(tree: &mut Tree, model: &Model) {
     assert_same_contents(tree, model);
 }
 
-fn assert_same_contents(tree: &Tree, model: &Model) {
-    assert_eq!(tree.check(), Ok(()));
+fn assert_same_contents(tree: &mut Tree, model: &Model) {
+    assert_eq!(tree.check().map_err(|err| err.to_string()), Ok(()));
     for (key, value) in model {
-        assert_eq!(tree.get(key), Ok(Some(value.as_slice())));
+        assert_eq!(
+            tree.get(key).map_err(|err| err.to_string()),
+            Ok(Some(value.clone()))
+        );
     }
     let all: Vec<_> = model.clone().into_iter().collect();
-    assert_eq!(scan(tree, Bound::Unbounded, Bound::Unbounded), Ok(all));
+    assert_eq!(
+        scan(tree, Bound::Unbounded, Bound::Unbounded).map_err(|err| err.to_string()),
+        Ok(all)
+    );
 }
 
 fn random_bound(rng: &mut Rng, key: &[u8]) -> Bound<Vec<u8>> {
@@ -119,11 +122,11 @@ fn insert_overwrites_previous_value() {
     let mut tree = new_tree().unwrap();
     tree.insert(b"cena", b"69").unwrap();
     tree.insert(b"cena", b"49").unwrap();
-    assert_eq!(tree.get(b"cena").unwrap(), Some(b"49".as_slice()));
+    assert_eq!(tree.get(b"cena").unwrap(), Some(b"49".to_vec()));
     assert_eq!(tree.get(b"cen").unwrap(), None);
     assert_eq!(tree.get(b"cena1").unwrap(), None);
     assert_eq!(
-        scan(&tree, Bound::Unbounded, Bound::Unbounded)
+        scan(&mut tree, Bound::Unbounded, Bound::Unbounded)
             .unwrap()
             .len(),
         1
@@ -269,7 +272,7 @@ fn random_operations_match_the_model() {
                 let key = rng.bytes(key_len);
                 assert_eq!(
                     tree.get(&key).unwrap(),
-                    model.get(&key).map(Vec::as_slice),
+                    model.get(&key).cloned(),
                     "ziarno {seed}"
                 );
             }
@@ -288,8 +291,8 @@ fn random_operations_match_the_model() {
                 };
                 let (start, end) = (bound(), bound());
                 assert_eq!(
-                    scan(&tree, as_slice(&start), as_slice(&end)),
-                    Ok(expected_range(&model, &start, &end)),
+                    scan(&mut tree, as_slice(&start), as_slice(&end)).unwrap(),
+                    expected_range(&model, &start, &end),
                     "ziarno {seed}, zakres {start:?}..{end:?}"
                 );
             }
@@ -304,8 +307,8 @@ fn scan_with_reversed_bounds_is_empty() {
         tree.insert(key, b"").unwrap();
     }
     assert_eq!(
-        scan(&tree, Bound::Included(b"c"), Bound::Included(b"a")),
-        Ok(Vec::new())
+        scan(&mut tree, Bound::Included(b"c"), Bound::Included(b"a")).unwrap(),
+        Vec::new()
     );
 }
 
@@ -315,7 +318,7 @@ fn scan_accepts_plain_ranges() {
     for key in [b"a", b"b", b"c"] {
         tree.insert(key, b"").unwrap();
     }
-    let keys = |entries: crashdb::tree::Scan<'_>| {
+    let keys = |entries: crashdb::tree::Scan<'_, SimFile>| {
         entries
             .take(MAX_ROWS)
             .map(|entry| entry.unwrap().0)
