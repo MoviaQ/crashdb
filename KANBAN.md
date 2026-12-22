@@ -73,14 +73,13 @@ Następne w kolejce: CD-008 i CD-010, bo czeka na nie CD-011. CD-011 wymaga też
 
 ## Przegląd
 
-| ID | Zadanie | Właściciel | Dowód |
-|---|---|---|---|
-| CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | Claude Code | [PR #22](https://github.com/MoviaQ/crashdb/pull/22), gałąź `cd-007-usuwanie`, kod: `0a0239e`, `c5c71cc`. `Store::delete`, [decyzja 0015](docs/decisions/0015-strona-wewnetrzna-z-jednym-potomkiem.md) wybrana przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK. Model z usuwaniem do pustej bazy, 600 checkpointów dopisywania i usuwania bez wzrostu pliku, awaria na każdej operacji checkpointu z usuwaniem (20 ziaren). Lokalnie nie sprawdzono: `cargo mutants`, pokrycie, `cargo-deny`, `zizmor` (robi to CI). |
+Brak.
 
 ## Gotowe
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
+| CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | Claude Code | [PR #22](https://github.com/MoviaQ/crashdb/pull/22) (połączony `36cac7d`, 2026-12-22). `Store::delete`, [decyzja 0015](docs/decisions/0015-strona-wewnetrzna-z-jednym-potomkiem.md) wybrana przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK. Model z usuwaniem do pustej bazy, 600 checkpointów dopisywania i usuwania bez wzrostu pliku, awaria na każdej operacji checkpointu z usuwaniem (20 ziaren). W CI na `402d45d`: Linux i „Jakość testów” OK, testy macOS pominięte przez filtr. |
 | CD-000 | Etap 0: decyzje 0001–0011 i dokument projektu | Maciej + Claude Code | [PR #1](https://github.com/MoviaQ/crashdb/pull/1) (połączony `75d7763`). [docs/PROJEKT.md](docs/PROJEKT.md), [docs/decisions/](docs/decisions/). Tylko dokumentacja, kodu jeszcze nie ma. |
 | CD-001 | [Szkielet projektu w Ruście i CI](docs/tasks.md#cd-001) | OpenCode | [PR #2](https://github.com/MoviaQ/crashdb/pull/2) (połączony `abaf258`, 2026-12-21). Workspace `crates/crashdb` i `crates/crashdb-cli`, CI na Ubuntu i macOS, `AGENTS.md`. Sprawdzone na macOS i w CI (Ubuntu i macOS zielone). |
 | CD-002 | [Bramka dyskowa i prawdziwy plik](docs/tasks.md#cd-002) | Antigravity | [PR #3](https://github.com/MoviaQ/crashdb/pull/3) (połączony `7e626f2`, 2026-12-22), gałąź `cd-002-bramka-dyskowa`, head `0908b97`. Cechy `Disk`/`DiskFile`, `RealFs`/`RealFile` (`F_FULLFSYNC` na macOS, trwałe `create` z synchronizacją katalogu) oraz fail-closed `scripts/check-disk-gate.sh` w `scripts/check.sh`. Na CI (`0908b97`): `Reguły`, `Testy` (Ubuntu i macOS) i pokrycie — OK; `cargo mutants` 25 tested: 16 caught, 3 unviable, 6 MISSED (3 macOS-only + 3 `sync` → `Ok(())`; trwałość sprawdza CD-003/CD-017). Nie sprawdzono: `cargo-llvm-cov`/`cargo-mutants` lokalnie, trwałości po zaniku prądu i `F_FULLFSYNC` na różnych systemach plików macOS (CD-017). |
