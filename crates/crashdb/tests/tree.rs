@@ -353,3 +353,87 @@ fn holds_one_hundred_thousand_keys() {
     assert_eq!(model.len(), COUNT);
     assert_matches(&mut tree, &model);
 }
+
+fn delete_both(tree: &mut Tree, model: &mut Model, key: &[u8]) {
+    assert_eq!(tree.delete(key), Ok(()));
+    let _old = model.remove(key);
+}
+
+#[test]
+fn deleted_keys_are_gone_before_and_after_the_checkpoint() {
+    let mut tree = new_tree().unwrap();
+    let mut model = Model::new();
+    for key in [b"a", b"b", b"c"] {
+        insert_both(&mut tree, &mut model, key.to_vec(), b"1".to_vec());
+    }
+    assert_matches(&mut tree, &model);
+
+    delete_both(&mut tree, &mut model, b"b");
+    delete_both(&mut tree, &mut model, b"nie ma");
+    assert_eq!(tree.get(b"b").unwrap(), None);
+    assert_eq!(
+        scan(&mut tree, Bound::Included(b"b"), Bound::Unbounded).unwrap(),
+        vec![(b"c".to_vec(), b"1".to_vec())]
+    );
+    assert_matches(&mut tree, &model);
+    assert_eq!(tree.get(b"b").unwrap(), None);
+
+    // Klucz wstawiony i usunięty przed checkpointem oraz usunięty i wstawiony.
+    insert_both(&mut tree, &mut model, b"d".to_vec(), b"2".to_vec());
+    delete_both(&mut tree, &mut model, b"d");
+    delete_both(&mut tree, &mut model, b"a");
+    insert_both(&mut tree, &mut model, b"a".to_vec(), b"3".to_vec());
+    assert_matches(&mut tree, &model);
+}
+
+#[test]
+fn deleting_a_too_long_key_is_refused() {
+    let mut tree = new_tree().unwrap();
+    assert_eq!(
+        tree.delete(&[b'k'; MAX_KEY_LEN + 1]),
+        Err(TreeError::KeyTooLong {
+            len: MAX_KEY_LEN + 1
+        })
+    );
+}
+
+#[test]
+fn random_deletes_match_the_model_down_to_an_empty_tree() {
+    for seed in 1..=6_u64 {
+        let mut rng = Rng(0x0007_0000_0000_0000 | seed);
+        let mut tree = new_tree().unwrap();
+        let mut model = Model::new();
+        // Długie klucze i duże wartości dają drzewo o kilku poziomach.
+        for _ in 0..3_000 {
+            let prefix_len = [0, MAX_KEY_LEN - 5][rng.below(2)];
+            let mut key = vec![b"amz"[rng.below(3)]; prefix_len];
+            key.extend(format!("{:05}", rng.below(100_000)).bytes());
+            let value = rng.bytes(300);
+            insert_both(&mut tree, &mut model, key, value);
+        }
+        assert_matches(&mut tree, &model);
+        while !model.is_empty() {
+            let keys: Vec<_> = model.keys().cloned().collect();
+            // Ciągły fragment opróżnia całe liście i strony wewnętrzne.
+            let start = rng.below(keys.len());
+            for key in keys.iter().skip(start).take(rng.below(900) + 1) {
+                delete_both(&mut tree, &mut model, key);
+            }
+            for _ in 0..50 {
+                let key = &keys[rng.below(keys.len())];
+                delete_both(&mut tree, &mut model, key);
+            }
+            for _ in 0..20 {
+                let key = rng.bytes(8);
+                let value = rng.bytes(300);
+                if !model.is_empty() && keys.len() > 200 {
+                    insert_both(&mut tree, &mut model, key, value);
+                }
+            }
+            assert_matches(&mut tree, &model);
+        }
+        // Pusta baza działa dalej.
+        insert_both(&mut tree, &mut model, b"nowy".to_vec(), b"1".to_vec());
+        assert_matches(&mut tree, &model);
+    }
+}

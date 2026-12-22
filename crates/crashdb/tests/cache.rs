@@ -100,6 +100,47 @@ fn tiny_cache_matches_model() {
 }
 
 #[test]
+fn tiny_cache_deletes_down_to_empty_and_inserts_again() {
+    for frames in [1, 2] {
+        let disk = SimDisk::new(12);
+        let mut store = Store::create_with_cache(&disk, Settings::default(), LOG, frames).unwrap();
+        let mut model = Model::new();
+        for i in 0..300_u32 {
+            let key = format!("klucz/{i:04}").into_bytes();
+            let value = vec![u8::try_from(i.checked_rem(251).unwrap()).unwrap(); 300];
+            store.insert(&key, &value).unwrap();
+            model.extend([(key, value)]);
+        }
+        store.checkpoint(LOG).unwrap();
+        assert_eq!(contents(&mut store).unwrap(), model);
+
+        for i in (0..300_u32).step_by(2) {
+            let key = format!("klucz/{i:04}").into_bytes();
+            store.delete(&key).unwrap();
+            let _old = model.remove(&key);
+        }
+        store.checkpoint(LOG).unwrap();
+        assert_eq!(contents(&mut store).unwrap(), model, "ramki {frames}");
+
+        let keys: Vec<_> = model.keys().cloned().collect();
+        for key in keys {
+            store.delete(&key).unwrap();
+        }
+        model.clear();
+        store.checkpoint(LOG).unwrap();
+        assert_eq!(contents(&mut store).unwrap(), model, "ramki {frames}");
+        // Po opróżnieniu baza nadal przyjmuje wpisy i wraca po ponownym otwarciu.
+        store.insert(b"nowy", b"1").unwrap();
+        model.extend([(b"nowy".to_vec(), b"1".to_vec())]);
+        store.checkpoint(LOG).unwrap();
+        assert_eq!(contents(&mut store).unwrap(), model, "ramki {frames}");
+        drop(store);
+        let mut reopened = Store::open_with_cache(&disk, frames).unwrap();
+        assert_eq!(contents(&mut reopened).unwrap(), model, "ramki {frames}");
+    }
+}
+
+#[test]
 fn cache_serves_repeated_reads_without_disk_reads() {
     let disk = SimDisk::new(1);
     let mut store = Store::create_with_cache(&disk, Settings::default(), LOG, 2).unwrap();

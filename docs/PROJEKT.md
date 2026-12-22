@@ -159,7 +159,9 @@ Zepsuty znacznik nie blokuje startu, ale baza to zgłasza.
 
 Usunięcie czeka w pamięci jako poprawka, a składanie strony w checkpoincie wyjmuje
 z niej wpis. Znacznik „usunięte” nigdy nie trafia do pliku danych. Gdy strona liścia zrobi się pusta, znika z
-drzewa i wraca do puli wolnych. Stron zapełnionych częściowo nie łączymy.
+drzewa i wraca do puli wolnych. Stron zapełnionych częściowo nie łączymy, więc
+strona wewnętrzna może mieć jednego potomka. Strona główna z jednym potomkiem
+ustępuje mu miejsca ([decyzja 0015](decisions/0015-strona-wewnetrzna-z-jednym-potomkiem.md)).
 
 ## 8. Jak to udowodnimy
 

@@ -59,6 +59,29 @@ fn change<F: DiskFile>(
     Ok(())
 }
 
+/// Dopisuje `added` wpisów na końcu i usuwa najstarsze, aż zostanie `kept`.
+fn append_and_trim<F: DiskFile>(
+    store: &mut Store<F>,
+    model: &mut Model,
+    next: &mut u64,
+    added: u64,
+    kept: usize,
+) -> TestResult {
+    for _ in 0..added {
+        let key = format!("historia/{next:012}").into_bytes();
+        let value = vec![7; 200];
+        store.insert(&key, &value)?;
+        model.extend([(key, value)]);
+        *next = next.saturating_add(1);
+    }
+    while model.len() > kept {
+        if let Some((key, _)) = model.pop_first() {
+            store.delete(&key)?;
+        }
+    }
+    Ok(())
+}
+
 /// Kolejne numery operacji scenariusza, na których ma się zdarzyć usterka.
 ///
 /// Zaczyna od 0, czyli przebiegu bez usterki. Test mierzy w nim liczbę operacji i
@@ -815,4 +838,54 @@ fn one_hundred_thousand_keys_survive_reopening_a_real_file() {
     assert_eq!(model.len(), 100_000);
     let same = contents(&mut store).unwrap() == model;
     assert!(same, "zawartość po otwarciu jest inna");
+}
+
+#[test]
+fn appending_and_trimming_like_history_does_not_grow_the_file() {
+    let disk = SimDisk::new(1);
+    let mut store = create(&disk).unwrap();
+    let mut model = Model::new();
+    let mut next = 0;
+    let file = disk.open(DATA_FILE).unwrap();
+    let mut len_after_warmup = 0;
+    for round in 0..600 {
+        append_and_trim(&mut store, &mut model, &mut next, 40, 2_000).unwrap();
+        store.checkpoint(log(round)).unwrap();
+        if round == 100 {
+            len_after_warmup = file.len().unwrap();
+        }
+    }
+    assert_eq!(file.len().unwrap(), len_after_warmup);
+    let mut reopened = Store::open(&disk).unwrap();
+    assert_eq!(contents(&mut reopened).unwrap(), model);
+}
+
+#[test]
+fn crash_during_a_checkpoint_with_deletes_leaves_the_old_or_new_version() {
+    for seed in 0..20 {
+        let mut steps = Steps::new();
+        while let Some(step) = steps.next() {
+            let disk = SimDisk::new(seed);
+            let mut store = create(&disk).unwrap();
+            let mut old = Model::new();
+            let mut next = 0;
+            append_and_trim(&mut store, &mut old, &mut next, 100, 100).unwrap();
+            store.checkpoint(log(1)).unwrap();
+            let mut new = old.clone();
+            // Znikają całe liście, a na końcu dochodzą nowe.
+            append_and_trim(&mut store, &mut new, &mut next, 30, 40).unwrap();
+            let result = run_step(&disk, &mut steps, step, Fault::Crash, || {
+                store.checkpoint(log(2))
+            })
+            .unwrap();
+            let finished = result.is_ok();
+            assert_eq!(finished, step == 0);
+            let mut reopened = Store::open(&restarted(&disk).unwrap()).unwrap();
+            let found = contents(&mut reopened).unwrap();
+            assert!(
+                found == new || (found == old && !finished),
+                "ziarno {seed}, operacja {step}"
+            );
+        }
+    }
 }

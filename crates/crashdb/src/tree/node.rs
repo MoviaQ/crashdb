@@ -297,7 +297,7 @@ fn write_entries(page: &mut Page, entries: &[Entry<'_>]) -> Option<()> {
     Some(())
 }
 
-/// Najmniejsza liczba wpisów po podziale: strona wewnętrzna musi mieć co najmniej
+/// Najmniejsza liczba wpisów po podziale: strona wewnętrzna dostaje co najmniej
 /// 2 potomków, a liść 1 wpis. Zero zapętliłoby dzielenie.
 fn min_entries(page_type: PageType) -> NonZeroUsize {
     match page_type {

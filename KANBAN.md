@@ -23,13 +23,12 @@ Brak.
 
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
-| CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | 1 | 🟡 Średnie | — |
 | CD-009 | [Decyzja: format zapytań agenta i język nazw](docs/tasks.md#cd-009) | 3 | 🟢 Łatwe | Maciej + AI |
 | CD-010 | [Format dziennika i jego czytanie](docs/tasks.md#cd-010) | 3 | 🟡 Średnie | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 | CD-029 | [Blokada pliku bazy](docs/tasks.md#cd-029) | 3 | 🟡 Średnie | — |
 
-Następne w kolejce: CD-007 i CD-010, bo czeka na nie CD-011. CD-011 wymaga też decyzji CD-009. CD-029 jest potrzebne przed CD-014, a CD-020 może poczekać.
+Następne w kolejce: CD-010, bo czeka na nie CD-011. CD-011 wymaga też decyzji CD-009. CD-029 jest potrzebne przed CD-014, a CD-020 może poczekać.
 
 ## Backlog
 
@@ -75,7 +74,8 @@ Następne w kolejce: CD-007 i CD-010, bo czeka na nie CD-011. CD-011 wymaga też
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
-| CD-008 | [Cache stron](docs/tasks.md#cd-008) | OpenCode | [PR #23](https://github.com/MoviaQ/crashdb/pull/23) (draft), gałąź `cd-008-cache-stron`, kod `565d9f7`. Moduł `cache` (LRU, stała liczba ramek, strona w użyciu chroniona, brudna strona zapisywana przy wypychaniu na nowe miejsce) i drzewo czytające strony przez cache. Lokalnie na macOS: `scripts/check.sh` — OK (testy w debug i release), `scripts/check.sh pokrycie` — 96,64% linii, `scripts/check.sh mutanty` — 102 mutanty: 80 złapanych, 22 nie do zbudowania, 0 pominiętych i 0 przekroczeń czasu; mały cache 1–3 ramki zgodny z modelem, awarie checkpointu przy 1–2 ramkach (10 ziaren) — OK. Nie sprawdzono: Linux i CI (sprawdza CI). |
+| CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | Claude Code | [PR #22](https://github.com/MoviaQ/crashdb/pull/22), gałąź `cd-007-usuwanie`, kod: `0a0239e`, `c5c71cc`. `Store::delete`, [decyzja 0015](docs/decisions/0015-strona-wewnetrzna-z-jednym-potomkiem.md) wybrana przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK. Model z usuwaniem do pustej bazy, 600 checkpointów dopisywania i usuwania bez wzrostu pliku, awaria na każdej operacji checkpointu z usuwaniem (20 ziaren). Lokalnie nie sprawdzono: `cargo mutants`, pokrycie, `cargo-deny`, `zizmor` (robi to CI). |
+| CD-008 | [Cache stron](docs/tasks.md#cd-008) | OpenCode | [PR #23](https://github.com/MoviaQ/crashdb/pull/23), gałąź `cd-008-cache-stron`, kod `565d9f7` scalony z `main` po CD-007. Moduł `cache` (LRU, stała liczba ramek, strona w użyciu chroniona, brudna strona zapisywana przy wypychaniu na nowe miejsce) i drzewo czytające strony przez cache. Lokalnie na macOS: `scripts/check.sh` — OK (testy w debug i release), `scripts/check.sh pokrycie` — 96,64% linii, `scripts/check.sh mutanty` — 102 mutanty: 80 złapanych, 22 nie do zbudowania, 0 pominiętych i 0 przekroczeń czasu; mały cache 1–3 ramki zgodny z modelem (także z usuwaniem do pustej bazy), awarie checkpointu przy 1–2 ramkach (10 ziaren) — OK. Nie sprawdzono: Linux i CI (sprawdza CI). |
 
 ## Gotowe
 
