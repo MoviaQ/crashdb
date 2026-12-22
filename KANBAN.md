@@ -17,9 +17,7 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
-|---|---|---|---|---|
-| CD-027 | [Ścisły warunek separatora w `Tree::check`](docs/tasks.md#cd-027) ([#14](https://github.com/MoviaQ/crashdb/issues/14)) | 1 | 🟢 Łatwe | OpenCode |
+Brak.
 
 ## Gotowe do wzięcia
 
@@ -91,6 +89,7 @@ Następne w kolejce: CD-006. Równolegle można wziąć CD-010. Decyzje CD-009 i
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
 | CD-025 | [Walidacja nazw plików w bramce dyskowej](docs/tasks.md#cd-025) ([#11](https://github.com/MoviaQ/crashdb/issues/11)) | OpenCode | [PR #16](https://github.com/MoviaQ/crashdb/pull/16) (draft), kod `e7a1cd4`. Lokalnie na macOS `scripts/check.sh` — OK, `cargo test -p crashdb --lib rejects_invalid_file_names` — 2 passed, `python3 scripts/check_repo.py` — 0 błędów. Nie sprawdzono: Linux, CI, pokrycie i `cargo mutants` (sprawdza CI). |
+| CD-027 | [Ścisły warunek separatora w `Tree::check`](docs/tasks.md#cd-027) ([#14](https://github.com/MoviaQ/crashdb/issues/14)) | OpenCode | [PR #19](https://github.com/MoviaQ/crashdb/pull/19) (draft), kod `c36bbfe`. Lokalnie na macOS `scripts/check.sh` — OK, `cargo test -p crashdb --lib check_reports_an_internal_separator_equal_to_the_lower_bound` — 1 passed, `python3 scripts/check_repo.py` — 0 błędów. Nie sprawdzono: Linux, CI, pokrycie i `cargo mutants` (sprawdza CI). |
 
 ## Gotowe
 
