@@ -95,7 +95,8 @@ Po każdej serii sprawdzana jest poprawność budowy drzewa. Przechodzi 100 tys.
 
 **Wymagania:** kroki 1–4 i 6 z [sekcji 4](PROJEKT.md#4-checkpoint) (dziennik dojdzie
 w CD-011); kroki 1–2 z [sekcji 5](PROJEKT.md#5-start-po-awarii); tworzenie nowej bazy
-odporne na awarię.
+odporne na awarię; poprawki obok stron i składanie ich raz na checkpoint, z pełnymi
+stronami przy dopisywaniu ([decyzja 0013](decisions/0013-zamrozona-strona-i-poprawki.md), część 2).
 
 **Odbiór:** awaria na każdej operacji dyskowej checkpointu zostawia pełną starą albo
 pełną nową wersję. 100 tys. kluczy przetrwa zamknięcie i otwarcie. Przy powtarzanych

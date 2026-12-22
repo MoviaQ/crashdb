@@ -1,0 +1,322 @@
+use std::collections::BTreeMap;
+use std::ops::Bound;
+
+use crashdb::tree::{MAX_KEY_LEN, MAX_VALUE_LEN, Tree, TreeError};
+
+type Model = BTreeMap<Vec<u8>, Vec<u8>>;
+
+struct Rng(u64);
+
+impl Rng {
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    /// Liczba mniejsza od `limit`, a dla `limit` równego 0 zero.
+    fn below(&mut self, limit: usize) -> usize {
+        let number = usize::from_le_bytes(self.next_u64().to_le_bytes());
+        number.checked_rem(limit).unwrap_or(0)
+    }
+
+    fn bytes(&mut self, len: usize) -> Vec<u8> {
+        (0..len).map(|_| self.next_u64().to_le_bytes()[0]).collect()
+    }
+}
+
+fn insert_both(tree: &mut Tree, model: &mut Model, key: Vec<u8>, value: Vec<u8>) {
+    assert_eq!(tree.insert(&key, &value), Ok(()));
+    model.extend([(key, value)]);
+}
+
+type Rows = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// Więcej wpisów nie ma żaden test. Bez limitu skan, który się nie kończy, zająłby
+/// całą pamięć, zamiast dać błąd.
+const MAX_ROWS: usize = 200_000;
+
+fn scan(tree: &Tree, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Rows, TreeError> {
+    tree.scan((start, end))?
+        .take(MAX_ROWS)
+        .map(|entry| entry.map(|(key, value)| (key, value.to_vec())))
+        .collect()
+}
+
+/// Porównuje całą zawartość i budowę drzewa z modelem.
+fn assert_matches(tree: &Tree, model: &Model) {
+    assert_eq!(tree.check(), Ok(()));
+    for (key, value) in model {
+        assert_eq!(tree.get(key), Ok(Some(value.as_slice())));
+    }
+    let all: Vec<_> = model.clone().into_iter().collect();
+    assert_eq!(scan(tree, Bound::Unbounded, Bound::Unbounded), Ok(all));
+}
+
+fn random_bound(rng: &mut Rng, key: &[u8]) -> Bound<Vec<u8>> {
+    match rng.below(5) {
+        0 => Bound::Unbounded,
+        1 | 2 => Bound::Included(key.to_vec()),
+        _ => Bound::Excluded(key.to_vec()),
+    }
+}
+
+fn expected_range(model: &Model, start: &Bound<Vec<u8>>, end: &Bound<Vec<u8>>) -> Rows {
+    model
+        .iter()
+        .filter(|(key, _)| match start {
+            Bound::Unbounded => true,
+            Bound::Included(start) => *key >= start,
+            Bound::Excluded(start) => *key > start,
+        })
+        .filter(|(key, _)| match end {
+            Bound::Unbounded => true,
+            Bound::Included(end) => *key <= end,
+            Bound::Excluded(end) => *key < end,
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+fn as_slice(bound: &Bound<Vec<u8>>) -> Bound<&[u8]> {
+    bound.as_ref().map(Vec::as_slice)
+}
+
+#[test]
+fn empty_tree_has_no_entries() {
+    let tree = Tree::new();
+    assert_matches(&tree, &Model::new());
+    assert_eq!(tree.get(b"").unwrap(), None);
+    assert_eq!(tree.get(b"klucz").unwrap(), None);
+}
+
+#[test]
+fn insert_overwrites_previous_value() {
+    let mut tree = Tree::new();
+    tree.insert(b"cena", b"69").unwrap();
+    tree.insert(b"cena", b"49").unwrap();
+    assert_eq!(tree.get(b"cena").unwrap(), Some(b"49".as_slice()));
+    assert_eq!(tree.get(b"cen").unwrap(), None);
+    assert_eq!(tree.get(b"cena1").unwrap(), None);
+    assert_eq!(
+        scan(&tree, Bound::Unbounded, Bound::Unbounded)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn empty_key_and_value_are_ordinary_entries() {
+    let mut tree = Tree::new();
+    let mut model = Model::new();
+    for i in 0..2_000_u32 {
+        insert_both(&mut tree, &mut model, i.to_be_bytes().to_vec(), Vec::new());
+    }
+    insert_both(&mut tree, &mut model, Vec::new(), b"pusty klucz".to_vec());
+    assert_matches(&tree, &model);
+}
+
+#[test]
+fn rejects_too_long_key_and_value_without_changing_the_tree() {
+    let mut tree = Tree::new();
+    tree.insert(b"a", b"1").unwrap();
+
+    let key = tree.insert(&[b'k'; MAX_KEY_LEN + 2], b"x").unwrap_err();
+    assert_eq!(key, TreeError::KeyTooLong { len: 130 });
+    assert_eq!(
+        key.to_string(),
+        "klucz ma 130 B, a limit to 128 B (za dużo o 2 B)"
+    );
+
+    let value = tree.insert(b"a", &[b'v'; MAX_VALUE_LEN + 1]).unwrap_err();
+    assert_eq!(value, TreeError::ValueTooLong { len: 1025 });
+    assert_eq!(
+        value.to_string(),
+        "wartość ma 1025 B, a limit to 1024 B (za dużo o 1 B)"
+    );
+
+    let model = Model::from([(b"a".to_vec(), b"1".to_vec())]);
+    assert_matches(&tree, &model);
+}
+
+#[test]
+fn looking_up_a_key_over_the_limit_finds_nothing() {
+    let mut tree = Tree::new();
+    tree.insert(&[b'k'; MAX_KEY_LEN], b"x").unwrap();
+    assert_eq!(tree.get(&[b'k'; MAX_KEY_LEN + 1]).unwrap(), None);
+}
+
+#[test]
+fn accepts_entries_of_maximum_size_in_any_order() {
+    let mut rng = Rng(0x0005_0000_0000_0001);
+    let mut tree = Tree::new();
+    let mut model = Model::new();
+    for _ in 0..500 {
+        let key = rng.bytes(MAX_KEY_LEN);
+        let value = rng.bytes(MAX_VALUE_LEN);
+        insert_both(&mut tree, &mut model, key, value);
+    }
+    assert_matches(&tree, &model);
+}
+
+#[test]
+fn growing_a_value_in_a_full_page_splits_it() {
+    let mut tree = Tree::new();
+    let mut model = Model::new();
+    for i in 0..200_u8 {
+        insert_both(&mut tree, &mut model, vec![i], vec![i; 10]);
+    }
+    for i in 0..200_u8 {
+        insert_both(&mut tree, &mut model, vec![i], vec![i; MAX_VALUE_LEN]);
+    }
+    assert_matches(&tree, &model);
+}
+
+#[test]
+fn ascending_and_descending_order() {
+    for descending in [false, true] {
+        let mut tree = Tree::new();
+        let mut model = Model::new();
+        for i in 0..5_000_u32 {
+            let i = if descending { 4_999 - i } else { i };
+            let key = format!("klucz/{i:05}").into_bytes();
+            insert_both(&mut tree, &mut model, key, i.to_le_bytes().to_vec());
+        }
+        assert_matches(&tree, &model);
+    }
+}
+
+#[test]
+fn keys_with_long_common_prefixes_match_the_model() {
+    for seed in 1..=10_u64 {
+        let mut rng = Rng(0x0005_0000_0013_0000 | seed);
+        let mut tree = Tree::new();
+        let mut model = Model::new();
+        for _ in 0..4 {
+            // Długie, prawie równe klucze dają długie drogowskazy, więc strony
+            // wewnętrzne też się dzielą. Klucze obce psują wspólny początek.
+            for _ in 0..1_500 {
+                let first = b"amz"[rng.below(3)];
+                let prefix_len = [0, 40, MAX_KEY_LEN - 5][rng.below(3)];
+                let mut key = vec![first; prefix_len];
+                key.extend(format!("{:05}", rng.below(100_000)).bytes());
+                let value_len = if rng.below(20) == 0 {
+                    MAX_VALUE_LEN
+                } else {
+                    60
+                };
+                let value = rng.bytes(value_len);
+                insert_both(&mut tree, &mut model, key, value);
+            }
+            let stranger_len = rng.below(MAX_KEY_LEN + 1);
+            for stranger in *b" ~" {
+                let key = vec![stranger; stranger_len];
+                insert_both(&mut tree, &mut model, key, vec![0; MAX_VALUE_LEN]);
+            }
+            assert_matches(&tree, &model);
+        }
+    }
+}
+
+#[test]
+fn random_operations_match_the_model() {
+    for seed in 1..=20_u64 {
+        let mut rng = Rng(0x0005_0000_0000_0000 | seed);
+        let mut tree = Tree::new();
+        let mut model = Model::new();
+        // Krótkie klucze często się powtarzają, więc jest też dużo nadpisań.
+        let max_key = if seed % 2 == 0 { 2 } else { MAX_KEY_LEN };
+        for _series in 0..5 {
+            for _ in 0..200 {
+                let key_len = rng.below(max_key + 1);
+                let key = rng.bytes(key_len);
+                let value_len = match rng.below(4) {
+                    0 => rng.below(MAX_VALUE_LEN + 1),
+                    _ => rng.below(40),
+                };
+                let value = rng.bytes(value_len);
+                insert_both(&mut tree, &mut model, key, value);
+            }
+            assert_matches(&tree, &model);
+
+            for _ in 0..100 {
+                let key_len = rng.below(max_key + 1);
+                let key = rng.bytes(key_len);
+                assert_eq!(
+                    tree.get(&key).unwrap(),
+                    model.get(&key).map(Vec::as_slice),
+                    "ziarno {seed}"
+                );
+            }
+
+            let keys: Vec<_> = model.keys().cloned().collect();
+            for _ in 0..50 {
+                // Połowa granic to istniejące klucze, połowa losowe.
+                let mut bound = || {
+                    let key = if rng.below(2) == 0 {
+                        keys[rng.below(keys.len())].clone()
+                    } else {
+                        let len = rng.below(max_key + 1);
+                        rng.bytes(len)
+                    };
+                    random_bound(&mut rng, &key)
+                };
+                let (start, end) = (bound(), bound());
+                assert_eq!(
+                    scan(&tree, as_slice(&start), as_slice(&end)),
+                    Ok(expected_range(&model, &start, &end)),
+                    "ziarno {seed}, zakres {start:?}..{end:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn scan_with_reversed_bounds_is_empty() {
+    let mut tree = Tree::new();
+    for key in [b"a", b"b", b"c"] {
+        tree.insert(key, b"").unwrap();
+    }
+    assert_eq!(
+        scan(&tree, Bound::Included(b"c"), Bound::Included(b"a")),
+        Ok(Vec::new())
+    );
+}
+
+#[test]
+fn scan_accepts_plain_ranges() {
+    let mut tree = Tree::new();
+    for key in [b"a", b"b", b"c"] {
+        tree.insert(key, b"").unwrap();
+    }
+    let keys = |entries: crashdb::tree::Scan<'_>| {
+        entries
+            .take(MAX_ROWS)
+            .map(|entry| entry.unwrap().0)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(tree.scan(..).unwrap()).len(), 3);
+    let range = b"a".as_slice()..b"c".as_slice();
+    assert_eq!(keys(tree.scan(range).unwrap()), [b"a", b"b"]);
+}
+
+#[test]
+fn holds_one_hundred_thousand_keys() {
+    const COUNT: usize = 100_000;
+    let mut rng = Rng(0x0005_0000_0010_0000);
+    let mut tree = Tree::new();
+    let mut model = Model::new();
+    while model.len() < COUNT {
+        let key = rng.bytes(16);
+        let value_len = rng.below(100);
+        let value = rng.bytes(value_len);
+        insert_both(&mut tree, &mut model, key, value);
+    }
+    assert_eq!(model.len(), COUNT);
+    assert_matches(&tree, &model);
+}
