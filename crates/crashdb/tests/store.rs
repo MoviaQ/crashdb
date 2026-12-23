@@ -483,7 +483,6 @@ fn interrupt_creation_twice(seed: u64, first_step: u64, fault: Fault) -> TestRes
 fn creation_interrupted_twice_can_still_be_finished() {
     for fault in [Fault::Crash, Fault::Error(ErrorKind::Other)] {
         for seed in 0..20 {
-            // Tworzenie to 7 operacji: plik, blokada, strona i dwa superblocki z `sync`.
             for first_step in 1..=7 {
                 assert!(interrupt_creation_twice(seed, first_step, fault).unwrap());
             }

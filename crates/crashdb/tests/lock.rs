@@ -52,7 +52,6 @@ fn sim_file_lock_is_exclusive_idempotent_and_released_on_drop_and_crash() {
     let mut after_crash = restarted.open(DATA_FILE).unwrap();
     assert!(after_crash.try_lock().unwrap());
 
-    // Zamknięcie uchwytu sprzed awarii nie może zwolnić nowej blokady.
     drop(second);
     let mut third = restarted.open(DATA_FILE).unwrap();
     assert!(!third.try_lock().unwrap());
@@ -72,13 +71,11 @@ fn sim_store_rejects_second_open_and_create_without_io_writes() {
     let open_err = Store::open(&disk).unwrap_err();
     assert!(matches!(open_err, StoreError::AlreadyOpen));
     assert_eq!(open_err.to_string(), "baza jest już otwarta");
-    // Tylko open + try_lock, bez odczytu ani zapisu.
     assert_eq!(disk.operations().unwrap() - ops_before_open, 2);
 
     let ops_before_create = disk.operations().unwrap();
     let create_err = Store::create(&disk, Settings::default(), NO_LOG).unwrap_err();
     assert!(matches!(create_err, StoreError::AlreadyOpen));
-    // Tylko create (AlreadyExists) + open + try_lock, bez odczytu ani zapisu.
     assert_eq!(disk.operations().unwrap() - ops_before_create, 3);
 
     drop(store);
@@ -112,7 +109,6 @@ fn sim_store_releases_lock_after_crash_and_propagates_lock_error() {
     drop(store);
     drop(reopened);
 
-    // Błąd z try_lock przy otwarciu wraca jako StoreError::Io.
     let next_op = restarted.operations().unwrap().saturating_add(2);
     restarted
         .inject(next_op, Fault::Error(ErrorKind::PermissionDenied))
@@ -122,7 +118,6 @@ fn sim_store_releases_lock_after_crash_and_propagates_lock_error() {
     };
     assert_eq!(err.kind(), ErrorKind::PermissionDenied);
 
-    // Błąd z try_lock przy tworzeniu nowego pliku wraca jako StoreError::Io.
     let fresh = SimDisk::new(2);
     fresh
         .inject(2, Fault::Error(ErrorKind::PermissionDenied))
