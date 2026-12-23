@@ -232,7 +232,7 @@ Wyszły przy składaniu decyzji w całość. Zatwierdzone 2026-12-21 jako decyzj
 
 ## 10. Co może poczekać
 
-- Kiedy robić checkpoint (np. po ilu MB dziennika): etap 3, na podstawie pomiaru.
+- Kiedy robić checkpoint: po 4 MiB dziennika ([decyzja 0017](decisions/0017-checkpoint-and-journal-lifecycle.md)).
 - React czy czysty JavaScript: przed odtwarzaczem.
 
 Żadna z tych spraw nie blokuje udawanego dysku, od którego zaczynamy.

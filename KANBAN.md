@@ -23,11 +23,10 @@ Brak.
 
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
-| CD-011 | [Transakcje: cel, warunek, limity, odtwarzanie](docs/tasks.md#cd-011) | 3 | 🔴 Trudne | — |
 | CD-030 | [Przetłumaczenie repozytorium na angielski](docs/tasks.md#cd-030) | 3 | 🟡 Średnie | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 
-Następne w kolejce: CD-011 (CD-009 rozstrzygnięte) i CD-030 (po CD-029). CD-020 może poczekać.
+Następne w kolejce: CD-030 (po CD-029). CD-020 może poczekać.
 
 ## Backlog
 
@@ -71,7 +70,9 @@ Następne w kolejce: CD-011 (CD-009 rozstrzygnięte) i CD-030 (po CD-029). CD-02
 
 ## Przegląd
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-011 | [Transakcje: cel, warunek, limity, odtwarzanie](docs/tasks.md#cd-011) | Claude Code | [PR #30](https://github.com/MoviaQ/crashdb/pull/30) (gałąź `cd-011-transakcje`, kod na head PR). Moduł `db` i testy `crates/crashdb/tests/db.rs`; [decyzja 0017](docs/decisions/0017-checkpoint-and-journal-lifecycle.md) zatwierdzona przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK; `scripts/check.sh mutanty` — 74 mutanty: 61 złapanych, 13 nie do zbudowania, 0 pominiętych. Znana luka do CD-012: uszkodzony dziennik (np. jeden zepsuty bajt) przy otwarciu jest po cichu ucinany i potwierdzone transakcje giną. Nie sprawdzono: czas checkpointu na Linuksie. |
 
 ## Gotowe
 

@@ -187,6 +187,10 @@ dziennika; reguła P i R z [sekcji 5](PROJEKT.md#5-start-po-awarii).
 **Odbiór:** każdy wiersz tabeli z sekcji 5 ma test. Zwykła awaria nigdy nie
 powoduje odmowy startu. Zepsuty nowszy superblock po skróceniu dziennika powoduje.
 
+**Z przeglądu CD-011:** dziennik jest dziś wczytywany do pamięci w całości, więc
+bardzo powiększony, uszkodzony plik może wyczerpać pamięć. Czytać go po kawałku i
+ograniczyć liczbę zmian zbieranych przed `Commit` do limitu transakcji.
+
 ## CD-013
 
 **Historia celów** · 🟡 Średnie · po CD-011
