@@ -19,7 +19,22 @@ def tracked(root: Path, pattern: str) -> list[Path]:
 
 
 def prose(path: Path) -> str:
-    return re.sub(r"^(```|~~~).*?^\1", "", path.read_text(), flags=re.M | re.S)
+    text = path.read_text()
+    # Strip fenced code blocks: 3+ backticks or tildes, with matching closer.
+    text = re.sub(r"^(`{3,}|~{3,}).*?^\1\s*$", "", text, flags=re.M | re.S)
+    # Strip indented code blocks (4+ spaces or a tab at line start).
+    lines = text.split("\n")
+    result = []
+    in_indented = False
+    for line in lines:
+        if line.startswith("    ") or line.startswith("\t"):
+            in_indented = True
+            continue
+        if in_indented and line.strip() == "":
+            continue
+        in_indented = False
+        result.append(line)
+    return "\n".join(result)
 
 
 def anchors(path: Path) -> set[str]:

@@ -69,6 +69,35 @@ class CheckRepoTest(unittest.TestCase):
             ["a/Cargo.toml: missing `[lints] workspace = true`"],
         )
 
+    def test_prose_strips_fenced_code(self) -> None:
+        self.write("a.md", "# Title\n```rust\n[link](missing.rs)\n```\n[ok](target.md)\n")
+        self.write("target.md", "# Target\n")
+        errors = check_repo.check_links(self.root)
+        self.assertEqual([e for e in errors if e.startswith("a.md")], [])
+
+    def test_prose_strips_long_fences(self) -> None:
+        self.write("a.md", "# Title\n````markdown\n[link](missing.md)\n````\n[ok](target.md)\n")
+        self.write("target.md", "# Target\n")
+        errors = check_repo.check_links(self.root)
+        self.assertEqual([e for e in errors if e.startswith("a.md")], [])
+
+    def test_prose_strips_tilde_fences(self) -> None:
+        self.write("a.md", "# Title\n~~~rust\n[link](missing.rs)\n~~~\n[ok](target.md)\n")
+        self.write("target.md", "# Target\n")
+        errors = check_repo.check_links(self.root)
+        self.assertEqual([e for e in errors if e.startswith("a.md")], [])
+
+    def test_prose_strips_indented_code(self) -> None:
+        self.write("a.md", "# Title\n\n    [link](missing.rs)\n\n[ok](target.md)\n")
+        self.write("target.md", "# Target\n")
+        errors = check_repo.check_links(self.root)
+        self.assertEqual([e for e in errors if e.startswith("a.md")], [])
+
+    def test_prose_keeps_links_after_code(self) -> None:
+        self.write("a.md", "```rust\ncode\n```\n\n    indented\n\n[real](missing.md)\n")
+        errors = check_repo.check_links(self.root)
+        self.assertEqual(len([e for e in errors if e.startswith("a.md")]), 1)
+
     def test_skipped_tests(self) -> None:
         for attr in ["#[ignore]", '#[ignore = "slow"]', "#[\n    ignore\n]", "#[cfg_attr(unix, ignore)]", "#[test] #[ignore]"]:
             with self.subTest(attr=attr):

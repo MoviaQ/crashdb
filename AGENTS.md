@@ -19,7 +19,9 @@ status: [KANBAN.md](KANBAN.md) (kept in Polish) and cards in [docs/tasks.md](doc
 - Changing a guarantee or the on-disk format requires a new decision in
   `docs/decisions/` approved by Maciej.
 - The engine reaches the disk only through the disk gate (from CD-002). Outside
-  the gate do not use `std::fs` or any other file calls.
+  the gate do not use `std::fs` or any other file calls. This rule applies to
+  the engine source in `crates/crashdb/src`; tests and examples may use
+  `std::fs` directly because they set up real-file scenarios.
 - When finished, write the evidence into `KANBAN.md`: commands, result and commit.
   Also write what was not checked.
 - When code and `docs/PROJEKT.md` disagree, stop and report it.

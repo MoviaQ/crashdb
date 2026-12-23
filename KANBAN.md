@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
+|---|---|---|---|---|
+| CD-035 | [Uszczelnienie skryptów i CI](docs/tasks.md#cd-035) ([#51](https://github.com/MoviaQ/crashdb/issues/51), [#52](https://github.com/MoviaQ/crashdb/issues/52), [#53](https://github.com/MoviaQ/crashdb/issues/53)) | 4 | 🟢 Łatwe | Mistral Vibe |
 
 ## Gotowe do wzięcia
 
@@ -28,7 +30,6 @@ Brak.
 | CD-031 | [Poprawność bazy, mark i dysku](docs/tasks.md#cd-031) ([#38](https://github.com/MoviaQ/crashdb/issues/38), [#39](https://github.com/MoviaQ/crashdb/issues/39), [#40](https://github.com/MoviaQ/crashdb/issues/40), [#41](https://github.com/MoviaQ/crashdb/issues/41)) | 4 | 🔴 Trudne | — |
 | CD-032 | [Weryfikacja drzewa/store i koszt checkpointu](docs/tasks.md#cd-032) ([#42](https://github.com/MoviaQ/crashdb/issues/42), [#43](https://github.com/MoviaQ/crashdb/issues/43)) | 4 | 🟡 Średnie | — |
 | CD-033 | [Poprawność protokołu CLI i testy](docs/tasks.md#cd-033) ([#44](https://github.com/MoviaQ/crashdb/issues/44), [#45](https://github.com/MoviaQ/crashdb/issues/45), [#46](https://github.com/MoviaQ/crashdb/issues/46), [#47](https://github.com/MoviaQ/crashdb/issues/47), [#50](https://github.com/MoviaQ/crashdb/issues/50), [#55](https://github.com/MoviaQ/crashdb/issues/55)) | 4 | 🟡 Średnie | — |
-| CD-035 | [Uszczelnienie skryptów i CI](docs/tasks.md#cd-035) ([#51](https://github.com/MoviaQ/crashdb/issues/51), [#52](https://github.com/MoviaQ/crashdb/issues/52), [#53](https://github.com/MoviaQ/crashdb/issues/53)) | 4 | 🟢 Łatwe | — |
 
 Następne w kolejce: CD-015, CD-020; paczki z przeglądu CD-031, CD-032, CD-033 i CD-035 są niezależne i gotowe do wzięcia od razu.
 
