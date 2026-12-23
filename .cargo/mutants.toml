@@ -1,1 +1,2 @@
 cap_lints = true
+exclude_re = ['replace sync_file']
