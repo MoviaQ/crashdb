@@ -24,9 +24,10 @@ Brak.
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
 | CD-011 | [Transakcje: cel, warunek, limity, odtwarzanie](docs/tasks.md#cd-011) | 3 | 🔴 Trudne | — |
+| CD-030 | [Przetłumaczenie repozytorium na angielski](docs/tasks.md#cd-030) | 3 | 🟡 Średnie | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 
-Następne w kolejce: CD-011 można brać (CD-009 jest rozstrzygnięte). CD-020 może poczekać.
+Następne w kolejce: CD-011 (CD-009 rozstrzygnięte) i CD-030 (po CD-029). CD-020 może poczekać.
 
 ## Backlog
 
@@ -37,7 +38,6 @@ Następne w kolejce: CD-011 można brać (CD-009 jest rozstrzygnięte). CD-020 m
 | CD-012 | [Znacznik potwierdzenia i odmowa startu](docs/tasks.md#cd-012) | 🔴 Trudne | CD-011 |
 | CD-013 | [Historia celów](docs/tasks.md#cd-013) | 🟡 Średnie | CD-011 |
 | CD-014 | [Program w terminalu (CLI)](docs/tasks.md#cd-014) | 🟡 Średnie | CD-012, CD-013, CD-029 |
-| CD-030 | [Przetłumaczenie repozytorium na angielski](docs/tasks.md#cd-030) | 🟡 Średnie | CD-029 |
 
 ### Etap 4: dowody
 
@@ -71,14 +71,13 @@ Następne w kolejce: CD-011 można brać (CD-009 jest rozstrzygnięte). CD-020 m
 
 ## Przegląd
 
-| ID | Zadanie | Właściciel | Dowód |
-|---|---|---|---|
-| CD-029 | [Blokada pliku bazy](docs/tasks.md#cd-029) | Antigravity | [PR #27](https://github.com/MoviaQ/crashdb/pull/27) (gałąź `cd-029-blokada-pliku`, kod `0d1b79b`). `DiskFile::try_lock` w bramce dyskowej (`RealFile` na `File::try_lock`, `SimFile` ze zwalnianiem przy `Drop` i awarii), blokada w `Store::create_with_cache` i `Store::open_with_cache` przed pierwszym odczytem/zapisem, błąd `StoreError::AlreadyOpen`. Testy `crates/crashdb/tests/lock.rs` (udawany dysk, prawdziwy plik, drugi proces + `kill -9`) oraz poprawki w `crates/crashdb/tests/store.rs`. Lokalnie na macOS: `scripts/check.sh` OK (fmt, clippy, doc, testy debug i release). Przegląd `peer-pr-review` (OpenCode, runda 1/3): PASS (`0d1b79b`), `cargo mutants --in-diff`: 10 caught / 4 unviable. CI na `0d1b79b`: Reguły, Testy (Ubuntu i macOS) — OK; Jakość testów w toku. |
+Brak.
 
 ## Gotowe
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
+| CD-029 | [Blokada pliku bazy](docs/tasks.md#cd-029) | Antigravity | [PR #27](https://github.com/MoviaQ/crashdb/pull/27) (połączony `66beae9`, 2026-12-23), gałąź `cd-029-blokada-pliku`. `DiskFile::try_lock` w bramce dyskowej (`RealFile` na `File::try_lock`, `SimFile` ze zwalnianiem przy `Drop` i awarii), blokada w `Store::create_with_cache` i `Store::open_with_cache` przed pierwszym odczytem/zapisem, błąd `StoreError::AlreadyOpen`. Testy `crates/crashdb/tests/lock.rs` (udawany dysk, prawdziwy plik, drugi proces + `kill -9`) oraz poprawki w `crates/crashdb/tests/store.rs`. Lokalnie na macOS: `scripts/check.sh` OK (fmt, clippy, doc, testy debug i release). Przegląd `peer-pr-review` (OpenCode, runda 1/3): PASS (`0d1b79b`), `cargo mutants --in-diff`: 10 caught / 4 unviable. W CI na `8b0f669`: `Reguły`, `Testy (ubuntu-latest)`, `Testy (macos-latest)`, `Jakość testów` i `CI OK` — zielone. |
 | CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | Claude Code | [PR #22](https://github.com/MoviaQ/crashdb/pull/22) (połączony `36cac7d`, 2026-12-22). `Store::delete`, [decyzja 0015](docs/decisions/0015-strona-wewnetrzna-z-jednym-potomkiem.md) wybrana przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK. Model z usuwaniem do pustej bazy, 600 checkpointów dopisywania i usuwania bez wzrostu pliku, awaria na każdej operacji checkpointu z usuwaniem (20 ziaren). W CI na `402d45d`: Linux i „Jakość testów” OK, testy macOS pominięte przez filtr. |
 | CD-008 | [Cache stron](docs/tasks.md#cd-008) | OpenCode | [PR #23](https://github.com/MoviaQ/crashdb/pull/23) (połączony `4d1ce2e`, 2026-12-22), gałąź `cd-008-cache-stron`, kod `565d9f7` scalony z `main` po CD-007. Moduł `cache` (LRU, stała liczba ramek, strona w użyciu chroniona, brudna strona zapisywana przy wypychaniu na nowe miejsce) i drzewo czytające strony przez cache. Lokalnie na macOS: `scripts/check.sh` — OK (testy w debug i release), `scripts/check.sh pokrycie` — 96,64% linii, `scripts/check.sh mutanty` — 102 mutanty: 80 złapanych, 22 nie do zbudowania, 0 pominiętych i 0 przekroczeń czasu; mały cache 1–3 ramki zgodny z modelem (także z usuwaniem do pustej bazy), awarie checkpointu przy 1–2 ramkach (10 ziaren) — OK. Nie sprawdzono: Linux i CI (sprawdza CI). |
 | CD-010 | [Format dziennika i jego czytanie](docs/tasks.md#cd-010) | OpenCode | [PR #24](https://github.com/MoviaQ/crashdb/pull/24) (połączony `454e3e9`, 2026-12-22), kod `45fe29d`, gałąź `cd-010-dziennik`. Moduł `wal` (`Record`, `RecordBody`, `encode`, `decode_record`, `read`, `read_bytes`) i testy w `crates/crashdb/tests/wal.rs`. Lokalnie na macOS: `scripts/check.sh` (kod i testy w debug i release) — OK, `cargo test -p crashdb --test wal` — 20 passed, `cargo clippy --workspace --all-targets --all-features -- -D warnings` — OK. Testy: wszystkie typy i limity, każdy pojedynczy bit, ucięcie na każdym bajcie, skan po uszkodzeniu, rekordy ukryte w wartości (także przy prawdziwej pozycji i po uszkodzeniu), LSN `u64::MAX`. Przegląd: PASS (`1813eb2`), po rundzie bezpieczeństwa poprawiono powtórzony LSN `u64::MAX` (`09f779a`), a po `cargo mutants` w CI dodano test stałych i komunikatów błędów (`45fe29d`). Nie sprawdzono: Linux, pokrycie `cargo llvm-cov` i `cargo mutants` (sprawdza CI). Decyzja [0016](docs/decisions/0016-format-dziennika.md) zatwierdzona przez Macieja. |
@@ -111,3 +110,4 @@ Następne w kolejce: CD-011 można brać (CD-009 jest rozstrzygnięte). CD-020 m
 - 2026-12-23: Zaktualizowano README i porządek tablicy po scaleniu CD-007, CD-008 i CD-010.
 - 2026-12-23: Maciej zatwierdził decyzję 0012 (CD-009). CD-011 ma spełniony warunek startu. Doszła karta CD-030 (tłumaczenie na angielski).
 - 2026-12-23: Antigravity ukończył CD-029 ([PR #27](https://github.com/MoviaQ/crashdb/pull/27), `0d1b79b`); `peer-pr-review` PASS, przeniesiono do „Przegląd”.
+- 2026-12-23: Połączono CD-029 ([PR #27](https://github.com/MoviaQ/crashdb/pull/27), `66beae9`); przeniesiono CD-029 do „Gotowe” i CD-030 do „Gotowe do wzięcia”.
