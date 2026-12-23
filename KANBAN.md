@@ -17,9 +17,7 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
-|---|---|---|---|---|
-| CD-017 | [Ubijanie procesu na prawdziwym pliku](docs/tasks.md#cd-017) | 4 | 🟡 Średnie | Mistral Vibe |
+Brak.
 
 ## Gotowe do wzięcia
 
@@ -66,7 +64,9 @@ Następne w kolejce: CD-015, CD-020.
 
 ## Przegląd
 
-*(pusty)*
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-017 | [Ubijanie procesu na prawdziwym pliku](docs/tasks.md#cd-017) | Mistral Vibe | [PR #36](https://github.com/MoviaQ/crashdb/pull/36), gałąź `cd-017-kill`, commit `a7f267f`. Testy w `crates/crashdb-cli/tests/kill.rs`: `kill_during_write_never_leaves_partial_state` (50 zabitych procesów CLI z `kill -9` w losowych momentach, weryfikacja braku połowicznego stanu) i `confirmed_transactions_survive_kill` (20 zatwierdzonych transakcji przetrwało zabicie procesu). Lokalnie na macOS: `scripts/check.sh` OK. Nie sprawdzono: Linux i CI, pokrycie, mutanty. Test nie sprawdza zaniku zasilania — tylko zakończenie procesu. |
 
 ## Gotowe
 
@@ -116,3 +116,4 @@ Następne w kolejce: CD-015, CD-020.
 - 2026-12-23: OpenCode przejął CD-030 i przetłumaczył repozytorium na angielski (`c1e03f3`); KANBAN.md zostaje po polsku, reports/ usunięte. Scalono jako PR #34 (`78373bf`).
 - 2026-12-23: Mistral Vibe ukończył CD-014 (gałąź `cd-014-cli`, commit `d244989`): program `crashdb-cli` z komendami create, żądaniami JSON, check i settings. `scripts/check.sh` OK lokalnie na macOS. Przeniesiono do „Przegląd”. CD-015 przeniesiono do „Gotowe do wzięcia”.
 - 2026-12-23: `peer-pr-review` dla CD-014 (PR #35): 4 rundy, PASS na `68961b9`. Poprawiono: ścisła walidacja JSON, duplikaty kluczy (w tym escapowane), UTF-8 `not_text`, ISO-8601 czas, JSON błędy, komentarze.
+- 2026-12-23: Scalono CD-014 (PR #35, `ed4fb75`); przeniesiono do „Gotowe”. Mistral Vibe przejął CD-017 (kill -9 na prawdziwym pliku).
