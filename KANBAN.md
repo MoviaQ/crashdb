@@ -9,7 +9,7 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 ## Zasady przejmowania
 
 1. Przed edycją sprawdź `git status` i tę tablicę.
-2. Weź zadanie z „Gotowe do wzięcia": wpisz właściciela (`Claude Code`, `OpenCode`, `Maciej`) i przenieś do „W toku”. Zapisz to przed zmianami w kodzie.
+2. Weź zadanie z „Gotowe do wzięcia”: wpisz właściciela (`Claude Code`, `OpenCode`, `Maciej`) i przenieś do „W toku”. Zapisz to przed zmianami w kodzie.
 3. Jedno zadanie ma jednego właściciela i kończy się jednym PR. Nie cofaj cudzych zmian.
 4. Zmiana gwarancji albo formatu na dysku wymaga nowej decyzji zatwierdzonej przez Macieja. Nie zmieniaj ich po cichu w kodzie.
 5. Przy ukończeniu wpisz dowód: komendę, wynik, commit. „Przegląd” oznacza, że autor skończył, ale odbiór jeszcze trwa.
@@ -67,13 +67,13 @@ Następne w kolejce: CD-015, CD-020.
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
-| CD-030 | [Przetłumaczenie repozytorium na angielski](docs/tasks.md#cd-030) | OpenCode | [PR #34](https://github.com/MoviaQ/crashdb/pull/34) (połączony `78373bf`). Przetłumaczone: README, `AGENTS.md`, `docs/PLAN.md`, `docs/PROJEKT.md`, karty `docs/tasks.md`, decyzje 0001–0019 z angielskimi nazwami plików, komunikaty błędów, opisy pakietów, nazwy i komunikaty testów, skrypty oraz CI. `KANBAN.md` zostaje po polsku. Lokalnie na macOS: `scripts/check.sh` — OK. Nie sprawdzono: Linux, CI, `scripts/check.sh environment`, pokrycie i mutanty. |
 | CD-014 | [Program w terminalu (CLI)](docs/tasks.md#cd-014) | Mistral Vibe | [PR #35](https://github.com/MoviaQ/crashdb/pull/35), gałąź `cd-014-cli`, head `68961b9`. Program `crashdb-cli` z komendami: `create`, żądania JSON (`get`, `put`, `delete`, `scan`, `history` — format z decyzji 0012), `check`, `settings`. Dodano API `Database::set_settings` i `Store::set_settings`. Testy w `crates/crashdb-cli/tests/cli.rs` (19 testów). `peer-pr-review` (OpenCode, rundy 1–4): PASS na `68961b9`. Lokalnie na macOS: `scripts/check.sh` OK. Nie sprawdzono: Linux i CI, pokrycie, mutanty, ręczny test instrukcji przez Macieja. |
 
 ## Gotowe
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
+| CD-030 | [Przetłumaczenie repozytorium na angielski](docs/tasks.md#cd-030) | OpenCode | [PR #34](https://github.com/MoviaQ/crashdb/pull/34) (połączony `78373bf`). Przetłumaczone: README, `AGENTS.md`, `docs/PLAN.md`, `docs/PROJEKT.md`, karty `docs/tasks.md`, decyzje 0001–0019 z angielskimi nazwami plików, komunikaty błędów, opisy pakietów, nazwy i komunikaty testów, skrypty oraz CI. `KANBAN.md` zostaje po polsku. Lokalnie na macOS: `scripts/check.sh` — OK. Nie sprawdzono: Linux, CI, `scripts/check.sh environment`, pokrycie i mutanty. |
 | CD-013 | [Historia celów](docs/tasks.md#cd-013) | OpenCode | [PR #32](https://github.com/MoviaQ/crashdb/pull/32) (połączony `9132920`). Moduł `history` i testy `crates/crashdb/tests/history.rs`; [decyzja 0019](docs/decisions/0019-history-entry-format.md) zatwierdzona przez Macieja. `peer-pr-review` (OpenCode, rundy 1–4): PASS na `c1cc55a`. Lokalnie na macOS: `scripts/check.sh` OK (debug i release), `scripts/check.sh pokrycie` — 96,13% linii, `scripts/check.sh mutanty` — 89 mutantów: 81 złapanych, 8 nie do zbudowania, 0 pominiętych. Nie sprawdzono: Linux i CI. |
 | CD-012 | [Znacznik potwierdzenia i odmowa startu](docs/tasks.md#cd-012) | Claude Code | [PR #33](https://github.com/MoviaQ/crashdb/pull/33) (połączony `b4fbc63`). Moduł `mark`, `DiskFile::sync_soon`, czytanie dziennika po kawałku, testy `crates/crashdb/tests/mark.rs`; [decyzja 0018](docs/decisions/0018-confirmation-mark-format.md) zatwierdzona przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK; `scripts/check.sh mutants` — 116 mutantów: 101 złapanych, 15 nie do zbudowania, 0 pominiętych. Nie sprawdzono: Linux i pokrycie (sprawdza CI), trwałość po prawdziwym zaniku prądu. |
 | CD-011 | [Transakcje: cel, warunek, limity, odtwarzanie](docs/tasks.md#cd-011) | Claude Code | [PR #30](https://github.com/MoviaQ/crashdb/pull/30) (połączony `bee4afe`, gałąź `cd-011-transakcje`). Moduł `db` i testy `crates/crashdb/tests/db.rs`; [decyzja 0017](docs/decisions/0017-checkpoint-and-journal-lifecycle.md) zatwierdzona przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK; `scripts/check.sh mutanty` — 74 mutanty: 61 złapanych, 13 nie do zbudowania, 0 pominiętych. Znana luka do CD-012: uszkodzony dziennik (np. jeden zepsuty bajt) przy otwarciu jest po cichu ucinany i potwierdzone transakcje giną. Nie sprawdzono: czas checkpointu na Linuksie. |
