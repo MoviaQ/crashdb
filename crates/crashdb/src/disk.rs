@@ -58,6 +58,8 @@ pub trait DiskFile {
     fn is_empty(&self) -> io::Result<bool> {
         Ok(self.len()? == 0)
     }
+
+    fn try_lock(&mut self) -> io::Result<bool>;
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +143,14 @@ impl DiskFile for RealFile {
 
     fn len(&self) -> io::Result<u64> {
         Ok(self.file.metadata()?.len())
+    }
+
+    fn try_lock(&mut self) -> io::Result<bool> {
+        match self.file.try_lock() {
+            Ok(()) => Ok(true),
+            Err(fs::TryLockError::WouldBlock) => Ok(false),
+            Err(fs::TryLockError::Error(err)) => Err(err),
+        }
     }
 }
 
@@ -413,6 +423,10 @@ mod tests {
         fn len(&self) -> io::Result<u64> {
             u64::try_from(self.data.len())
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        }
+
+        fn try_lock(&mut self) -> io::Result<bool> {
+            Err(io::Error::from(io::ErrorKind::Unsupported))
         }
     }
 
