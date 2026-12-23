@@ -423,3 +423,17 @@ poddrzewa ma być zgłaszana od razu, a nie dopiero na pustym liściu
 **Odbiór:** drugie otwarcie i drugie utworzenie są odrzucane na udawanym dysku i na
 prawdziwym pliku, także z osobnego procesu. Po zamknięciu bazy i po `kill -9` baza
 otwiera się od razu. Testy działają na Linuksie i macOS.
+
+## CD-030
+
+**Przetłumaczenie repozytorium na angielski** · 🟡 Średnie · po CD-029
+
+**Po co:** projekt jest międzynarodowy
+([decyzja 0012](decisions/0012-agent-request-format.md)).
+
+**Wymagania:** README, dokumenty, `AGENTS.md`, tablica i karty, komentarze,
+komunikaty błędów, opisy pakietów, nazwy i komunikaty testów, skrypty i CI.
+Bez zmian w działaniu i formacie na dysku.
+
+**Odbiór:** `scripts/check.sh` przechodzi, a wyszukanie polskich liter i przegląd
+nie znajdują polskiego tekstu. `reports/` można usunąć albo przetłumaczyć.

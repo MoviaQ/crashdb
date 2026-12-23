@@ -23,11 +23,11 @@ Brak.
 
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
-| CD-009 | [Decyzja: format zapytań agenta i język nazw](docs/tasks.md#cd-009) | 3 | 🟢 Łatwe | Maciej + AI |
+| CD-011 | [Transakcje: cel, warunek, limity, odtwarzanie](docs/tasks.md#cd-011) | 3 | 🔴 Trudne | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 | CD-029 | [Blokada pliku bazy](docs/tasks.md#cd-029) | 3 | 🟡 Średnie | — |
 
-Następne w kolejce: CD-029 (można brać od razu) i decyzja CD-009 (Maciej + AI), bo blokuje CD-011. CD-020 może poczekać.
+Następne w kolejce: CD-029 (można brać od razu). CD-011 można brać (CD-009 jest rozstrzygnięte). CD-020 może poczekać.
 
 ## Backlog
 
@@ -35,10 +35,10 @@ Następne w kolejce: CD-029 (można brać od razu) i decyzja CD-009 (Maciej + AI
 
 | ID | Zadanie (1 PR) | Trudność | Warunek startu |
 |---|---|---|---|
-| CD-011 | [Transakcje: cel, warunek, limity, odtwarzanie](docs/tasks.md#cd-011) | 🔴 Trudne | CD-007, CD-008, CD-009, CD-010 |
 | CD-012 | [Znacznik potwierdzenia i odmowa startu](docs/tasks.md#cd-012) | 🔴 Trudne | CD-011 |
 | CD-013 | [Historia celów](docs/tasks.md#cd-013) | 🟡 Średnie | CD-011 |
 | CD-014 | [Program w terminalu (CLI)](docs/tasks.md#cd-014) | 🟡 Średnie | CD-012, CD-013, CD-029 |
+| CD-030 | [Przetłumaczenie repozytorium na angielski](docs/tasks.md#cd-030) | 🟡 Średnie | CD-029 |
 
 ### Etap 4: dowody
 
@@ -65,6 +65,7 @@ Następne w kolejce: CD-029 (można brać od razu) i decyzja CD-009 (Maciej + AI
 
 ## Wersja 2 (poza MVP)
 
+- Dane binarne w JSON, np. `value_base64` ([decyzja 0012](docs/decisions/0012-agent-request-format.md)).
 - Budżet odpowiedzi dla agenta ([decyzja 0004](docs/decisions/0004-cel-i-warunek-w-mvp.md)).
 - Tryb podglądu z odnogami ([decyzja 0004](docs/decisions/0004-cel-i-warunek-w-mvp.md)).
 - Wartości „przed → po” w historii ([decyzja 0006](docs/decisions/0006-historia-celow-w-bazie.md)).
@@ -80,6 +81,7 @@ Brak.
 | CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | Claude Code | [PR #22](https://github.com/MoviaQ/crashdb/pull/22) (połączony `36cac7d`, 2026-12-22). `Store::delete`, [decyzja 0015](docs/decisions/0015-strona-wewnetrzna-z-jednym-potomkiem.md) wybrana przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK. Model z usuwaniem do pustej bazy, 600 checkpointów dopisywania i usuwania bez wzrostu pliku, awaria na każdej operacji checkpointu z usuwaniem (20 ziaren). W CI na `402d45d`: Linux i „Jakość testów” OK, testy macOS pominięte przez filtr. |
 | CD-008 | [Cache stron](docs/tasks.md#cd-008) | OpenCode | [PR #23](https://github.com/MoviaQ/crashdb/pull/23) (połączony `4d1ce2e`, 2026-12-22), gałąź `cd-008-cache-stron`, kod `565d9f7` scalony z `main` po CD-007. Moduł `cache` (LRU, stała liczba ramek, strona w użyciu chroniona, brudna strona zapisywana przy wypychaniu na nowe miejsce) i drzewo czytające strony przez cache. Lokalnie na macOS: `scripts/check.sh` — OK (testy w debug i release), `scripts/check.sh pokrycie` — 96,64% linii, `scripts/check.sh mutanty` — 102 mutanty: 80 złapanych, 22 nie do zbudowania, 0 pominiętych i 0 przekroczeń czasu; mały cache 1–3 ramki zgodny z modelem (także z usuwaniem do pustej bazy), awarie checkpointu przy 1–2 ramkach (10 ziaren) — OK. Nie sprawdzono: Linux i CI (sprawdza CI). |
 | CD-010 | [Format dziennika i jego czytanie](docs/tasks.md#cd-010) | OpenCode | [PR #24](https://github.com/MoviaQ/crashdb/pull/24) (połączony `454e3e9`, 2026-12-22), kod `45fe29d`, gałąź `cd-010-dziennik`. Moduł `wal` (`Record`, `RecordBody`, `encode`, `decode_record`, `read`, `read_bytes`) i testy w `crates/crashdb/tests/wal.rs`. Lokalnie na macOS: `scripts/check.sh` (kod i testy w debug i release) — OK, `cargo test -p crashdb --test wal` — 20 passed, `cargo clippy --workspace --all-targets --all-features -- -D warnings` — OK. Testy: wszystkie typy i limity, każdy pojedynczy bit, ucięcie na każdym bajcie, skan po uszkodzeniu, rekordy ukryte w wartości (także przy prawdziwej pozycji i po uszkodzeniu), LSN `u64::MAX`. Przegląd: PASS (`1813eb2`), po rundzie bezpieczeństwa poprawiono powtórzony LSN `u64::MAX` (`09f779a`), a po `cargo mutants` w CI dodano test stałych i komunikatów błędów (`45fe29d`). Nie sprawdzono: Linux, pokrycie `cargo llvm-cov` i `cargo mutants` (sprawdza CI). Decyzja [0016](docs/decisions/0016-format-dziennika.md) zatwierdzona przez Macieja. |
+| CD-009 | [Decyzja: format zapytań agenta i język nazw](docs/tasks.md#cd-009) | Claude Code + Maciej | [Decyzja 0012](docs/decisions/0012-agent-request-format.md) zatwierdzona przez Macieja 2026-12-23. Tylko dokumentacja, kodu i testów nie zmieniano. |
 | CD-000 | Etap 0: decyzje 0001–0011 i dokument projektu | Maciej + Claude Code | [PR #1](https://github.com/MoviaQ/crashdb/pull/1) (połączony `75d7763`). [docs/PROJEKT.md](docs/PROJEKT.md), [docs/decisions/](docs/decisions/). Tylko dokumentacja, kodu jeszcze nie ma. |
 | CD-001 | [Szkielet projektu w Ruście i CI](docs/tasks.md#cd-001) | OpenCode | [PR #2](https://github.com/MoviaQ/crashdb/pull/2) (połączony `abaf258`, 2026-12-21). Workspace `crates/crashdb` i `crates/crashdb-cli`, CI na Ubuntu i macOS, `AGENTS.md`. Sprawdzone na macOS i w CI (Ubuntu i macOS zielone). |
 | CD-002 | [Bramka dyskowa i prawdziwy plik](docs/tasks.md#cd-002) | Antigravity | [PR #3](https://github.com/MoviaQ/crashdb/pull/3) (połączony `7e626f2`, 2026-12-22), gałąź `cd-002-bramka-dyskowa`, head `0908b97`. Cechy `Disk`/`DiskFile`, `RealFs`/`RealFile` (`F_FULLFSYNC` na macOS, trwałe `create` z synchronizacją katalogu) oraz fail-closed `scripts/check-disk-gate.sh` w `scripts/check.sh`. Na CI (`0908b97`): `Reguły`, `Testy` (Ubuntu i macOS) i pokrycie — OK; `cargo mutants` 25 tested: 16 caught, 3 unviable, 6 MISSED (3 macOS-only + 3 `sync` → `Ok(())`; trwałość sprawdza CD-003/CD-017). Nie sprawdzono: `cargo-llvm-cov`/`cargo-mutants` lokalnie, trwałości po zaniku prądu i `F_FULLFSYNC` na różnych systemach plików macOS (CD-017). |
@@ -106,3 +108,4 @@ Brak.
 - 2026-12-22: CD-025 (PR #16, `7ebadf6`), CD-026 (PR #18, `90cf7b3`), CD-027 (PR #19, `56888b2`) i CD-028 (PR #20, `04c55de`) są połączone z `main`; przeniesiono je do „Gotowe”.
 - 2026-12-22: Połączono CD-007 (PR #22, `36cac7d`), CD-008 (PR #23, `4d1ce2e`) i CD-010 (PR #24, `454e3e9`); przeniesiono je do „Gotowe”.
 - 2026-12-23: Zaktualizowano README i porządek tablicy po scaleniu CD-007, CD-008 i CD-010.
+- 2026-12-23: Maciej zatwierdził decyzję 0012 (CD-009). CD-011 ma spełniony warunek startu. Doszła karta CD-030 (tłumaczenie na angielski).

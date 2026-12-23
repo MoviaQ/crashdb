@@ -7,6 +7,8 @@ oraz karty w [docs/tasks.md](docs/tasks.md).
 
 ## Zasady
 
+- Nowy kod, komentarze, komunikaty i dokumenty pisz po angielsku
+  ([decyzja 0012](docs/decisions/0012-agent-request-format.md)).
 - Przeczytaj `docs/PROJEKT.md` i kartę zadania, zanim zmienisz kod.
 - Jedno zadanie ma jednego właściciela i kończy się jednym PR. Przejmij zadanie
   w `KANBAN.md` (wpisz właściciela i przenieś do „W toku”), zanim zaczniesz kod.
