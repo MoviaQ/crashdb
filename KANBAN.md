@@ -17,9 +17,13 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
-|---|---|---|---|---|
-| CD-035 | [Uszczelnienie skryptów i CI](docs/tasks.md#cd-035) ([#51](https://github.com/MoviaQ/crashdb/issues/51), [#52](https://github.com/MoviaQ/crashdb/issues/52), [#53](https://github.com/MoviaQ/crashdb/issues/53)) | 4 | 🟢 Łatwe | Mistral Vibe |
+Brak.
+
+## Przegląd
+
+| ID | Zadanie (1 PR) | Właściciel | Dowód |
+|---|---|---|---|
+| CD-035 | [Uszczelnienie skryptów i CI](docs/tasks.md#cd-035) ([#51](https://github.com/MoviaQ/crashdb/issues/51), [#52](https://github.com/MoviaQ/crashdb/issues/52), [#53](https://github.com/MoviaQ/crashdb/issues/53)) | Mistral Vibe | [PR #61](https://github.com/MoviaQ/crashdb/pull/61), head `d430352`. `check-disk-gate.sh` fail-closed (missing/empty dir, no .rs, missing disk.rs), separacja find/sort, testy negatywne. Filtr macOS w CI rozszerzony o `crates/**/tests/.*` i `crates/crashdb-cli/src/.*`, `set -euo pipefail` w kroku decyzyjnym. Fix wycieku mktemp w `check.sh` (RETURN→EXIT trap), poprawiony parser `prose()` w `check_repo.py` (indented code, dłuższe fence'e), testy jednostkowe. Doprecyzowano zakres reguły w AGENTS.md. Lokalnie: `scripts/check.sh code` OK, testy skryptów OK. Nie sprawdzono: pełne `scripts/check.sh` (flaky test kill), CI. |
 
 ## Gotowe do wzięcia
 
