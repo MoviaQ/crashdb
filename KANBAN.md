@@ -66,7 +66,7 @@ Następne w kolejce: CD-015, CD-020.
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
-| CD-017 | [Ubijanie procesu na prawdziwym pliku](docs/tasks.md#cd-017) | Mistral Vibe | [PR #36](https://github.com/MoviaQ/crashdb/pull/36), gałąź `cd-017-kill`, commit `a7f267f`. Testy w `crates/crashdb-cli/tests/kill.rs`: `kill_during_write_never_leaves_partial_state` (50 zabitych procesów CLI z `kill -9` w losowych momentach, weryfikacja braku połowicznego stanu) i `confirmed_transactions_survive_kill` (20 zatwierdzonych transakcji przetrwało zabicie procesu). Lokalnie na macOS: `scripts/check.sh` OK. Nie sprawdzono: Linux i CI, pokrycie, mutanty. Test nie sprawdza zaniku zasilania — tylko zakończenie procesu. |
+| CD-017 | [Ubijanie procesu na prawdziwym pliku](docs/tasks.md#cd-017) | Mistral Vibe | [PR #36](https://github.com/MoviaQ/crashdb/pull/36), gałąź `cd-017-kill`, head `c41a057`. Testy w `crates/crashdb-cli/tests/kill.rs`: `kill_during_write_never_leaves_partial_state` (probe zmierza czas zapisu, 6 iteracji z kill -9 w ułamkach zmierzonego czasu 0.2x–1.2x, weryfikacja braku połowicznego stanu i modelu potwierdzonych transakcji) i `confirmed_transactions_survive_kills` (5 zatwierdzonych transakcji, zabicia procesów zapisu w ułamkach zmierzonego czasu, weryfikacja przetrwania). Lokalnie na macOS: `scripts/check.sh` OK. Nie sprawdzono: Linux i CI, pokrycie, mutanty. Test nie sprawdza zaniku zasilania — tylko zakończenie procesu. |
 
 ## Gotowe
 
