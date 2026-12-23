@@ -39,7 +39,9 @@ A failed sync of the mark stops writes, like a failed journal sync.
 ### Missing or damaged mark
 
 Opening does not fail. The database reports it to the caller and writes a new
-mark, also for databases created before this decision.
+mark, also for databases created before this decision. The same holds for one
+slot that cannot be read; when no slot is readable, opening fails with the disk
+error.
 
 ## Rejected
 

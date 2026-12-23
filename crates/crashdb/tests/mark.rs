@@ -408,7 +408,13 @@ fn a_mark_that_cannot_be_opened_is_not_treated_as_missing() {
         )
         .unwrap();
         match Database::open(&disk) {
-            Ok(db) => assert_eq!(db.mark_problem(), None, "step {step}"),
+            Ok(db) => assert!(
+                matches!(
+                    db.mark_problem(),
+                    None | Some(MarkProblem::Unreadable(ErrorKind::PermissionDenied))
+                ),
+                "step {step}"
+            ),
             Err(DbError::Io(err)) => {
                 assert_eq!(err.kind(), ErrorKind::PermissionDenied, "step {step}");
             }

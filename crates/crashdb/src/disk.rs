@@ -2,7 +2,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -165,9 +165,10 @@ impl Flusher {
                             break;
                         }
                     }
-                    if let Err(err) = sync()
-                        && let Ok(mut slot) = report.lock()
-                    {
+                    let Ok(mut slot) = report.lock() else {
+                        break;
+                    };
+                    if let Err(err) = sync() {
                         *slot = Some(err);
                     }
                 }
@@ -179,12 +180,20 @@ impl Flusher {
         })
     }
 
-    fn check(&self) -> io::Result<()> {
+    fn alone(&self, sync: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         let mut failure = self
             .failure
             .lock()
             .map_err(|err| io::Error::other(err.to_string()))?;
-        failure.take().map_or(Ok(()), Err)
+        failure.take().map_or_else(sync, Err)
+    }
+
+    fn check(&self) -> io::Result<()> {
+        match self.failure.try_lock() {
+            Ok(mut failure) => failure.take().map_or(Ok(()), Err),
+            Err(TryLockError::WouldBlock) => Ok(()),
+            Err(err @ TryLockError::Poisoned(_)) => Err(io::Error::other(err.to_string())),
+        }
     }
 
     fn request(&self) -> io::Result<()> {
@@ -222,10 +231,10 @@ impl DiskFile for RealFile {
     }
 
     fn sync(&mut self) -> io::Result<()> {
-        if let Some(flusher) = &self.flusher {
-            flusher.check()?;
+        match &self.flusher {
+            Some(flusher) => flusher.alone(|| sync_file(&self.file)),
+            None => sync_file(&self.file),
         }
-        sync_file(&self.file)
     }
 
     fn sync_soon(&mut self) -> io::Result<()> {
@@ -403,6 +412,33 @@ mod tests {
             assert!(Instant::now() < deadline);
             thread::yield_now();
         }
+    }
+
+    #[test]
+    fn a_direct_sync_waits_for_the_background_one_and_reports_its_failure() {
+        let (started, running) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let flusher = Flusher::start(Duration::ZERO, move || {
+            started.send(()).map_err(io::Error::other)?;
+            let outcome = released.recv_timeout(Duration::from_secs(10));
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{outcome:?}"),
+            ))
+        })
+        .unwrap();
+        flusher.request().unwrap();
+        running.recv_timeout(Duration::from_secs(10)).unwrap();
+        let asked = Instant::now();
+        flusher.request().unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(5));
+        let unblocker = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            release.send(()).unwrap();
+        });
+        let err = flusher.alone(|| Ok(())).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        unblocker.join().unwrap();
     }
 
     #[test]

@@ -16,6 +16,7 @@ const SLOT_BYTES: u64 = 20;
 pub enum MarkProblem {
     Missing,
     Damaged,
+    Unreadable(ErrorKind),
 }
 
 #[derive(Debug)]
@@ -57,22 +58,23 @@ impl<F: DiskFile> Mark<F> {
             Err(err) => return Err(err),
         };
         let len = file.len()?;
-        let mut slots = [None; SLOT_OFFSETS.len()];
-        for (slot, offset) in slots.iter_mut().zip(SLOT_OFFSETS) {
-            let mut bytes = [0; SLOT_LEN];
-            if offset.saturating_add(SLOT_BYTES) <= len {
-                file.read_exact_at(offset, &mut bytes)?;
-                *slot = decode(&bytes);
-            }
-        }
-        let [first, second] = slots;
+        let [first_offset, second_offset] = SLOT_OFFSETS;
+        let first = read_slot(&file, first_offset, len);
+        let second = read_slot(&file, second_offset, len);
+        let (first, second, unreadable) = match (first, second) {
+            (Ok(first), Ok(second)) => (first, second, None),
+            (Err(err), Ok(second @ Some(_))) => (None, second, Some(err.kind())),
+            (Ok(first @ Some(_)), Err(err)) => (first, None, Some(err.kind())),
+            (Err(err), _) | (_, Err(err)) => return Err(err),
+        };
+        let damaged = (first.is_none() || second.is_none()).then_some(MarkProblem::Damaged);
         Ok(Loaded {
             mark: Some(Mark {
                 file,
                 next_slot: usize::from(first > second),
             }),
             confirmed_through: first.max(second).unwrap_or(0),
-            problem: slots.contains(&None).then_some(MarkProblem::Damaged),
+            problem: unreadable.map(MarkProblem::Unreadable).or(damaged),
         })
     }
 
@@ -93,6 +95,15 @@ impl<F: DiskFile> Mark<F> {
         self.next_slot ^= 1;
         Ok(())
     }
+}
+
+fn read_slot(file: &impl DiskFile, offset: u64, len: u64) -> io::Result<Option<u64>> {
+    if offset.saturating_add(SLOT_BYTES) > len {
+        return Ok(None);
+    }
+    let mut bytes = [0; SLOT_LEN];
+    file.read_exact_at(offset, &mut bytes)?;
+    Ok(decode(&bytes))
 }
 
 fn encode(confirmed_through: u64) -> [u8; SLOT_LEN] {
@@ -118,7 +129,7 @@ fn decode(bytes: &[u8; SLOT_LEN]) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::{SimDisk, SimFile};
+    use crate::sim::{Fault, SimDisk, SimFile};
 
     fn values(disk: &SimDisk) -> [Option<u64>; 2] {
         let file = disk.open(MARK_FILE).unwrap();
@@ -136,6 +147,41 @@ mod tests {
         }
         file.sync().unwrap();
         Mark::load(disk).unwrap().mark.unwrap()
+    }
+
+    #[test]
+    fn one_unreadable_slot_does_not_block_and_keeps_its_cause() {
+        for failing in 0..2 {
+            let disk = SimDisk::new(1);
+            drop(holding(&disk, [3, 4]));
+            let first_read = disk.operations().unwrap().saturating_add(3);
+            disk.inject(
+                first_read.saturating_add(failing),
+                Fault::Error(ErrorKind::PermissionDenied),
+            )
+            .unwrap();
+            let loaded = Mark::load(&disk).unwrap();
+            assert_eq!(
+                loaded.problem,
+                Some(MarkProblem::Unreadable(ErrorKind::PermissionDenied))
+            );
+            assert_eq!(loaded.confirmed_through, if failing == 0 { 4 } else { 3 });
+        }
+    }
+
+    #[test]
+    fn a_mark_with_no_readable_slot_is_an_error() {
+        let disk = SimDisk::new(1);
+        drop(holding(&disk, [3, 4]));
+        let first_read = disk.operations().unwrap().saturating_add(3);
+        for read in [first_read, first_read.saturating_add(1)] {
+            disk.inject(read, Fault::Error(ErrorKind::PermissionDenied))
+                .unwrap();
+        }
+        assert_eq!(
+            Mark::load(&disk).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
     }
 
     #[test]

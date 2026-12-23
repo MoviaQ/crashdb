@@ -341,9 +341,9 @@ impl<F: DiskFile> Recovery<F> {
 
 #[derive(Debug)]
 pub struct Database<F> {
+    mark: Mark<F>,
     store: Store<F>,
     journal: F,
-    mark: Mark<F>,
     mark_problem: Option<MarkProblem>,
     journal_len: u64,
     checkpoint_bytes: u64,
