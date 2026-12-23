@@ -8,10 +8,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::disk::{Disk, DiskFile};
 use crate::format::{Settings, Superblock, WAL_ID_LEN};
+use crate::mark::{MARK_FILE, Mark, MarkProblem};
 use crate::store::{DEFAULT_CACHE_FRAMES, LogPosition, Store, StoreError};
 use crate::tree::{MAX_KEY_LEN, MAX_VALUE_LEN, Scan};
 use crate::wal::{
-    self, MAX_GOAL_BYTES, MAX_GOAL_CHARS, MAX_TX_CHANGES, Record, RecordBody, WAL_FILE, WalError,
+    self, Found, MAX_GOAL_BYTES, MAX_GOAL_CHARS, MAX_TX_CHANGES, Record, RecordBody, WAL_FILE,
+    WalError,
 };
 
 pub const DEFAULT_CHECKPOINT_BYTES: u64 = 4_194_304;
@@ -157,6 +159,10 @@ pub enum DbError {
     CommitUnknown(io::Error),
     AlreadyExists,
     MissingJournal,
+    ConfirmedDataLost {
+        recovered: u64,
+        confirmed: u64,
+    },
     InconsistentJournal {
         lsn: u64,
     },
@@ -215,6 +221,14 @@ impl fmt::Display for DbError {
             ),
             Self::AlreadyExists => write!(f, "the database already exists"),
             Self::MissingJournal => write!(f, "the journal {WAL_FILE} is missing"),
+            Self::ConfirmedDataLost {
+                recovered,
+                confirmed,
+            } => write!(
+                f,
+                "confirmed data is lost: transactions {} to {confirmed} cannot be recovered. The database was not opened.",
+                recovered.saturating_add(1)
+            ),
             Self::InconsistentJournal { lsn } => {
                 write!(f, "the journal is inconsistent at record {lsn}")
             }
@@ -258,10 +272,79 @@ impl From<WalError> for DbError {
     }
 }
 
+struct Recovery<F> {
+    store: Store<F>,
+    last_tx: u64,
+    last_lsn: u64,
+    confirmed: u64,
+}
+
+impl<F: DiskFile> Recovery<F> {
+    fn replay(&mut self, journal: &F, journal_id: &[u8; WAL_ID_LEN]) -> Result<(), DbError> {
+        let mut expected_lsn = self.last_lsn.checked_add(1);
+        let mut open: Option<(u64, Vec<RecordBody>)> = None;
+        wal::scan(journal, journal_id, |found| {
+            let Record { lsn, tx_id, body } = match found {
+                Found::Next(record) => record,
+                Found::AfterDamage(found) => {
+                    self.confirm(&found.record.body);
+                    return Ok(());
+                }
+                Found::Damage(_) => return Ok(()),
+            };
+            self.confirm(&body);
+            let inconsistent = || DbError::InconsistentJournal { lsn };
+            if expected_lsn != Some(lsn) {
+                return Err(inconsistent());
+            }
+            expected_lsn = lsn.checked_add(1);
+            match (body, &mut open) {
+                (RecordBody::Begin { .. }, None) if self.last_tx.checked_add(1) == Some(tx_id) => {
+                    open = Some((tx_id, Vec::new()));
+                }
+                (
+                    change @ (RecordBody::Put { .. } | RecordBody::Delete { .. }),
+                    Some((tx, changes)),
+                ) if *tx == tx_id && changes.len() < MAX_TX_CHANGES => changes.push(change),
+                (RecordBody::Commit { change_count, .. }, Some((tx, changes)))
+                    if *tx == tx_id && usize::try_from(change_count) == Ok(changes.len()) =>
+                {
+                    for change in changes.drain(..) {
+                        match change {
+                            RecordBody::Put { key, value } => self.store.insert(&key, &value),
+                            RecordBody::Delete { key } => self.store.delete(&key),
+                            RecordBody::Begin { .. } | RecordBody::Commit { .. } => {
+                                return Err(inconsistent());
+                            }
+                        }
+                        .map_err(StoreError::from)?;
+                    }
+                    open = None;
+                    self.last_tx = tx_id;
+                    self.last_lsn = lsn;
+                }
+                _ => return Err(inconsistent()),
+            }
+            Ok(())
+        })
+    }
+
+    fn confirm(&mut self, body: &RecordBody) {
+        if let RecordBody::Begin {
+            confirmed_through, ..
+        } = body
+        {
+            self.confirmed = self.confirmed.max(*confirmed_through);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Database<F> {
+    mark: Mark<F>,
     store: Store<F>,
     journal: F,
+    mark_problem: Option<MarkProblem>,
     journal_len: u64,
     checkpoint_bytes: u64,
     last_tx: u64,
@@ -279,10 +362,12 @@ impl<F: DiskFile> Database<F> {
         settings: Settings,
         options: Options,
     ) -> Result<Self, DbError> {
-        match disk.open(WAL_FILE) {
-            Ok(_) => return Err(DbError::AlreadyExists),
-            Err(err) if err.kind() == ErrorKind::NotFound => {}
-            Err(err) => return Err(err.into()),
+        for name in [WAL_FILE, MARK_FILE] {
+            match disk.open(name) {
+                Ok(_) => return Err(DbError::AlreadyExists),
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
         }
         let log = LogPosition {
             tx_id: 0,
@@ -290,9 +375,12 @@ impl<F: DiskFile> Database<F> {
             wal_id: new_journal_id(),
         };
         let store = Store::create_with_cache(disk, settings, log, options.cache_frames)?;
+        let journal = disk.create(WAL_FILE)?;
         Ok(Self {
             store,
-            journal: disk.create(WAL_FILE)?,
+            journal,
+            mark: Mark::create(disk, 0)?,
+            mark_problem: None,
             journal_len: 0,
             checkpoint_bytes: options.checkpoint_bytes,
             last_tx: 0,
@@ -316,58 +404,40 @@ impl<F: DiskFile> Database<F> {
             Err(err) if err.kind() == ErrorKind::NotFound => return Err(DbError::MissingJournal),
             Err(err) => return Err(err.into()),
         };
-        let mut db = Self {
+        let loaded = Mark::load(disk)?;
+        let mut recovery = Recovery {
             store,
-            journal,
-            journal_len: 0,
-            checkpoint_bytes: options.checkpoint_bytes,
             last_tx: superblock.checkpoint_tx_id,
             last_lsn: superblock.checkpoint_lsn,
+            confirmed: loaded.confirmed_through,
+        };
+        recovery.replay(&journal, &superblock.wal_id)?;
+        if recovery.confirmed > recovery.last_tx {
+            return Err(DbError::ConfirmedDataLost {
+                recovered: recovery.last_tx,
+                confirmed: recovery.confirmed,
+            });
+        }
+        let mark = match loaded.mark {
+            Some(mark) => mark,
+            None => Mark::create(disk, superblock.checkpoint_tx_id)?,
+        };
+        let mut db = Self {
+            store: recovery.store,
+            journal,
+            mark,
+            mark_problem: loaded.problem,
+            journal_len: 0,
+            checkpoint_bytes: options.checkpoint_bytes,
+            last_tx: recovery.last_tx,
+            last_lsn: recovery.last_lsn,
             read_only: false,
         };
-        db.replay(&superblock.wal_id)?;
         db.checkpoint()?;
-        Ok(db)
-    }
-
-    fn replay(&mut self, journal_id: &[u8; WAL_ID_LEN]) -> Result<(), DbError> {
-        let mut expected_lsn = self.last_lsn.checked_add(1);
-        let mut open: Option<(u64, Vec<RecordBody>)> = None;
-        for Record { lsn, tx_id, body } in wal::read(&self.journal, journal_id)?.records {
-            let inconsistent = || DbError::InconsistentJournal { lsn };
-            if expected_lsn != Some(lsn) {
-                return Err(inconsistent());
-            }
-            expected_lsn = lsn.checked_add(1);
-            match (body, &mut open) {
-                (RecordBody::Begin { .. }, None) if self.last_tx.checked_add(1) == Some(tx_id) => {
-                    open = Some((tx_id, Vec::new()));
-                }
-                (
-                    change @ (RecordBody::Put { .. } | RecordBody::Delete { .. }),
-                    Some((tx, changes)),
-                ) if *tx == tx_id => changes.push(change),
-                (RecordBody::Commit { change_count, .. }, Some((tx, changes)))
-                    if *tx == tx_id && usize::try_from(change_count) == Ok(changes.len()) =>
-                {
-                    for change in changes.drain(..) {
-                        match change {
-                            RecordBody::Put { key, value } => self.store.insert(&key, &value),
-                            RecordBody::Delete { key } => self.store.delete(&key),
-                            RecordBody::Begin { .. } | RecordBody::Commit { .. } => {
-                                return Err(inconsistent());
-                            }
-                        }
-                        .map_err(StoreError::from)?;
-                    }
-                    open = None;
-                    self.last_tx = tx_id;
-                    self.last_lsn = lsn;
-                }
-                _ => return Err(inconsistent()),
-            }
+        if db.mark_problem.is_some() {
+            db.mark.secure(db.last_tx)?;
         }
-        Ok(())
+        Ok(db)
     }
 
     pub fn commit(&mut self, transaction: &Transaction) -> Result<u64, DbError> {
@@ -415,6 +485,7 @@ impl<F: DiskFile> Database<F> {
             }
             .map_err(|err| DbError::CommitUnknown(io::Error::other(err)))?;
         }
+        self.mark.advance(tx_id).map_err(DbError::CommitUnknown)?;
         self.read_only = false;
 
         self.journal_len = self.journal_len.saturating_add(written);
@@ -470,11 +541,16 @@ impl<F: DiskFile> Database<F> {
             lsn: self.last_lsn,
             wal_id: new_journal_id(),
         })?;
+        self.mark.secure(self.last_tx)?;
         self.journal.set_len(0)?;
         self.journal.sync()?;
         self.journal_len = 0;
         self.read_only = false;
         Ok(())
+    }
+
+    pub fn mark_problem(&self) -> Option<MarkProblem> {
+        self.mark_problem
     }
 
     pub fn superblock(&self) -> &Superblock {
