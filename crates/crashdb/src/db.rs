@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::disk::{Disk, DiskFile};
 use crate::format::{Settings, Superblock, WAL_ID_LEN};
+use crate::history::{self, HistoryAnswer, HistoryEntry, HistoryError};
 use crate::store::{DEFAULT_CACHE_FRAMES, LogPosition, Store, StoreError};
 use crate::tree::{MAX_KEY_LEN, MAX_VALUE_LEN, Scan};
 use crate::wal::{
@@ -97,6 +98,11 @@ impl Transaction {
         let mut keys = HashSet::new();
         for change in &self.changes {
             within(Limit::KeyBytes, change.key.len())?;
+            if history::is_reserved_key(&change.key) {
+                return Err(DbError::ReservedKey {
+                    key: change.key.clone(),
+                });
+            }
             if let Some(value) = &change.value {
                 within(Limit::ValueBytes, value.len())?;
             }
@@ -153,6 +159,9 @@ pub enum DbError {
         expected: Option<Vec<u8>>,
         actual: Option<Vec<u8>>,
     },
+    ReservedKey {
+        key: Vec<u8>,
+    },
     ReadOnly,
     CommitUnknown(io::Error),
     AlreadyExists,
@@ -161,6 +170,7 @@ pub enum DbError {
         lsn: u64,
     },
     NumbersExhausted,
+    History(HistoryError),
     Journal(WalError),
     Io(io::Error),
     Store(StoreError),
@@ -205,6 +215,11 @@ impl fmt::Display for DbError {
                 text(expected),
                 text(actual)
             ),
+            Self::ReservedKey { key } => write!(
+                f,
+                "key {:?} is under _history/; history is written only by the database. Nothing was written.",
+                String::from_utf8_lossy(key)
+            ),
             Self::ReadOnly => write!(
                 f,
                 "the database stopped accepting writes after a disk error; open it again"
@@ -219,6 +234,7 @@ impl fmt::Display for DbError {
                 write!(f, "the journal is inconsistent at record {lsn}")
             }
             Self::NumbersExhausted => write!(f, "transaction or record numbers ran out"),
+            Self::History(err) => write!(f, "history entry error: {err}"),
             Self::Journal(err) => write!(f, "journal error: {err}"),
             Self::Io(err) => write!(f, "disk error: {err}"),
             Self::Store(err) => write!(f, "storage error: {err}"),
@@ -230,6 +246,7 @@ impl Error for DbError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::CommitUnknown(err) | Self::Io(err) => Some(err),
+            Self::History(err) => Some(err),
             Self::Journal(err) => Some(err),
             Self::Store(err) => Some(err),
             _ => None,
@@ -256,6 +273,18 @@ impl From<WalError> for DbError {
     fn from(err: WalError) -> Self {
         Self::Journal(err)
     }
+}
+
+impl From<HistoryError> for DbError {
+    fn from(err: HistoryError) -> Self {
+        Self::History(err)
+    }
+}
+
+struct OpenTransaction {
+    tx_id: u64,
+    goal: String,
+    changes: Vec<Change>,
 }
 
 #[derive(Debug)]
@@ -332,39 +361,63 @@ impl<F: DiskFile> Database<F> {
 
     fn replay(&mut self, journal_id: &[u8; WAL_ID_LEN]) -> Result<(), DbError> {
         let mut expected_lsn = self.last_lsn.checked_add(1);
-        let mut open: Option<(u64, Vec<RecordBody>)> = None;
+        let mut open: Option<OpenTransaction> = None;
         for Record { lsn, tx_id, body } in wal::read(&self.journal, journal_id)?.records {
-            let inconsistent = || DbError::InconsistentJournal { lsn };
             if expected_lsn != Some(lsn) {
-                return Err(inconsistent());
+                return Err(DbError::InconsistentJournal { lsn });
             }
             expected_lsn = lsn.checked_add(1);
-            match (body, &mut open) {
-                (RecordBody::Begin { .. }, None) if self.last_tx.checked_add(1) == Some(tx_id) => {
-                    open = Some((tx_id, Vec::new()));
-                }
-                (
-                    change @ (RecordBody::Put { .. } | RecordBody::Delete { .. }),
-                    Some((tx, changes)),
-                ) if *tx == tx_id => changes.push(change),
-                (RecordBody::Commit { change_count, .. }, Some((tx, changes)))
-                    if *tx == tx_id && usize::try_from(change_count) == Ok(changes.len()) =>
-                {
-                    for change in changes.drain(..) {
-                        match change {
-                            RecordBody::Put { key, value } => self.store.insert(&key, &value),
-                            RecordBody::Delete { key } => self.store.delete(&key),
-                            RecordBody::Begin { .. } | RecordBody::Commit { .. } => {
-                                return Err(inconsistent());
-                            }
-                        }
-                        .map_err(StoreError::from)?;
+            match body {
+                RecordBody::Begin { goal, .. } => {
+                    if open.is_some() || self.last_tx.checked_add(1) != Some(tx_id) {
+                        return Err(DbError::InconsistentJournal { lsn });
                     }
-                    open = None;
+                    open = Some(OpenTransaction {
+                        tx_id,
+                        goal,
+                        changes: Vec::new(),
+                    });
+                }
+                RecordBody::Put { key, value } => {
+                    let Some(tx) = open.as_mut() else {
+                        return Err(DbError::InconsistentJournal { lsn });
+                    };
+                    if tx.tx_id != tx_id {
+                        return Err(DbError::InconsistentJournal { lsn });
+                    }
+                    tx.changes.push(Change {
+                        key,
+                        value: Some(value),
+                        condition: None,
+                    });
+                }
+                RecordBody::Delete { key } => {
+                    let Some(tx) = open.as_mut() else {
+                        return Err(DbError::InconsistentJournal { lsn });
+                    };
+                    if tx.tx_id != tx_id {
+                        return Err(DbError::InconsistentJournal { lsn });
+                    }
+                    tx.changes.push(Change {
+                        key,
+                        value: None,
+                        condition: None,
+                    });
+                }
+                RecordBody::Commit {
+                    commit_time,
+                    change_count,
+                } => {
+                    let Some(tx) = open.take() else {
+                        return Err(DbError::InconsistentJournal { lsn });
+                    };
+                    if tx.tx_id != tx_id || usize::try_from(change_count) != Ok(tx.changes.len()) {
+                        return Err(DbError::InconsistentJournal { lsn });
+                    }
+                    self.apply_committed(tx_id, commit_time, &tx.goal, &tx.changes)?;
                     self.last_tx = tx_id;
                     self.last_lsn = lsn;
                 }
-                _ => return Err(inconsistent()),
             }
         }
         Ok(())
@@ -400,7 +453,11 @@ impl<F: DiskFile> Database<F> {
             .last_tx
             .checked_add(1)
             .ok_or(DbError::NumbersExhausted)?;
-        let (bytes, last_lsn) = self.encode(tx_id, transaction)?;
+        let commit_time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_secs();
+        let (bytes, last_lsn) = self.encode(tx_id, transaction, commit_time)?;
         let written = u64::try_from(bytes.len()).map_err(io::Error::other)?;
 
         self.read_only = true;
@@ -408,12 +465,10 @@ impl<F: DiskFile> Database<F> {
             .write_at(self.journal_len, &bytes)
             .and_then(|()| self.journal.sync())
             .map_err(DbError::CommitUnknown)?;
-        for change in &transaction.changes {
-            match &change.value {
-                Some(value) => self.store.insert(&change.key, value),
-                None => self.store.delete(&change.key),
-            }
-            .map_err(|err| DbError::CommitUnknown(io::Error::other(err)))?;
+        if let Err(err) =
+            self.apply_committed(tx_id, commit_time, &transaction.goal, &transaction.changes)
+        {
+            return Err(DbError::CommitUnknown(io::Error::other(err)));
         }
         self.read_only = false;
 
@@ -423,12 +478,119 @@ impl<F: DiskFile> Database<F> {
         Ok(tx_id)
     }
 
-    fn encode(&self, tx_id: u64, transaction: &Transaction) -> Result<(Vec<u8>, u64), DbError> {
+    fn apply_committed(
+        &mut self,
+        tx_id: u64,
+        commit_time: u64,
+        goal: &str,
+        changes: &[Change],
+    ) -> Result<(), DbError> {
+        for change in changes {
+            match &change.value {
+                Some(value) => self.store.insert(&change.key, value),
+                None => self.store.delete(&change.key),
+            }
+            .map_err(StoreError::from)?;
+        }
+        self.record_history(tx_id, commit_time, goal, changes)
+    }
+
+    fn record_history(
+        &mut self,
+        tx_id: u64,
+        commit_time: u64,
+        goal: &str,
+        changes: &[Change],
+    ) -> Result<(), DbError> {
+        let limit = self.store.superblock().settings.history_len;
+        if !goal.is_empty() && limit != 0 {
+            let header = HistoryEntry {
+                tx_id,
+                commit_time,
+                goal: goal.to_owned(),
+            }
+            .encode_value()?;
+            self.store
+                .insert(&history::header_key(tx_id), &header)
+                .map_err(StoreError::from)?;
+            let mut index = 1_u32;
+            for change in changes {
+                let key = history::entry_key(tx_id, index);
+                self.store
+                    .insert(&key, &change.key)
+                    .map_err(StoreError::from)?;
+                index = index.checked_add(1).ok_or(DbError::NumbersExhausted)?;
+            }
+        }
+        if limit != u64::MAX
+            && limit != 0
+            && let Some(old_tx) = tx_id.checked_sub(limit)
+            && old_tx != 0
+        {
+            self.remove_history_tx(old_tx)?;
+        }
+        Ok(())
+    }
+
+    fn remove_history_tx(&mut self, tx_id: u64) -> Result<(), DbError> {
+        let (start, end) = history::tx_key_range(tx_id);
+        let keys = {
+            let mut keys = Vec::new();
+            let scan = self.store.scan(start.as_slice()..end.as_slice())?;
+            for entry in scan {
+                let (key, _value) = entry?;
+                keys.push(key);
+            }
+            keys
+        };
+        for key in keys {
+            self.store.delete(&key).map_err(StoreError::from)?;
+        }
+        Ok(())
+    }
+
+    pub fn history(&mut self, key: &[u8]) -> Result<HistoryAnswer, DbError> {
+        if self.last_tx == 0 {
+            return Ok(HistoryAnswer::NotFound);
+        }
+        let limit = self.store.superblock().settings.history_len;
+        let lowest = self.last_tx.saturating_sub(limit.saturating_sub(1)).max(1);
+        for tx_id in (lowest..=self.last_tx).rev() {
+            if let Some(entry) = self.history_entry_for(tx_id, key)? {
+                return Ok(HistoryAnswer::Found(entry));
+            }
+        }
+        Ok(HistoryAnswer::NotFound)
+    }
+
+    fn history_entry_for(
+        &mut self,
+        tx_id: u64,
+        key: &[u8],
+    ) -> Result<Option<HistoryEntry>, DbError> {
+        let Some(bytes) = self.store.get(&history::header_key(tx_id))? else {
+            return Ok(None);
+        };
+        let entry = HistoryEntry::decode_value(tx_id, &bytes)?;
+        let start = history::entry_key(tx_id, 1);
+        let (_range_start, end) = history::tx_key_range(tx_id);
+        let scan = self.store.scan(start.as_slice()..end.as_slice())?;
+        for item in scan {
+            let (_entry_key, value) = item?;
+            if value == key {
+                return Ok(Some(entry));
+            }
+        }
+        Ok(None)
+    }
+
+    fn encode(
+        &self,
+        tx_id: u64,
+        transaction: &Transaction,
+        commit_time: u64,
+    ) -> Result<(Vec<u8>, u64), DbError> {
         let journal_id = self.store.superblock().wal_id;
-        let commit_time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_secs();
         let change_count = u32::try_from(transaction.changes.len()).map_err(io::Error::other)?;
         let begin = RecordBody::Begin {
             goal: transaction.goal.clone(),

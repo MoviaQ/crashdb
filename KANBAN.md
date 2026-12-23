@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
+|---|---|---|---|---|
+| CD-013 | [Historia celów](docs/tasks.md#cd-013) | 3 | 🟡 Średnie | OpenCode |
 
 ## Gotowe do wzięcia
 
@@ -35,7 +37,6 @@ Następne w kolejce: CD-030 (po CD-029). CD-020 może poczekać.
 | ID | Zadanie (1 PR) | Trudność | Warunek startu |
 |---|---|---|---|
 | CD-012 | [Znacznik potwierdzenia i odmowa startu](docs/tasks.md#cd-012) | 🔴 Trudne | CD-011 |
-| CD-013 | [Historia celów](docs/tasks.md#cd-013) | 🟡 Średnie | CD-011 |
 | CD-014 | [Program w terminalu (CLI)](docs/tasks.md#cd-014) | 🟡 Średnie | CD-012, CD-013, CD-029 |
 
 ### Etap 4: dowody

@@ -5,6 +5,7 @@ use std::io::ErrorKind;
 use crashdb::db::{Condition, Database, DbError, Limit, Options, Transaction};
 use crashdb::disk::{Disk, DiskFile};
 use crashdb::format::Settings;
+use crashdb::history::is_reserved_key;
 use crashdb::sim::{Fault, SimDisk, SimFile};
 use crashdb::store::{DATA_FILE, StoreError};
 use crashdb::tree::{MAX_KEY_LEN, MAX_VALUE_LEN};
@@ -35,7 +36,9 @@ fn contents(db: &mut Database<SimFile>) -> TestResult<Model> {
     let mut all = Model::new();
     for entry in db.scan(..)?.take(10_000) {
         let (key, value) = entry?;
-        all.extend([(key, value)]);
+        if !is_reserved_key(&key) {
+            all.extend([(key, value)]);
+        }
     }
     Ok(all)
 }

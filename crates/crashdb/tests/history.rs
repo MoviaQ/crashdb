@@ -1,0 +1,730 @@
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::io::ErrorKind;
+
+use crashdb::db::{Condition, Database, DbError, Options, Transaction};
+use crashdb::disk::{Disk, DiskFile};
+use crashdb::format::Settings;
+use crashdb::history::{self, HistoryAnswer, HistoryEntry};
+use crashdb::sim::{Fault, SimDisk, SimFile};
+use crashdb::wal::WAL_FILE;
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
+const SMALL: Options = Options {
+    cache_frames: 8,
+    checkpoint_bytes: 600,
+};
+
+const NO_CHECKPOINT: Options = Options {
+    cache_frames: 16,
+    checkpoint_bytes: u64::MAX,
+};
+
+const HISTORY_LIMIT: u64 = 3;
+
+fn limited_history() -> Settings {
+    Settings {
+        history_len: HISTORY_LIMIT,
+        ..Settings::default()
+    }
+}
+
+fn header(db: &mut Database<SimFile>, tx_id: u64) -> TestResult<Option<HistoryEntry>> {
+    let key = history::header_key(tx_id);
+    let Some(bytes) = db.get(&key)? else {
+        return Ok(None);
+    };
+    Ok(Some(HistoryEntry::decode_value(tx_id, &bytes)?))
+}
+
+fn changed_keys(db: &mut Database<SimFile>, tx_id: u64) -> TestResult<Vec<Vec<u8>>> {
+    let start = history::entry_key(tx_id, 1);
+    let (_range_start, end) = history::tx_key_range(tx_id);
+    let mut keys = Vec::new();
+    for entry in db.scan(start.as_slice()..end.as_slice())? {
+        let (_key, value) = entry?;
+        keys.push(value);
+    }
+    Ok(keys)
+}
+
+fn stored_history(db: &mut Database<SimFile>) -> TestResult<Vec<(Vec<u8>, Vec<u8>)>> {
+    let start = history::HISTORY_PREFIX;
+    let mut entries = Vec::new();
+    for entry in db.scan(start..)? {
+        let (key, value) = entry?;
+        if key.starts_with(start) {
+            entries.push((key, value));
+        }
+    }
+    Ok(entries)
+}
+
+fn found(answer: HistoryAnswer) -> TestResult<HistoryEntry> {
+    match answer {
+        HistoryAnswer::Found(entry) => Ok(entry),
+        HistoryAnswer::NotFound => Err("history entry not found".into()),
+    }
+}
+
+#[test]
+fn a_transaction_with_a_goal_stores_its_time_goal_and_every_changed_key() -> TestResult {
+    let disk = SimDisk::new(1);
+    let mut db = Database::create(&disk, Settings::default())?;
+    let mut tx = Transaction::new("holiday discount");
+    tx.put("price/42", "59");
+    tx.put("promo/42", "holiday");
+    assert_eq!(db.commit(&tx)?, 1);
+
+    let entry = found(db.history(b"price/42")?)?;
+    assert_eq!(entry.tx_id, 1);
+    assert_eq!(entry.goal, "holiday discount");
+    assert!(entry.commit_time > 1_700_000_000);
+    assert_eq!(header(&mut db, 1)?, Some(entry.clone()));
+    assert_eq!(
+        changed_keys(&mut db, 1)?,
+        vec![b"price/42".to_vec(), b"promo/42".to_vec()]
+    );
+    assert_eq!(
+        db.get(&history::entry_key(1, 1))?,
+        Some(b"price/42".to_vec())
+    );
+    assert_eq!(
+        db.get(&history::entry_key(1, 2))?,
+        Some(b"promo/42".to_vec())
+    );
+
+    let mut tx = Transaction::new("remove promo");
+    tx.delete("promo/42");
+    assert_eq!(db.commit(&tx)?, 2);
+    let entry = found(db.history(b"promo/42")?)?;
+    assert_eq!(entry.tx_id, 2);
+    assert_eq!(entry.goal, "remove promo");
+    assert_eq!(changed_keys(&mut db, 2)?, vec![b"promo/42".to_vec()]);
+    assert_eq!(found(db.history(b"price/42")?)?.tx_id, 1);
+    assert_eq!(db.get(b"promo/42")?, None);
+    assert!(db.get(&history::header_key(1))?.is_some());
+    assert_eq!(found(db.history(b"price/42")?)?.goal, "holiday discount");
+    db.check()?;
+    Ok(())
+}
+
+#[test]
+fn transactions_without_a_goal_have_no_history_and_a_missing_entry_has_an_explicit_answer()
+-> TestResult {
+    assert_eq!(
+        HistoryAnswer::NotFound.to_string(),
+        "No entry: the key was never changed, the change is older than the stored history, or it had no goal."
+    );
+    let disk = SimDisk::new(1);
+    let settings = Settings {
+        require_goal: false,
+        ..Settings::default()
+    };
+    let mut db = Database::create(&disk, settings)?;
+    let mut tx = Transaction::new("");
+    tx.put("plain", "1");
+    assert_eq!(db.commit(&tx)?, 1);
+    assert_eq!(db.history(b"plain")?, HistoryAnswer::NotFound);
+    assert_eq!(stored_history(&mut db)?, Vec::new());
+
+    let mut tx = Transaction::new("declared goal");
+    tx.put("other", "2");
+    assert_eq!(db.commit(&tx)?, 2);
+    assert_eq!(db.history(b"plain")?, HistoryAnswer::NotFound);
+    let entry = found(db.history(b"other")?)?;
+    assert_eq!(entry.tx_id, 2);
+    assert_eq!(entry.goal, "declared goal");
+    assert!(header(&mut db, 1)?.is_none());
+    assert_eq!(stored_history(&mut db)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn reserved_history_keys_are_refused_without_writing_and_other_keys_are_allowed() -> TestResult {
+    let disk = SimDisk::new(1);
+    let mut db = Database::create(&disk, Settings::default())?;
+
+    let mut cases = Vec::new();
+    let mut tx = Transaction::new("forge header");
+    tx.put("_history/00000000000000000001/0000", "fake");
+    cases.push((tx, b"_history/00000000000000000001/0000".to_vec()));
+    let mut tx = Transaction::new("forge entry");
+    tx.put("_history/00000000000000000001/0001", "price/42");
+    cases.push((tx, b"_history/00000000000000000001/0001".to_vec()));
+    let mut tx = Transaction::new("delete history");
+    tx.delete("_history/00000000000000000001/0000");
+    cases.push((tx, b"_history/00000000000000000001/0000".to_vec()));
+    let mut tx = Transaction::new("prefix itself");
+    tx.delete("_history/");
+    cases.push((tx, b"_history/".to_vec()));
+    let mut tx = Transaction::new("conditional");
+    tx.put_if("_history/x", "v", Condition::Absent);
+    cases.push((tx, b"_history/x".to_vec()));
+
+    for (tx, key) in cases {
+        let err = db.commit(&tx).unwrap_err();
+        assert!(
+            matches!(&err, DbError::ReservedKey { key: actual } if *actual == key),
+            "{err}"
+        );
+        assert!(err.to_string().contains("_history/"), "{err}");
+        assert!(err.to_string().ends_with("Nothing was written."), "{err}");
+        assert_eq!(db.get(&key)?, None);
+    }
+    assert_eq!(stored_history(&mut db)?, Vec::new());
+    assert!(disk.open(WAL_FILE)?.is_empty()?);
+
+    let mut tx = Transaction::new("allowed lookalikes");
+    tx.put("_history", "not reserved");
+    tx.put("_historyx", "also allowed");
+    assert_eq!(db.commit(&tx)?, 1);
+    assert_eq!(db.get(b"_history")?, Some(b"not reserved".to_vec()));
+    assert_eq!(db.get(b"_historyx")?, Some(b"also allowed".to_vec()));
+    Ok(())
+}
+
+#[test]
+fn history_limit_drops_the_oldest_transactions_and_their_keys() -> TestResult {
+    let disk = SimDisk::new(1);
+    let mut db = Database::create(&disk, limited_history())?;
+    for round in 1..=5_u32 {
+        let mut tx = Transaction::new(format!("goal {round}"));
+        tx.put(format!("key/{round}"), format!("value {round}"));
+        tx.put("shared", format!("shared {round}"));
+        assert_eq!(db.commit(&tx)?, u64::from(round));
+    }
+
+    for tx_id in 1..=2 {
+        assert!(header(&mut db, tx_id)?.is_none());
+        assert_eq!(changed_keys(&mut db, tx_id)?, Vec::<Vec<u8>>::new());
+    }
+
+    assert_eq!(db.history(b"key/1")?, HistoryAnswer::NotFound);
+    assert_eq!(db.history(b"key/2")?, HistoryAnswer::NotFound);
+    assert_eq!(found(db.history(b"key/3")?)?.tx_id, 3);
+    assert_eq!(found(db.history(b"key/4")?)?.tx_id, 4);
+    assert_eq!(found(db.history(b"key/5")?)?.tx_id, 5);
+    let shared = found(db.history(b"shared")?)?;
+    assert_eq!(shared.tx_id, 5);
+    assert_eq!(shared.goal, "goal 5");
+    for tx_id in 3..=5 {
+        let entry = header(&mut db, tx_id)?.ok_or("missing header")?;
+        assert_eq!(entry.tx_id, tx_id);
+        assert_eq!(entry.goal, format!("goal {tx_id}"));
+        assert_eq!(changed_keys(&mut db, tx_id)?.len(), 2);
+    }
+    assert_eq!(stored_history(&mut db)?.len(), 3 * 3);
+    Ok(())
+}
+
+#[test]
+fn zero_history_limit_disables_history_while_commit_still_works() -> TestResult {
+    let disk = SimDisk::new(1);
+    let settings = Settings {
+        history_len: 0,
+        ..Settings::default()
+    };
+    let mut db = Database::create(&disk, settings)?;
+    let mut tx = Transaction::new("goal");
+    tx.put("k", "v");
+    assert_eq!(db.commit(&tx)?, 1);
+    assert_eq!(db.get(b"k")?, Some(b"v".to_vec()));
+    assert_eq!(db.history(b"k")?, HistoryAnswer::NotFound);
+    assert_eq!(stored_history(&mut db)?, Vec::new());
+    Ok(())
+}
+
+#[test]
+fn unlimited_history_keeps_the_first_transaction_after_many_commits() -> TestResult {
+    let disk = SimDisk::new(1);
+    let settings = Settings {
+        history_len: u64::MAX,
+        ..Settings::default()
+    };
+    let mut db = Database::create(&disk, settings)?;
+    for tx_id in 1..=6_u32 {
+        let mut tx = Transaction::new(format!("goal {tx_id}"));
+        tx.put(format!("key/{tx_id}"), "value");
+        let _tx = db.commit(&tx)?;
+    }
+    let first = found(db.history(b"key/1")?)?;
+    assert_eq!(first.tx_id, 1);
+    assert_eq!(first.goal, "goal 1");
+    for tx_id in 1..=6 {
+        assert!(header(&mut db, tx_id)?.is_some());
+        assert_eq!(changed_keys(&mut db, tx_id)?.len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_transaction_with_1000_changes_has_every_key_in_history_and_survives_reopen() -> TestResult {
+    let disk = SimDisk::new(1);
+    let mut db = Database::create_with(&disk, Settings::default(), NO_CHECKPOINT)?;
+    let mut tx = Transaction::new("bulk update");
+    let mut expected = Vec::new();
+    for index in 0..1000_u32 {
+        let key = format!("key/{index:04}").into_bytes();
+        tx.put(key.clone(), "v");
+        expected.push(key);
+    }
+    assert_eq!(db.commit(&tx)?, 1);
+    assert_eq!(changed_keys(&mut db, 1)?, expected);
+    assert_eq!(found(db.history(&expected[0])?)?.goal, "bulk update");
+    assert_eq!(found(db.history(&expected[999])?)?.tx_id, 1);
+    assert_eq!(stored_history(&mut db)?.len(), 1001);
+    db.check()?;
+    drop(db);
+
+    let mut db = Database::open_with(&disk, NO_CHECKPOINT)?;
+    assert_eq!(changed_keys(&mut db, 1)?, expected);
+    let entry = found(db.history(&expected[500])?)?;
+    assert_eq!(entry.tx_id, 1);
+    assert_eq!(entry.goal, "bulk update");
+    assert_eq!(db.get(&expected[0])?, Some(b"v".to_vec()));
+    Ok(())
+}
+
+fn raw_header(time: u64, goal: &[u8]) -> TestResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&history::HISTORY_FORMAT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&time.to_le_bytes());
+    bytes.extend_from_slice(&u16::try_from(goal.len())?.to_le_bytes());
+    bytes.extend_from_slice(goal);
+    Ok(bytes)
+}
+
+#[test]
+fn history_format_round_trips_at_the_limits() -> TestResult {
+    let entry = HistoryEntry {
+        tx_id: 7,
+        commit_time: 123,
+        goal: "goal".to_owned(),
+    };
+    let bytes = entry.encode_value()?;
+    assert_eq!(HistoryEntry::decode_value(7, &bytes)?, entry);
+    assert_eq!(
+        HistoryAnswer::Found(entry.clone()).to_string(),
+        "changed in transaction 7 at unix time 123; goal declared by agent: \"goal\""
+    );
+
+    let empty = HistoryEntry {
+        tx_id: 9,
+        commit_time: 0,
+        goal: String::new(),
+    };
+    let empty_bytes = empty.encode_value()?;
+    assert_eq!(empty_bytes.len(), 14);
+    assert_eq!(HistoryEntry::decode_value(9, &empty_bytes)?, empty);
+
+    let boundary = HistoryEntry {
+        tx_id: 7,
+        commit_time: 1,
+        goal: "é".repeat(500),
+    };
+    let boundary_bytes = boundary.encode_value()?;
+    assert_eq!(boundary_bytes.len(), 1014);
+    assert_eq!(HistoryEntry::decode_value(7, &boundary_bytes)?, boundary);
+
+    let too_many_chars = HistoryEntry {
+        tx_id: 7,
+        commit_time: 1,
+        goal: "a".repeat(501),
+    };
+    assert!(matches!(
+        too_many_chars.encode_value().unwrap_err(),
+        history::HistoryError::GoalTooManyChars { chars: 501 }
+    ));
+    let too_many_bytes = HistoryEntry {
+        tx_id: 7,
+        commit_time: 1,
+        goal: "🦀".repeat(251),
+    };
+    assert!(matches!(
+        too_many_bytes.encode_value().unwrap_err(),
+        history::HistoryError::GoalTooLong { bytes: 1004 }
+    ));
+    Ok(())
+}
+
+#[test]
+fn history_format_reports_malformed_entries_and_messages() -> TestResult {
+    let entry = HistoryEntry {
+        tx_id: 7,
+        commit_time: 123,
+        goal: "goal".to_owned(),
+    };
+    let bytes = entry.encode_value()?;
+    assert!(matches!(
+        HistoryEntry::decode_value(7, &bytes[..13]).unwrap_err(),
+        history::HistoryError::InvalidLength {
+            expected: 14,
+            actual: 13
+        }
+    ));
+    let mut bad_version = bytes.clone();
+    bad_version[0] = 2;
+    assert!(matches!(
+        HistoryEntry::decode_value(7, &bad_version).unwrap_err(),
+        history::HistoryError::UnsupportedVersion {
+            found: 2,
+            supported: 1
+        }
+    ));
+    let mut short = bytes.clone();
+    let _last = short.pop();
+    assert!(matches!(
+        HistoryEntry::decode_value(7, &short).unwrap_err(),
+        history::HistoryError::InvalidLength {
+            expected: 18,
+            actual: 17
+        }
+    ));
+    let mut bad_utf8 = bytes.clone();
+    let last = bad_utf8.len() - 1;
+    bad_utf8[last] = 0xff;
+    assert!(matches!(
+        HistoryEntry::decode_value(7, &bad_utf8).unwrap_err(),
+        history::HistoryError::InvalidUtf8
+    ));
+
+    let too_long_goal = raw_header(1, "a".repeat(1001).as_bytes())?;
+    assert!(matches!(
+        HistoryEntry::decode_value(7, &too_long_goal).unwrap_err(),
+        history::HistoryError::GoalTooLong { bytes: 1001 }
+    ));
+    let too_many_decoded = raw_header(1, "a".repeat(501).as_bytes())?;
+    assert!(matches!(
+        HistoryEntry::decode_value(7, &too_many_decoded).unwrap_err(),
+        history::HistoryError::GoalTooManyChars { chars: 501 }
+    ));
+
+    let messages = [
+        (
+            history::HistoryError::InvalidLength {
+                expected: 14,
+                actual: 13,
+            },
+            "history entry has 13 B, expected 14 B",
+        ),
+        (
+            history::HistoryError::UnsupportedVersion {
+                found: 2,
+                supported: 1,
+            },
+            "unsupported history entry format version 2 (supported: 1)",
+        ),
+        (
+            history::HistoryError::InvalidUtf8,
+            "history goal is not valid UTF-8",
+        ),
+        (
+            history::HistoryError::GoalTooLong { bytes: 1001 },
+            "history goal has 1001 B, the limit is 1000 B",
+        ),
+        (
+            history::HistoryError::GoalTooManyChars { chars: 501 },
+            "history goal has 501 chars, the limit is 500",
+        ),
+    ];
+    for (error, expected) in messages {
+        assert_eq!(error.to_string(), expected);
+    }
+    Ok(())
+}
+
+fn restarted(disk: &SimDisk) -> std::io::Result<SimDisk> {
+    if !disk.is_crashed()? {
+        disk.crash()?;
+    }
+    disk.restart()
+}
+
+#[derive(Debug, Clone)]
+struct ExpectedTx {
+    goal: String,
+    keys: Vec<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct Model {
+    committed: Vec<ExpectedTx>,
+    in_flight: Option<ExpectedTx>,
+}
+
+fn scenario(disk: &SimDisk, model: &mut Model) -> Result<(), DbError> {
+    let mut db = Database::create_with(disk, limited_history(), SMALL)?;
+    for round in 0..6_u32 {
+        let goal = format!("round {round}");
+        let mut tx = Transaction::new(goal.clone());
+        let mut keys = Vec::new();
+        for offset in 0..2_u32 {
+            let index = round.wrapping_add(offset) % 5;
+            let key = format!("key/{index}").into_bytes();
+            if round % 3 == 2 && offset == 1 {
+                tx.delete(key.clone());
+            } else {
+                tx.put(key.clone(), format!("value {round}/{offset}"));
+            }
+            keys.push(key);
+        }
+        model.in_flight = Some(ExpectedTx { goal, keys });
+        let _tx = db.commit(&tx)?;
+        if let Some(done) = model.in_flight.take() {
+            model.committed.push(done);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct ActualTx {
+    tx_id: u64,
+    header: HistoryEntry,
+    keys: Vec<Vec<u8>>,
+}
+
+fn snapshot(db: &mut Database<SimFile>) -> TestResult<Vec<ActualTx>> {
+    let mut grouped: BTreeMap<u64, BTreeMap<u32, Vec<u8>>> = BTreeMap::new();
+    let start = history::HISTORY_PREFIX;
+    for entry in db.scan(start..)? {
+        let (key, value) = entry?;
+        let Some(rest) = key.strip_prefix(start) else {
+            continue;
+        };
+        let slash = rest
+            .iter()
+            .position(|byte| *byte == b'/')
+            .ok_or("history key without slash")?;
+        let tx_part = rest.get(..slash).ok_or("missing tx part")?;
+        let entry_part = rest.get(slash.saturating_add(1)..).ok_or("missing entry")?;
+        if tx_part.len() != 20 || entry_part.len() != 4 {
+            return Err(
+                format!("unexpected history key {:?}", String::from_utf8_lossy(&key)).into(),
+            );
+        }
+        let tx_id = std::str::from_utf8(tx_part)?.parse::<u64>()?;
+        let index = std::str::from_utf8(entry_part)?.parse::<u32>()?;
+        let old = grouped.entry(tx_id).or_default().insert(index, value);
+        if old.is_some() {
+            return Err("duplicate history entry".into());
+        }
+    }
+    let mut out = Vec::new();
+    let mut previous_time = 0_u64;
+    for (tx_id, entries) in grouped {
+        let header_bytes = entries.get(&0).ok_or("missing history header")?;
+        let header = HistoryEntry::decode_value(tx_id, header_bytes)?;
+        if header.commit_time < previous_time {
+            return Err("history time went backwards".into());
+        }
+        previous_time = header.commit_time;
+        let mut keys = Vec::new();
+        let mut index = 1_u32;
+        while let Some(value) = entries.get(&index) {
+            keys.push(value.clone());
+            index = index.checked_add(1).ok_or("index overflow")?;
+        }
+        if entries.len() != keys.len().saturating_add(1) {
+            return Err("history entries are not contiguous".into());
+        }
+        out.push(ActualTx {
+            tx_id,
+            header,
+            keys,
+        });
+    }
+    Ok(out)
+}
+
+fn window(candidate: &[ExpectedTx], limit: u64) -> &[ExpectedTx] {
+    let keep = usize::try_from(limit).unwrap_or(usize::MAX);
+    let start = candidate.len().saturating_sub(keep);
+    candidate.get(start..).unwrap_or(&[])
+}
+
+fn matches(actual: &[ActualTx], candidate: &[ExpectedTx]) -> bool {
+    let expected = window(candidate, HISTORY_LIMIT);
+    if actual.len() != expected.len() {
+        return false;
+    }
+    let start_id = u64::try_from(candidate.len().saturating_sub(expected.len()))
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    actual
+        .iter()
+        .zip(expected)
+        .enumerate()
+        .all(|(offset, (seen, expected))| {
+            let tx_id = u64::try_from(offset)
+                .unwrap_or(u64::MAX)
+                .saturating_add(start_id);
+            seen.tx_id == tx_id
+                && seen.header.tx_id == tx_id
+                && seen.header.commit_time > 0
+                && seen.header.goal == expected.goal
+                && seen.keys == expected.keys
+        })
+}
+
+fn check_queries(
+    db: &mut Database<SimFile>,
+    actual: &[ActualTx],
+    candidate: &[ExpectedTx],
+) -> TestResult {
+    let expected = window(candidate, HISTORY_LIMIT);
+    let mut latest: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+    for (index, tx) in expected.iter().enumerate() {
+        for key in &tx.keys {
+            let _old = latest.insert(key.clone(), index);
+        }
+    }
+    let mut all_keys: Vec<Vec<u8>> = candidate.iter().flat_map(|tx| tx.keys.clone()).collect();
+    all_keys.sort();
+    all_keys.dedup();
+    all_keys.push(b"never/changed".to_vec());
+
+    for key in all_keys {
+        let answer = db.history(&key)?;
+        if let Some(index) = latest.get(&key) {
+            let tx = expected.get(*index).ok_or("missing expected transaction")?;
+            let seen = actual.get(*index).ok_or("missing actual transaction")?;
+            match answer {
+                HistoryAnswer::Found(entry) => {
+                    assert_eq!(
+                        entry.tx_id,
+                        seen.tx_id,
+                        "{:?}",
+                        String::from_utf8_lossy(&key)
+                    );
+                    assert_eq!(entry.commit_time, seen.header.commit_time);
+                    assert_eq!(entry.goal, tx.goal);
+                }
+                HistoryAnswer::NotFound => {
+                    return Err(
+                        format!("missing history for {:?}", String::from_utf8_lossy(&key)).into(),
+                    );
+                }
+            }
+        } else {
+            assert_eq!(answer, HistoryAnswer::NotFound);
+        }
+    }
+    Ok(())
+}
+
+fn verify(disk: &SimDisk, model: &Model, context: &str) -> TestResult {
+    let mut db =
+        Database::open_with(disk, SMALL).map_err(|err| format!("{context}: open failed: {err}"))?;
+    let actual = snapshot(&mut db)?;
+    let with_flight = || {
+        let mut candidate = model.committed.clone();
+        if let Some(tx) = &model.in_flight {
+            candidate.push(tx.clone());
+        }
+        candidate
+    };
+    let candidate = if matches(&actual, &model.committed) {
+        model.committed.clone()
+    } else {
+        let extended = with_flight();
+        if matches(&actual, &extended) {
+            extended
+        } else {
+            return Err(format!(
+                "{context}: history {actual:?} matches neither {} nor {}",
+                model.committed.len(),
+                extended.len()
+            )
+            .into());
+        }
+    };
+    check_queries(&mut db, &actual, &candidate).map_err(|err| format!("{context}: {err}").into())
+}
+
+fn operations_of_scenario() -> TestResult<u64> {
+    let disk = SimDisk::new(0);
+    let mut model = Model::default();
+    scenario(&disk, &mut model)?;
+    Ok(disk.operations()?)
+}
+
+fn creation_operations() -> TestResult<u64> {
+    let disk = SimDisk::new(0);
+    let db = Database::create_with(&disk, limited_history(), SMALL)?;
+    drop(db);
+    Ok(disk.operations()?)
+}
+
+#[test]
+fn a_crash_at_every_disk_operation_recovers_the_same_history() -> TestResult {
+    for fault in [Fault::Crash, Fault::Error(ErrorKind::Other)] {
+        let start = creation_operations()?.saturating_add(1);
+        let total = operations_of_scenario()?;
+        assert!(total > start);
+        for operation in start..=total {
+            let disk = SimDisk::new(0);
+            disk.inject(operation, fault)?;
+            let mut model = Model::default();
+            let _outcome = scenario(&disk, &mut model);
+            let disk = restarted(&disk)?;
+            verify(&disk, &model, &format!("{fault:?} at {operation}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn prepare(seed: u64) -> TestResult<(SimDisk, Model)> {
+    let disk = SimDisk::new(seed);
+    let mut model = Model::default();
+    scenario(&disk, &mut model)?;
+    assert!(model.in_flight.is_none());
+    Ok((disk, model))
+}
+
+#[test]
+fn a_crash_during_recovery_keeps_history_identical() -> TestResult {
+    let (disk, model) = prepare(0)?;
+    let before_open = disk.operations()?;
+    {
+        let mut db = Database::open_with(&disk, SMALL)?;
+        let actual = snapshot(&mut db)?;
+        assert!(matches(&actual, &model.committed));
+    }
+    let baseline = disk.operations()?;
+    let recovery_ops = baseline.saturating_sub(before_open);
+    assert!(recovery_ops > 0);
+
+    for step in 1..=recovery_ops {
+        let (disk, model) = prepare(0)?;
+        let next = disk.operations()?.saturating_add(step);
+        disk.inject(next, Fault::Crash)?;
+        let _err = Database::open_with(&disk, SMALL).unwrap_err();
+        let disk = restarted(&disk)?;
+        verify(&disk, &model, &format!("recovery step {step}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn history_errors_keep_their_cause_and_messages() -> TestResult {
+    let disk = SimDisk::new(1);
+    let mut db = Database::create(&disk, Settings::default())?;
+    assert_eq!(db.history(b"missing")?, HistoryAnswer::NotFound);
+    let error = HistoryEntry::decode_value(1, &[0; 2]).unwrap_err();
+    let db_error = DbError::History(error);
+    assert!(db_error.source().is_some());
+    assert_eq!(
+        db_error.to_string(),
+        "history entry error: history entry has 2 B, expected 14 B"
+    );
+    let too_long = history::HistoryError::GoalTooLong { bytes: 1001 };
+    assert_eq!(
+        DbError::from(too_long).to_string(),
+        "history entry error: history goal has 1001 B, the limit is 1000 B"
+    );
+    db.check()?;
+    Ok(())
+}
