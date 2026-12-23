@@ -381,6 +381,31 @@ mod tests {
     }
 
     #[test]
+    fn a_second_request_does_not_cut_the_delay_short() {
+        let (flusher, count, synced) = counting(Duration::from_secs(3600), false);
+        flusher.request().unwrap();
+        flusher.request().unwrap();
+        assert!(synced.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(flusher);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_direct_sync_of_a_real_file_reports_a_failed_background_sync() {
+        let dir = TempDir::new("reported");
+        let mut file = RealFs::new(&dir.path).unwrap().create("data.mark").unwrap();
+        let (flusher, _count, synced) = counting(Duration::ZERO, true);
+        flusher.request().unwrap();
+        synced.recv_timeout(Duration::from_secs(10)).unwrap();
+        file.flusher = Some(flusher);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while file.sync().is_ok() {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+    }
+
+    #[test]
     fn a_failed_background_sync_is_reported_by_the_next_call() {
         let (flusher, _count, synced) = counting(Duration::ZERO, true);
         flusher.request().unwrap();

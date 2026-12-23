@@ -301,7 +301,7 @@ impl<F: DiskFile> Source for Chunked<'_, F> {
 
     fn window(&mut self, offset: usize) -> io::Result<&[u8]> {
         let wanted = offset.saturating_add(MAX_RECORD_LEN).min(self.len);
-        if offset < self.start || wanted > self.start.saturating_add(self.bytes.len()) {
+        if wanted > self.start.saturating_add(self.bytes.len()) {
             let size = self.len.saturating_sub(offset).min(CHUNK_LEN);
             self.bytes.resize(size, 0);
             let at = u64::try_from(offset).map_err(io::Error::other)?;
@@ -401,7 +401,7 @@ fn walk<S: Source, E: From<S::Error>>(
     let mut position = offset.saturating_add(1);
     let mut last_lsn = previous_lsn;
     visit(Found::Damage(corruption))?;
-    while position < source.len() {
+    while !(position..source.len()).is_empty() {
         let position_u64 = u64::try_from(position).unwrap_or(u64::MAX);
         match decode_record(source.window(position)?, position_u64, wal_id) {
             Ok((record, consumed)) if last_lsn.is_none_or(|seen| record.lsn > seen) => {

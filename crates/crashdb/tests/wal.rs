@@ -1061,12 +1061,14 @@ fn lsn_at_the_top_of_the_range_cannot_repeat() {
 struct MeasuredFile {
     bytes: Vec<u8>,
     largest_read: Cell<usize>,
+    reads: Cell<usize>,
 }
 
 impl DiskFile for MeasuredFile {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
         self.largest_read
             .set(self.largest_read.get().max(buf.len()));
+        self.reads.set(self.reads.get().saturating_add(1));
         let start = usize::try_from(offset).map_err(io::Error::other)?;
         let mut tail = self.bytes.get(start..).unwrap_or_default();
         tail.read(buf)
@@ -1121,10 +1123,17 @@ fn a_long_journal_is_read_in_pieces_with_the_same_result() {
         let file = MeasuredFile {
             bytes: copy,
             largest_read: Cell::new(0),
+            reads: Cell::new(0),
         };
         let from_file = read(&file, &wal_id()).unwrap();
         assert_eq!(from_file, read_bytes(&file.bytes, &wal_id()));
         assert!(file.largest_read.get() <= 64 * 1024);
+        assert!(
+            file.reads.get()
+                <= (file.bytes.len() / (63 * 1024))
+                    .saturating_add(1)
+                    .saturating_mul(2)
+        );
         assert_eq!(
             from_file
                 .records
@@ -1133,4 +1142,21 @@ fn a_long_journal_is_read_in_pieces_with_the_same_result() {
             if damaged.is_some() { 399 } else { 400 }
         );
     }
+}
+
+#[test]
+fn a_short_journal_is_read_from_disk_once() {
+    let mut bytes = Vec::new();
+    for lsn in 0..30_u64 {
+        let record = rec(lsn, 1, RecordBody::Delete { key: b"k".to_vec() });
+        let encoded = encode_at(&record, bytes.len());
+        bytes.extend(encoded);
+    }
+    let file = MeasuredFile {
+        bytes,
+        largest_read: Cell::new(0),
+        reads: Cell::new(0),
+    };
+    assert_eq!(read(&file, &wal_id()).unwrap().records.len(), 30);
+    assert_eq!(file.reads.get(), 1);
 }

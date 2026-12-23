@@ -388,3 +388,31 @@ fn a_crash_while_recreating_a_missing_mark_never_refuses_the_start() {
         }
     }
 }
+
+#[test]
+fn a_mark_that_cannot_be_opened_is_not_treated_as_missing() {
+    let prepare = || {
+        let disk = SimDisk::new(1);
+        drop(create(&disk).unwrap());
+        disk
+    };
+    let disk = prepare();
+    let before = disk.operations().unwrap();
+    drop(Database::open(&disk).unwrap());
+    let steps = disk.operations().unwrap().saturating_sub(before);
+    for step in 1..=steps {
+        let disk = prepare();
+        disk.inject(
+            disk.operations().unwrap().saturating_add(step),
+            Fault::Error(ErrorKind::PermissionDenied),
+        )
+        .unwrap();
+        match Database::open(&disk) {
+            Ok(db) => assert_eq!(db.mark_problem(), None, "step {step}"),
+            Err(DbError::Io(err)) => {
+                assert_eq!(err.kind(), ErrorKind::PermissionDenied, "step {step}");
+            }
+            Err(_) => {}
+        }
+    }
+}

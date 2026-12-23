@@ -177,7 +177,7 @@ impl Drop for SimFile {
             if file.sync_due.is_some() {
                 file.flush();
             }
-            if self.lock_token.is_some() && file.lock_token == self.lock_token {
+            if file.lock_token == self.lock_token {
                 file.lock_token = None;
             }
         }
@@ -310,7 +310,7 @@ impl State {
     fn next_operation(&mut self) -> Option<Fault> {
         self.operations = self.operations.saturating_add(1);
         for file in self.files.values_mut() {
-            if file.sync_due.is_some_and(|due| due < self.operations) {
+            if file.sync_due == Some(self.operations) {
                 file.flush();
             }
         }

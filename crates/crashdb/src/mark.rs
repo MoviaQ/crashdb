@@ -40,7 +40,7 @@ impl<F: DiskFile> Mark<F> {
         for _slot in SLOT_OFFSETS {
             mark.write(confirmed_through)?;
         }
-        mark.sync()?;
+        mark.file.sync()?;
         Ok(mark)
     }
 
@@ -83,10 +83,6 @@ impl<F: DiskFile> Mark<F> {
 
     pub(crate) fn secure(&mut self, confirmed_through: u64) -> io::Result<()> {
         self.write(confirmed_through)?;
-        self.sync()
-    }
-
-    fn sync(&mut self) -> io::Result<()> {
         self.file.sync()
     }
 
@@ -117,4 +113,56 @@ fn decode(bytes: &[u8; SLOT_LEN]) -> Option<u64> {
     let value = bytes.get(8..16)?.try_into().ok()?;
     let confirmed_through = u64::from_le_bytes(value);
     (*bytes == encode(confirmed_through)).then_some(confirmed_through)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::{SimDisk, SimFile};
+
+    fn values(disk: &SimDisk) -> [Option<u64>; 2] {
+        let file = disk.open(MARK_FILE).unwrap();
+        SLOT_OFFSETS.map(|offset| {
+            let mut bytes = [0; SLOT_LEN];
+            file.read_exact_at(offset, &mut bytes).unwrap();
+            decode(&bytes)
+        })
+    }
+
+    fn holding(disk: &SimDisk, slots: [u64; 2]) -> Mark<SimFile> {
+        let mut file = disk.create(MARK_FILE).unwrap();
+        for (offset, value) in SLOT_OFFSETS.into_iter().zip(slots) {
+            file.write_at(offset, &encode(value)).unwrap();
+        }
+        file.sync().unwrap();
+        Mark::load(disk).unwrap().mark.unwrap()
+    }
+
+    #[test]
+    fn a_new_value_replaces_the_older_slot() {
+        for (slots, expected) in [
+            ([3, 4], [Some(5), Some(4)]),
+            ([4, 3], [Some(4), Some(5)]),
+            ([4, 4], [Some(5), Some(4)]),
+        ] {
+            let disk = SimDisk::new(1);
+            holding(&disk, slots).advance(5).unwrap();
+            assert_eq!(values(&disk), expected, "{slots:?}");
+        }
+    }
+
+    #[test]
+    fn a_secured_value_survives_an_immediate_crash() {
+        for seed in 0..100 {
+            let disk = SimDisk::new(seed);
+            holding(&disk, [1, 2]).secure(3).unwrap();
+            disk.crash().unwrap();
+            let disk = disk.restart().unwrap();
+            assert_eq!(
+                Mark::load(&disk).unwrap().confirmed_through,
+                3,
+                "seed {seed}"
+            );
+        }
+    }
 }
