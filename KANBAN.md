@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
+|---|---|---|---|---|
+| CD-014 | [Program w terminalu (CLI)](docs/tasks.md#cd-014) | 3 | 🟡 Średnie | Mistral Vibe |
 
 ## Gotowe do wzięcia
 
@@ -32,9 +34,7 @@ Następne w kolejce: CD-030 (po CD-029). CD-020 może poczekać.
 
 ### Etap 3: dziennik i transakcje
 
-| ID | Zadanie (1 PR) | Trudność | Warunek startu |
-|---|---|---|---|
-| CD-014 | [Program w terminalu (CLI)](docs/tasks.md#cd-014) | 🟡 Średnie | CD-012, CD-013, CD-029 |
+*(pusty)*
 
 ### Etap 4: dowody
 
@@ -68,15 +68,14 @@ Następne w kolejce: CD-030 (po CD-029). CD-020 może poczekać.
 
 ## Przegląd
 
-| ID | Zadanie | Właściciel | Dowód |
-|---|---|---|---|
-| CD-012 | [Znacznik potwierdzenia i odmowa startu](docs/tasks.md#cd-012) | Claude Code | [PR #33](https://github.com/MoviaQ/crashdb/pull/33), gałąź `cd-012-confirmation-mark`. Moduł `mark`, `DiskFile::sync_soon`, czytanie dziennika po kawałku, testy `crates/crashdb/tests/mark.rs`; [decyzja 0018](docs/decisions/0018-confirmation-mark-format.md) zatwierdzona przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK; `scripts/check.sh mutanty` — 116 mutantów: 101 złapanych, 15 nie do zbudowania, 0 pominiętych. Nie sprawdzono: Linux i pokrycie (sprawdza CI), trwałość po prawdziwym zaniku prądu, koszt dodatkowego `fsync`. |
-| CD-013 | [Historia celów](docs/tasks.md#cd-013) | OpenCode | [PR #32](https://github.com/MoviaQ/crashdb/pull/32) (gałąź `cd-013-historia-celow`, kod `8c764c8`, poprawka `974bfdd`, dokumenty `18001c6`, scalenie z `main` po CD-012 `c1cc55a`). Moduł `history` i testy `crates/crashdb/tests/history.rs`; [decyzja 0019](docs/decisions/0019-history-entry-format.md) zatwierdzona przez Macieja. `peer-pr-review` (OpenCode, rundy 1–4): poprawiono nieaktualny starszy cel po zmianie bez celu, rozjazd z `PROJEKT.md` i scalenie z CD-012, PASS na `c1cc55a`. Lokalnie na macOS: `scripts/check.sh` OK (debug i release), `scripts/check.sh pokrycie` — 96,13% linii, `scripts/check.sh mutanty` — 89 mutantów: 81 złapanych, 8 nie do zbudowania, 0 pominiętych, 0 przekroczeń czasu. Historia odwzorowana po awarii na każdej operacji dyskowej i w trakcie odtwarzania, transakcja z 1000 zmian ma wszystkie klucze. Nie sprawdzono: Linux i CI. |
+*(pusty)*
 
 ## Gotowe
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
+| CD-013 | [Historia celów](docs/tasks.md#cd-013) | OpenCode | [PR #32](https://github.com/MoviaQ/crashdb/pull/32) (połączony `9132920`). Moduł `history` i testy `crates/crashdb/tests/history.rs`; [decyzja 0019](docs/decisions/0019-history-entry-format.md) zatwierdzona przez Macieja. `peer-pr-review` (OpenCode, rundy 1–4): PASS na `c1cc55a`. Lokalnie na macOS: `scripts/check.sh` OK (debug i release), `scripts/check.sh pokrycie` — 96,13% linii, `scripts/check.sh mutanty` — 89 mutantów: 81 złapanych, 8 nie do zbudowania, 0 pominiętych. Nie sprawdzono: Linux i CI. |
+| CD-012 | [Znacznik potwierdzenia i odmowa startu](docs/tasks.md#cd-012) | Claude Code | [PR #33](https://github.com/MoviaQ/crashdb/pull/33) (połączony `b4fbc63`). Moduł `mark`, `DiskFile::sync_soon`, czytanie dziennika po kawałku, testy `crates/crashdb/tests/mark.rs`; [decyzja 0018](docs/decisions/0018-confirmation-mark-format.md) zatwierdzona przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK; `scripts/check.sh mutants` — 116 mutantów: 101 złapanych, 15 nie do zbudowania, 0 pominiętych. Nie sprawdzono: Linux i pokrycie (sprawdza CI), trwałość po prawdziwym zaniku prądu. |
 | CD-011 | [Transakcje: cel, warunek, limity, odtwarzanie](docs/tasks.md#cd-011) | Claude Code | [PR #30](https://github.com/MoviaQ/crashdb/pull/30) (połączony `bee4afe`, gałąź `cd-011-transakcje`). Moduł `db` i testy `crates/crashdb/tests/db.rs`; [decyzja 0017](docs/decisions/0017-checkpoint-and-journal-lifecycle.md) zatwierdzona przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK; `scripts/check.sh mutanty` — 74 mutanty: 61 złapanych, 13 nie do zbudowania, 0 pominiętych. Znana luka do CD-012: uszkodzony dziennik (np. jeden zepsuty bajt) przy otwarciu jest po cichu ucinany i potwierdzone transakcje giną. Nie sprawdzono: czas checkpointu na Linuksie. |
 | CD-029 | [Blokada pliku bazy](docs/tasks.md#cd-029) | Antigravity | [PR #27](https://github.com/MoviaQ/crashdb/pull/27) (połączony `66beae9`, 2026-12-23), gałąź `cd-029-blokada-pliku`. `DiskFile::try_lock` w bramce dyskowej (`RealFile` na `File::try_lock`, `SimFile` ze zwalnianiem przy `Drop` i awarii), blokada w `Store::create_with_cache` i `Store::open_with_cache` przed pierwszym odczytem/zapisem, błąd `StoreError::AlreadyOpen`. Testy `crates/crashdb/tests/lock.rs` (udawany dysk, prawdziwy plik, drugi proces + `kill -9`) oraz poprawki w `crates/crashdb/tests/store.rs`. Lokalnie na macOS: `scripts/check.sh` OK (fmt, clippy, doc, testy debug i release). Przegląd `peer-pr-review` (OpenCode, runda 1/3): PASS (`0d1b79b`), `cargo mutants --in-diff`: 10 caught / 4 unviable. W CI na `8b0f669`: `Reguły`, `Testy (ubuntu-latest)`, `Testy (macos-latest)`, `Jakość testów` i `CI OK` — zielone. |
 | CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | Claude Code | [PR #22](https://github.com/MoviaQ/crashdb/pull/22) (połączony `36cac7d`, 2026-12-22). `Store::delete`, [decyzja 0015](docs/decisions/0015-strona-wewnetrzna-z-jednym-potomkiem.md) wybrana przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK. Model z usuwaniem do pustej bazy, 600 checkpointów dopisywania i usuwania bez wzrostu pliku, awaria na każdej operacji checkpointu z usuwaniem (20 ziaren). W CI na `402d45d`: Linux i „Jakość testów” OK, testy macOS pominięte przez filtr. |
@@ -113,3 +112,4 @@ Następne w kolejce: CD-030 (po CD-029). CD-020 może poczekać.
 - 2026-12-23: Antigravity ukończył CD-029 ([PR #27](https://github.com/MoviaQ/crashdb/pull/27), `0d1b79b`); `peer-pr-review` PASS, przeniesiono do „Przegląd”.
 - 2026-12-23: Połączono CD-029 ([PR #27](https://github.com/MoviaQ/crashdb/pull/27), `66beae9`); przeniesiono CD-029 do „Gotowe” i CD-030 do „Gotowe do wzięcia”.
 - 2026-12-23: OpenCode skończył CD-013 ([PR #32](https://github.com/MoviaQ/crashdb/pull/32)): decyzja 0019 zatwierdzona, `peer-pr-review` PASS po 4 rundach na `c1cc55a` (po scaleniu z `main` b4fbc63 / CD-012); czeka na scalenie.
+- 2026-12-23: Scalono CD-012 (PR #33, `b4fbc63`) i CD-013 (PR #32, `9132920`); przeniesiono je do „Gotowe”. Mistral Vibe przejął CD-014 (CLI).
