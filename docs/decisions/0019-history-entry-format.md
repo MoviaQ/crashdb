@@ -1,4 +1,4 @@
-# 0018: History entry format and the history length setting
+# 0019: History entry format and the history length setting
 
 Date: 2026-12-23 · Status: accepted
 

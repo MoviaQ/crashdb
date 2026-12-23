@@ -58,7 +58,7 @@ Wygląd zapytań, odpowiedzi i odmów oraz angielski jako język projektu:
 |---|---|
 | `data.db` | Dwa superblocki (zakładki) i strony drzewa po 4 KB |
 | `data.wal` | Dziennik zmian od ostatniego checkpointu |
-| `data.mark` | Znacznik „potwierdzone do transakcji N”, dwie kopie |
+| `data.mark` | Znacznik „potwierdzone do transakcji N”, dwie kopie ([decyzja 0018](decisions/0018-confirmation-mark-format.md)) |
 
 **Strona** ma typ, własny numer, liczbę wpisów, generację i sumę kontrolną.
 Numer pozwala wykryć stronę zapisaną w złym miejscu. Wspólny początek kluczy jest

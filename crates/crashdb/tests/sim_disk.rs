@@ -640,3 +640,58 @@ fn program_without_sync_is_caught_and_with_sync_is_not() {
     assert!(count_losses(false).unwrap() > 0);
     assert_eq!(count_losses(true).unwrap(), 0);
 }
+
+#[test]
+fn a_requested_sync_makes_data_durable_after_a_few_operations() {
+    for seed in 0..200 {
+        let disk = SimDisk::new(seed);
+        let mut file = disk.create("data.mark").unwrap();
+        file.write_at(0, b"mark").unwrap();
+        file.sync_soon().unwrap();
+        for _ in 0..20 {
+            let _len = file.len().unwrap();
+        }
+        disk.crash().unwrap();
+        let disk = disk.restart().unwrap();
+        assert_eq!(
+            contents(&disk, "data.mark").unwrap(),
+            b"mark",
+            "seed {seed}"
+        );
+    }
+}
+
+#[test]
+fn a_crash_right_after_a_requested_sync_can_still_lose_the_data() {
+    let lost = SEEDS.clone().any(|seed| {
+        let disk = SimDisk::new(seed);
+        let mut file = disk.create("data.mark").unwrap();
+        file.write_at(0, b"mark").unwrap();
+        file.sync_soon().unwrap();
+        disk.crash().unwrap();
+        contents(&disk.restart().unwrap(), "data.mark")
+            .unwrap()
+            .is_empty()
+    });
+    assert!(lost);
+}
+
+#[test]
+fn a_failed_requested_sync_is_reported_by_the_next_sync_of_that_file() {
+    for later_is_soon in [false, true] {
+        let disk = SimDisk::new(1);
+        let mut file = disk.create("data.mark").unwrap();
+        disk.inject(
+            disk.operations().unwrap().saturating_add(1),
+            Fault::Error(ErrorKind::PermissionDenied),
+        )
+        .unwrap();
+        file.sync_soon().unwrap();
+        let result = if later_is_soon {
+            file.sync_soon()
+        } else {
+            file.sync()
+        };
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    }
+}
