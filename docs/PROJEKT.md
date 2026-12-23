@@ -49,6 +49,9 @@ zmianę innego agenta. Kolejna grupa trafia do dziennika dopiero po udanym `fsyn
 poprzedniej. Gdy `fsync` dziennika zwróci błąd, baza przestaje
 przyjmować zapisy.
 
+Wygląd zapytań, odpowiedzi i odmów oraz angielski jako język projektu:
+[decyzja 0012](decisions/0012-agent-request-format.md).
+
 ## 3. Co leży na dysku
 
 | Plik | Zawartość |
@@ -145,7 +148,7 @@ Zepsuty znacznik nie blokuje startu, ale baza to zgłasza.
 
 ## 6. Historia celów
 
-- `_historia/<numer>/0000` zawiera czas i cel, a `_historia/<numer>/0001` i
+- `_history/<numer>/0000` zawiera czas i cel, a `_history/<numer>/0001` i
   kolejne po jednym zmienionym kluczu. Wpis `0000` ma też numer wersji formatu,
   więc wartości „przed → po” dojdą w wersji 2 jako osobne wpisy. Numer ma stałą
   długość, żeby wpisy leżały po kolei.
@@ -229,9 +232,7 @@ Wyszły przy składaniu decyzji w całość. Zatwierdzone 2026-12-21 jako decyzj
 
 ## 10. Co może poczekać
 
-- Jak dokładnie wygląda zapytanie agenta i odpowiedź bazy: przed etapem 3.
 - Kiedy robić checkpoint (np. po ilu MB dziennika): etap 3, na podstawie pomiaru.
-- Język nazw w silniku, np. `_historia` czy `_history`: przed etapem 3.
 - React czy czysty JavaScript: przed odtwarzaczem.
 
 Żadna z tych spraw nie blokuje udawanego dysku, od którego zaczynamy.
