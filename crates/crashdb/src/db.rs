@@ -667,6 +667,14 @@ impl<F: DiskFile> Database<F> {
         self.store.superblock()
     }
 
+    pub fn set_settings(&mut self, settings: Settings) -> Result<(), DbError> {
+        if self.read_only {
+            return Err(DbError::ReadOnly);
+        }
+        self.store.set_settings(settings);
+        self.checkpoint()
+    }
+
     pub fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
         Ok(self.store.get(key)?)
     }
