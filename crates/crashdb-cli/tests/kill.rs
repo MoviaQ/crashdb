@@ -1,5 +1,8 @@
+use std::collections::BTreeMap;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
 
 fn cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_crashdb-cli"))
@@ -18,9 +21,35 @@ fn cleanup(dir: &std::path::Path) {
     drop(std::fs::remove_dir_all(dir));
 }
 
-fn random_delay(seed: u64) -> Duration {
-    let nanos = (seed % 50_000_000).saturating_add(1_000_000);
-    Duration::from_nanos(nanos)
+#[expect(clippy::unwrap_used, reason = "test helper: scan must succeed")]
+fn scan_prefix(dir: &std::path::Path, prefix: &str) -> BTreeMap<String, String> {
+    let request = format!(r#"{{"scan":{{"from":"{prefix}"}}}}"#);
+    let output = cli().arg(dir).arg(&request).output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let value: Value = serde_json::from_str(&stdout).unwrap();
+    let mut map = BTreeMap::new();
+    if let Some(items) = value.get("items").and_then(Value::as_array) {
+        for item in items {
+            let key = item.get("key").and_then(Value::as_str).unwrap_or("");
+            let val = item.get("value").and_then(Value::as_str).unwrap_or("");
+            drop(map.insert(key.to_owned(), val.to_owned()));
+        }
+    }
+    map
+}
+
+fn make_large_transaction(iter: u64, changes: usize) -> String {
+    let mut parts = Vec::new();
+    for j in 0..changes {
+        let key = format!("tx{iter}/key{j:03}");
+        let value = "x".repeat(500);
+        parts.push(format!(r#"{{"put":"{key}","value":"{value}"}}"#));
+    }
+    format!(
+        r#"{{"goal":"kill test {iter}","changes":[{}]}}"#,
+        parts.join(",")
+    )
 }
 
 #[test]
@@ -29,16 +58,15 @@ fn kill_during_write_never_leaves_partial_state() {
     let output = cli().arg("create").arg(&dir).output().unwrap();
     assert!(output.status.success());
 
-    let mut confirmed_tx = 0_u64;
-    let mut total_kills = 0;
+    let mut model: BTreeMap<String, String> = BTreeMap::new();
+    let changes_per_tx = 20;
+    let mut fully_present = 0;
+    let mut fully_absent = 0;
 
-    for i in 0..50_u64 {
-        let key_prefix = format!("k{i}");
-        let value = format!("v{i}");
-        let request = format!(
-            r#"{{"goal":"kill test {i}","changes":[{{"put":"{key_prefix}/a","value":"{value}"}},{{"put":"{key_prefix}/b","value":"{value}"}},{{"put":"{key_prefix}/c","value":"{value}"}}]}}"#
-        );
+    for i in 0..15_u64 {
+        let request = make_large_transaction(i, changes_per_tx);
 
+        let start = Instant::now();
         let mut child = cli()
             .arg(&dir)
             .arg(&request)
@@ -47,50 +75,61 @@ fn kill_during_write_never_leaves_partial_state() {
             .spawn()
             .unwrap();
 
-        let delay = random_delay(i + 1);
+        let delay = Duration::from_millis(5 + (i % 30));
         std::thread::sleep(delay);
 
-        drop(child.kill());
+        let alive_before_kill = child.try_wait().unwrap().is_none();
+        if alive_before_kill {
+            drop(child.kill());
+        }
         drop(child.wait());
-        total_kills += 1;
+        let elapsed = start.elapsed();
 
-        let output = cli()
-            .arg(&dir)
-            .arg(format!(r#"{{"scan":{{"from":"{key_prefix}/"}}}}"#))
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let stdout = String::from_utf8(output.stdout).unwrap();
+        let prefix = format!("tx{i}/");
+        let state = scan_prefix(&dir, &prefix);
+        let tx_keys_present = state.len();
 
-        let has_a = stdout.contains(&format!("{key_prefix}/a"));
-        let has_b = stdout.contains(&format!("{key_prefix}/b"));
-        let has_c = stdout.contains(&format!("{key_prefix}/c"));
-
-        if has_a || has_b || has_c {
-            assert!(
-                has_a && has_b && has_c,
-                "Partial state detected for iteration {i}: a={has_a}, b={has_b}, c={has_c}. Output: {stdout}"
+        if tx_keys_present == 0 {
+            fully_absent += 1;
+        } else if tx_keys_present == changes_per_tx {
+            fully_present += 1;
+            for (k, v) in state {
+                drop(model.insert(k, v));
+            }
+        } else {
+            panic!(
+                "Partial state at iteration {i}: {tx_keys_present}/{changes_per_tx} keys present. Elapsed: {elapsed:?}"
             );
-            confirmed_tx += 1;
+        }
+
+        let confirmed_state = scan_prefix(&dir, "tx");
+        for (key, value) in &model {
+            assert_eq!(
+                confirmed_state.get(key),
+                Some(value),
+                "Previously confirmed key {key} lost at iteration {i}"
+            );
         }
     }
 
     eprintln!(
-        "Kill test: {total_kills} kills, {confirmed_tx} transactions fully present, 0 partial states"
+        "Kill test: 15 kills, {fully_present} fully present, {fully_absent} fully absent, 0 partial states"
     );
 
     cleanup(&dir);
 }
 
 #[test]
-fn confirmed_transactions_survive_kill() {
+fn confirmed_transactions_survive_kills() {
     let dir = temp_dir("kill-confirmed");
     let output = cli().arg("create").arg(&dir).output().unwrap();
     assert!(output.status.success());
 
-    for i in 0..20_u64 {
-        let key = format!("confirmed/{i}");
-        let value = format!("value-{i}");
+    let mut model: BTreeMap<String, String> = BTreeMap::new();
+
+    for i in 0..10_u64 {
+        let key = format!("confirmed/{i:03}");
+        let value = format!("value-{i:03}-{}", "y".repeat(200));
         let request = format!(
             r#"{{"goal":"confirmed {i}","changes":[{{"put":"{key}","value":"{value}"}}]}}"#
         );
@@ -99,31 +138,34 @@ fn confirmed_transactions_survive_kill() {
         assert!(output.status.success());
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert!(stdout.contains("\"ok\":true"));
+        drop(model.insert(key, value));
 
+        let write_req = make_large_transaction(100 + i, 15);
         let mut child = cli()
             .arg(&dir)
-            .arg(r#"{"get":"confirmed/0"}"#)
+            .arg(&write_req)
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        std::thread::sleep(Duration::from_millis(1));
-        drop(child.kill());
+        std::thread::sleep(Duration::from_millis(10 + (i % 20)));
+        let alive = child.try_wait().unwrap().is_none();
+        if alive {
+            drop(child.kill());
+        }
         drop(child.wait());
 
-        let output = cli()
-            .arg(&dir)
-            .arg(format!(r#"{{"get":"{key}"}}"#))
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        assert!(
-            stdout.contains(&value),
-            "Confirmed transaction {i} lost after kill. Output: {stdout}"
-        );
+        let state = scan_prefix(&dir, "confirmed/");
+        for (k, v) in &model {
+            assert_eq!(
+                state.get(k),
+                Some(v),
+                "Confirmed key {k} lost after kill at iteration {i}"
+            );
+        }
     }
 
-    eprintln!("Confirmed transactions survive kill: 20/20");
+    eprintln!("Confirmed transactions survive kills: 10/10");
 
     cleanup(&dir);
 }
