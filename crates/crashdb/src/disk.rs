@@ -2,7 +2,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -143,6 +143,7 @@ const SYNC_DELAY: Duration = Duration::from_millis(500);
 #[derive(Debug)]
 struct Flusher {
     requests: Option<mpsc::Sender<()>>,
+    syncing: Arc<Mutex<()>>,
     failure: Arc<Mutex<Option<io::Error>>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -155,6 +156,8 @@ impl Flusher {
         let (requests, received) = mpsc::channel::<()>();
         let failure = Arc::new(Mutex::new(None));
         let report = Arc::clone(&failure);
+        let syncing = Arc::new(Mutex::new(()));
+        let busy = Arc::clone(&syncing);
         let thread = thread::Builder::new()
             .name("crashdb-sync".to_owned())
             .spawn(move || {
@@ -165,35 +168,33 @@ impl Flusher {
                             break;
                         }
                     }
-                    let Ok(mut slot) = report.lock() else {
+                    let Ok(_running) = busy.lock() else {
                         break;
                     };
-                    if let Err(err) = sync() {
+                    if let Err(err) = sync()
+                        && let Ok(mut slot) = report.lock()
+                    {
                         *slot = Some(err);
                     }
                 }
             })?;
         Ok(Self {
             requests: Some(requests),
+            syncing,
             failure,
             thread: Some(thread),
         })
     }
 
     fn alone(&self, sync: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-        let mut failure = self
-            .failure
-            .lock()
-            .map_err(|err| io::Error::other(err.to_string()))?;
-        failure.take().map_or_else(sync, Err)
+        let _running = self.syncing.lock().map_err(|err| poisoned(&err))?;
+        self.check()?;
+        sync()
     }
 
     fn check(&self) -> io::Result<()> {
-        match self.failure.try_lock() {
-            Ok(mut failure) => failure.take().map_or(Ok(()), Err),
-            Err(TryLockError::WouldBlock) => Ok(()),
-            Err(err @ TryLockError::Poisoned(_)) => Err(io::Error::other(err.to_string())),
-        }
+        let mut failure = self.failure.lock().map_err(|err| poisoned(&err))?;
+        failure.take().map_or(Ok(()), Err)
     }
 
     fn request(&self) -> io::Result<()> {
@@ -204,6 +205,10 @@ impl Flusher {
             .send(())
             .map_err(|_closed| stopped())
     }
+}
+
+fn poisoned<T>(err: &PoisonError<T>) -> io::Error {
+    io::Error::other(err.to_string())
 }
 
 fn stopped() -> io::Error {
@@ -439,6 +444,34 @@ mod tests {
         let err = flusher.alone(|| Ok(())).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         unblocker.join().unwrap();
+    }
+
+    #[test]
+    fn a_stored_failure_is_seen_while_the_next_sync_is_running() {
+        let (started, running) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let calls = AtomicU64::new(0);
+        let flusher = Flusher::start(Duration::ZERO, move || {
+            let call = calls.fetch_add(1, Ordering::SeqCst);
+            started.send(()).map_err(io::Error::other)?;
+            let outcome = released.recv_timeout(Duration::from_secs(10));
+            if call == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("{outcome:?}"),
+                ));
+            }
+            Ok(())
+        })
+        .unwrap();
+        flusher.request().unwrap();
+        running.recv_timeout(Duration::from_secs(10)).unwrap();
+        flusher.request().unwrap();
+        release.send(()).unwrap();
+        running.recv_timeout(Duration::from_secs(10)).unwrap();
+        let result = flusher.request();
+        release.send(()).unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]
