@@ -98,6 +98,21 @@ class CheckRepoTest(unittest.TestCase):
         errors = check_repo.check_links(self.root)
         self.assertEqual(len([e for e in errors if e.startswith("a.md")]), 1)
 
+    def test_prose_keeps_list_item_continuation(self) -> None:
+        self.write("a.md", "- item\n    [link](missing.md)\n")
+        errors = check_repo.check_links(self.root)
+        self.assertEqual(len([e for e in errors if e.startswith("a.md")]), 1)
+
+    def test_prose_keeps_paragraph_continuation(self) -> None:
+        self.write("a.md", "Some paragraph\n    with [link](missing.md)\n")
+        errors = check_repo.check_links(self.root)
+        self.assertEqual(len([e for e in errors if e.startswith("a.md")]), 1)
+
+    def test_prose_closer_longer_than_opener(self) -> None:
+        self.write("a.md", "```\ncode\n````\n[real](missing.md)\n")
+        errors = check_repo.check_links(self.root)
+        self.assertEqual(len([e for e in errors if e.startswith("a.md")]), 1)
+
     def test_skipped_tests(self) -> None:
         for attr in ["#[ignore]", '#[ignore = "slow"]', "#[\n    ignore\n]", "#[cfg_attr(unix, ignore)]", "#[test] #[ignore]"]:
             with self.subTest(attr=attr):

@@ -11,7 +11,6 @@ check() {
     name="$2"
     dir="$TMP/$expect-$name"
     mkdir -p "$dir"
-    # The gate now requires disk.rs to exist; create a minimal one.
     printf 'pub fn placeholder() {}\n' > "$dir/disk.rs"
     cat > "$dir/sample.rs"
     if [ "$expect" = "pass" ]; then
@@ -118,21 +117,15 @@ use std::{
 };
 RS
 
-# --- Fail-closed checks: missing/invalid source directory ---
-
-# Missing directory must fail.
 ! sh "$GATE" "$TMP/nonexistent-dir-xyz" >/dev/null 2>&1 || { echo "FAIL (expected fail): missing-directory" >&2; exit 1; }
 
-# Existing but empty directory (no .rs files) must fail.
 mkdir -p "$TMP/empty-dir"
 ! sh "$GATE" "$TMP/empty-dir" >/dev/null 2>&1 || { echo "FAIL (expected fail): empty-directory" >&2; exit 1; }
 
-# Directory with .rs files but no disk.rs must fail.
 mkdir -p "$TMP/no-disk-rs"
 printf 'pub fn ok() {}\n' > "$TMP/no-disk-rs/lib.rs"
 ! sh "$GATE" "$TMP/no-disk-rs" >/dev/null 2>&1 || { echo "FAIL (expected fail): missing-disk-rs" >&2; exit 1; }
 
-# Path that is a file, not a directory, must fail.
 printf 'not a dir\n' > "$TMP/afile"
 ! sh "$GATE" "$TMP/afile" >/dev/null 2>&1 || { echo "FAIL (expected fail): path-is-file" >&2; exit 1; }
 

@@ -9,8 +9,6 @@ done
 PATTERN='(^|[^A-Za-z0-9_])((std|core|tokio|async_std|smol)[[:space:]]*::[[:space:]]*fs([^A-Za-z0-9_]|$)|fs[[:space:]]*::|File[[:space:]]*::[[:space:]]*(open|create|create_new|options)([^A-Za-z0-9_]|$)|OpenOptions([^A-Za-z0-9_]|$))|::[[:space:]]*fs([^A-Za-z0-9_]|$)'
 GROUPED_PATTERN='(^|[^A-Za-z0-9_])use([[:space:]]+|::[[:space:]]*)(::[[:space:]]*)?(std|core|tokio|async_std|smol)[[:space:]]*::[[:space:]]*\{[[:space:]]*([^;]*[^A-Za-z0-9_])?fs([^A-Za-z0-9_]|$)'
 
-# Fail closed: the source directory must exist, be a directory, contain at
-# least one .rs file, and the disk gate itself (disk.rs) must be present.
 if [ ! -d "$SRC_DIR" ]; then
     echo "Disk gate: source directory '$SRC_DIR' does not exist or is not a directory." >&2
     exit 1

@@ -35,8 +35,6 @@ coverage() {
 mutants() {
   local changes
   changes=$(mktemp)
-  # Use EXIT trap so the temp file is removed even when the shell exits
-  # from inside this function under `set -euo pipefail`.
   trap 'rm -f "$changes"' EXIT
   git diff "${BASE:-origin/main}...HEAD" > "$changes"
   step cargo mutants --in-diff "$changes" --no-shuffle -- --locked
