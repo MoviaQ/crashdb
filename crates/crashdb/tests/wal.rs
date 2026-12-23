@@ -113,6 +113,10 @@ impl DiskFile for FailingFile {
             Ok(4)
         }
     }
+
+    fn try_lock(&mut self) -> io::Result<bool> {
+        Err(io::Error::from(ErrorKind::Unsupported))
+    }
 }
 
 #[test]

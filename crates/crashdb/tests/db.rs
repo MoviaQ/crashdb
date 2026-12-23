@@ -78,6 +78,7 @@ fn recovery_empties_the_journal_and_keeps_the_numbering() {
     let disk = SimDisk::new(1);
     let mut db = create(&disk).unwrap();
     let _tx = db.commit(&put("a", "1")).unwrap();
+    drop(db);
     let db = Database::open(&disk).unwrap();
     assert!(disk.open(WAL_FILE).unwrap().is_empty().unwrap());
     let superblock = *db.superblock();

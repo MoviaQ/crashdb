@@ -24,9 +24,8 @@ Brak.
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
-| CD-029 | [Blokada pliku bazy](docs/tasks.md#cd-029) | 3 | 🟡 Średnie | — |
 
-Następne w kolejce: CD-029 (można brać od razu). CD-020 może poczekać.
+Następne w kolejce: CD-020 (może poczekać).
 
 ## Backlog
 
@@ -71,7 +70,9 @@ Następne w kolejce: CD-029 (można brać od razu). CD-020 może poczekać.
 
 ## Przegląd
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-029 | [Blokada pliku bazy](docs/tasks.md#cd-029) | Antigravity | [PR #27](https://github.com/MoviaQ/crashdb/pull/27) (gałąź `cd-029-blokada-pliku`, kod `0d1b79b`). `DiskFile::try_lock` w bramce dyskowej (`RealFile` na `File::try_lock`, `SimFile` ze zwalnianiem przy `Drop` i awarii), blokada w `Store::create_with_cache` i `Store::open_with_cache` przed pierwszym odczytem/zapisem, błąd `StoreError::AlreadyOpen`. Testy `crates/crashdb/tests/lock.rs` (udawany dysk, prawdziwy plik, drugi proces + `kill -9`) oraz poprawki w `crates/crashdb/tests/store.rs`. Lokalnie na macOS: `scripts/check.sh` OK (fmt, clippy, doc, testy debug i release). Przegląd `peer-pr-review` (OpenCode, runda 1/3): PASS (`0d1b79b`), `cargo mutants --in-diff`: 10 caught / 4 unviable. CI na `0d1b79b`: Reguły, Testy (Ubuntu i macOS) — OK; Jakość testów w toku. |
 
 ## Gotowe
 
@@ -109,3 +110,4 @@ Brak.
 - 2026-12-22: Połączono CD-007 (PR #22, `36cac7d`), CD-008 (PR #23, `4d1ce2e`) i CD-010 (PR #24, `454e3e9`); przeniesiono je do „Gotowe”.
 - 2026-12-23: Zaktualizowano README i porządek tablicy po scaleniu CD-007, CD-008 i CD-010.
 - 2026-12-23: Maciej zatwierdził decyzję 0012 (CD-009). CD-011 ma spełniony warunek startu. Doszła karta CD-030 (tłumaczenie na angielski).
+- 2026-12-23: Antigravity ukończył CD-029 ([PR #27](https://github.com/MoviaQ/crashdb/pull/27), `0d1b79b`); `peer-pr-review` PASS, przeniesiono do „Przegląd”.

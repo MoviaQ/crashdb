@@ -90,6 +90,12 @@ pub trait DiskFile {
     fn is_empty(&self) -> io::Result<bool> {
         Ok(self.len()? == 0)
     }
+
+    /// Zakłada wyłączną blokadę pliku do momentu zamknięcia uchwytu.
+    ///
+    /// Zwraca `Ok(true)`, gdy blokada została założona, `Ok(false)`, gdy trzyma
+    /// ją już inny uchwyt lub proces, albo błąd dysku.
+    fn try_lock(&mut self) -> io::Result<bool>;
 }
 
 /// Implementacja [`Disk`] oparta na prawdziwym katalogu systemu plików.
@@ -178,6 +184,14 @@ impl DiskFile for RealFile {
 
     fn len(&self) -> io::Result<u64> {
         Ok(self.file.metadata()?.len())
+    }
+
+    fn try_lock(&mut self) -> io::Result<bool> {
+        match self.file.try_lock() {
+            Ok(()) => Ok(true),
+            Err(fs::TryLockError::WouldBlock) => Ok(false),
+            Err(fs::TryLockError::Error(err)) => Err(err),
+        }
     }
 }
 
@@ -455,6 +469,10 @@ mod tests {
         fn len(&self) -> io::Result<u64> {
             u64::try_from(self.data.len())
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        }
+
+        fn try_lock(&mut self) -> io::Result<bool> {
+            Err(io::Error::from(io::ErrorKind::Unsupported))
         }
     }
 

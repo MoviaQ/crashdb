@@ -88,6 +88,8 @@ pub enum StoreError {
     },
     /// Tworzenie bazy zostało przerwane, więc bazy jeszcze nie ma.
     Unfinished,
+    /// Baza jest już otwarta przez inny uchwyt lub proces.
+    AlreadyOpen,
     AlreadyExists,
     GenerationsExhausted,
     /// Po błędzie zapisu superblocku nie wiadomo, która wersja leży na dysku.
@@ -136,6 +138,7 @@ impl fmt::Display for StoreError {
                 f,
                 "tworzenie bazy zostało przerwane; utwórz ją ponownie, żeby je dokończyć"
             ),
+            Self::AlreadyOpen => write!(f, "baza jest już otwarta"),
             Self::AlreadyExists => write!(f, "plik danych już istnieje"),
             Self::GenerationsExhausted => write!(f, "skończyły się numery generacji"),
             Self::NeedsReopen => write!(
@@ -215,9 +218,13 @@ impl<F: DiskFile> Store<F> {
             return Err(StoreError::InvalidCacheSize);
         };
         let mut file = match disk.create(DATA_FILE) {
-            Ok(file) => file,
+            Ok(mut file) => {
+                lock_file(&mut file)?;
+                file
+            }
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {
                 let mut file = disk.open(DATA_FILE)?;
+                lock_file(&mut file)?;
                 if !Head::read(&file)?.is_unfinished() {
                     return Err(StoreError::AlreadyExists);
                 }
@@ -260,6 +267,7 @@ impl<F: DiskFile> Store<F> {
             return Err(StoreError::InvalidCacheSize);
         };
         let mut file = disk.open(DATA_FILE)?;
+        lock_file(&mut file)?;
         let head = Head::read(&file)?;
         if head.is_unfinished() {
             return Err(StoreError::Unfinished);
@@ -499,6 +507,13 @@ fn second_superblock(first: Superblock) -> Superblock {
         generation: 2,
         ..first
     }
+}
+
+fn lock_file(file: &mut impl DiskFile) -> Result<(), StoreError> {
+    if !file.try_lock()? {
+        return Err(StoreError::AlreadyOpen);
+    }
+    Ok(())
 }
 
 fn write_superblock(file: &mut impl DiskFile, superblock: &Superblock) -> Result<(), StoreError> {
