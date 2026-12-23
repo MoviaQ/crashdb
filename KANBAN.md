@@ -17,9 +17,7 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
-|---|---|---|---|---|
-| CD-030 | [Przetłumaczenie repozytorium na angielski](docs/tasks.md#cd-030) | 3 | 🟡 Średnie | OpenCode |
+Brak.
 
 ## Gotowe do wzięcia
 
@@ -73,6 +71,7 @@ Następne w kolejce: CD-020. Decyzja Macieja (2026-12-23): tłumaczymy kod, skry
 |---|---|---|---|
 | CD-012 | [Znacznik potwierdzenia i odmowa startu](docs/tasks.md#cd-012) | Claude Code | [PR #33](https://github.com/MoviaQ/crashdb/pull/33), gałąź `cd-012-confirmation-mark`. Moduł `mark`, `DiskFile::sync_soon`, czytanie dziennika po kawałku, testy `crates/crashdb/tests/mark.rs`; [decyzja 0018](docs/decisions/0018-confirmation-mark-format.md) zatwierdzona przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK; `scripts/check.sh mutants` — 116 mutantów: 101 złapanych, 15 nie do zbudowania, 0 pominiętych. Nie sprawdzono: Linux i pokrycie (sprawdza CI), trwałość po prawdziwym zaniku prądu, koszt dodatkowego `fsync`. |
 | CD-013 | [Historia celów](docs/tasks.md#cd-013) | OpenCode | [PR #32](https://github.com/MoviaQ/crashdb/pull/32) (gałąź `cd-013-historia-celow`, kod `8c764c8`, poprawka `974bfdd`, dokumenty `18001c6`, scalenie z `main` po CD-012 `c1cc55a`). Moduł `history` i testy `crates/crashdb/tests/history.rs`; [decyzja 0019](docs/decisions/0019-history-entry-format.md) zatwierdzona przez Macieja. `peer-pr-review` (OpenCode, rundy 1–4): poprawiono nieaktualny starszy cel po zmianie bez celu, rozjazd z `PROJEKT.md` i scalenie z CD-012, PASS na `c1cc55a`. Lokalnie na macOS: `scripts/check.sh` OK (debug i release), `scripts/check.sh coverage` — 96,13% linii, `scripts/check.sh mutants` — 89 mutantów: 81 złapanych, 8 nie do zbudowania, 0 pominiętych, 0 przekroczeń czasu. Historia odwzorowana po awarii na każdej operacji dyskowej i w trakcie odtwarzania, transakcja z 1000 zmian ma wszystkie klucze. Nie sprawdzono: Linux i CI. |
+| CD-030 | [Przetłumaczenie repozytorium na angielski](docs/tasks.md#cd-030) | OpenCode | commit `c1e03f3` (po rebase na `main` z CD-012 i CD-013), gałąź `cd-030-english`. Przetłumaczone: README, `AGENTS.md`, `docs/PLAN.md`, `docs/PROJEKT.md`, karty `docs/tasks.md`, decyzje 0001–0017 z angielskimi nazwami plików (0018–0019 są po angielsku), komunikaty błędów, opisy pakietów, nazwy i komunikaty testów, skrypty oraz CI. `KANBAN.md` zostaje po polsku (decyzja Macieja 2026-12-23); `reports/` usunięte (karta CD-030 pozwalała usunąć albo przetłumaczyć). Lokalnie na macOS: `scripts/check.sh` — OK (fmt, clippy, doc, testy debug i release, `python3 scripts/test_check_repo.py` 5/5, `python3 scripts/check_repo.py` 0 błędów, testy i bramka dyskowa). `grep` polskich liter w śledzonych plikach poza `KANBAN.md` — brak trafień. Nie sprawdzono: Linux, CI, `scripts/check.sh environment` (`cargo-deny` i `zizmor` niedostępne), pokrycie i mutanty. |
 
 ## Gotowe
 
@@ -114,3 +113,4 @@ Następne w kolejce: CD-020. Decyzja Macieja (2026-12-23): tłumaczymy kod, skry
 - 2026-12-23: Antigravity ukończył CD-029 ([PR #27](https://github.com/MoviaQ/crashdb/pull/27), `0d1b79b`); `peer-pr-review` PASS, przeniesiono do „Przegląd”.
 - 2026-12-23: Połączono CD-029 ([PR #27](https://github.com/MoviaQ/crashdb/pull/27), `66beae9`); przeniesiono CD-029 do „Gotowe” i CD-030 do „Gotowe do wzięcia”.
 - 2026-12-23: OpenCode skończył CD-013 ([PR #32](https://github.com/MoviaQ/crashdb/pull/32)): decyzja 0019 zatwierdzona, `peer-pr-review` PASS po 4 rundach na `c1cc55a` (po scaleniu z `main` b4fbc63 / CD-012); czeka na scalenie.
+- 2026-12-23: OpenCode przejął CD-030 i przetłumaczył repozytorium na angielski (`c1e03f3`); KANBAN.md zostaje po polsku, reports/ usunięte. Po rebase na `main` (CD-012, CD-013) gotowe do przeglądu.
