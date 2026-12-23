@@ -5,6 +5,7 @@ pub mod checksum;
 pub mod db;
 pub mod disk;
 pub mod format;
+pub mod history;
 pub mod mark;
 pub mod sim;
 pub mod store;

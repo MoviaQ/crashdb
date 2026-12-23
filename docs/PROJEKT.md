@@ -156,8 +156,11 @@ Zepsuty znacznik nie blokuje startu, ale baza to zgłasza.
   odtwarza więc dokładnie te same wpisy.
 - Agent może historię czytać, ale nie może jej zmieniać.
 - Cel jest pokazywany jako „cel podany przez agenta”, bo to deklaracja.
-- Transakcja bez celu nie ma wpisu. Zapytana o klucz bez wpisu, baza mówi, że
-  zmiana jest starsza niż historia albo została zrobiona bez celu.
+- Transakcja bez celu nie ma wpisu `0000`, ale zostawia pod
+  `_history/<numer>/0001` i kolejnymi znaczniki zmienionych kluczy, żeby pytanie
+  o nie nie przypisało ich do starszego celu. Zapytana o klucz bez wpisu (także
+  zmieniony bez celu), baza mówi, że zmiana jest starsza niż historia albo
+  została zrobiona bez celu.
 
 ## 7. Usuwanie
 
