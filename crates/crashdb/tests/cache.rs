@@ -58,40 +58,40 @@ fn tiny_cache_matches_model() {
         let mut rng = Rng(0x0008_0000_0000_0000 | u64::try_from(frames).unwrap());
 
         for i in 0..350_u32 {
-            let key = format!("klucz/{i:04}/{}", rng.below(5)).into_bytes();
+            let key = format!("key/{i:04}/{}", rng.below(5)).into_bytes();
             let value_len = rng.below(250);
             let value = rng.bytes(value_len);
             store.insert(&key, &value).unwrap();
             model.extend([(key, value)]);
             if i % 90 == 89 {
                 store.checkpoint(LOG).unwrap();
-                assert_eq!(contents(&mut store).unwrap(), model, "ramki {frames}");
+                assert_eq!(contents(&mut store).unwrap(), model, "frames {frames}");
             }
         }
         store.checkpoint(LOG).unwrap();
-        assert_eq!(contents(&mut store).unwrap(), model, "ramki {frames}");
+        assert_eq!(contents(&mut store).unwrap(), model, "frames {frames}");
         for key in model.keys().take(80) {
             assert_eq!(store.get(key).unwrap().as_ref(), model.get(key));
         }
 
         drop(store);
         let mut reopened = Store::open_with_cache(&disk, frames).unwrap();
-        assert_eq!(contents(&mut reopened).unwrap(), model, "ramki {frames}");
+        assert_eq!(contents(&mut reopened).unwrap(), model, "frames {frames}");
 
         for _ in 0..160_u32 {
             let index = rng.below(350);
-            let key = format!("klucz/{index:04}/{}", rng.below(5)).into_bytes();
+            let key = format!("key/{index:04}/{}", rng.below(5)).into_bytes();
             let value_len = rng.below(600);
             let value = rng.bytes(value_len);
             reopened.insert(&key, &value).unwrap();
             model.extend([(key, value)]);
         }
         reopened.checkpoint(LOG).unwrap();
-        assert_eq!(contents(&mut reopened).unwrap(), model, "ramki {frames}");
+        assert_eq!(contents(&mut reopened).unwrap(), model, "frames {frames}");
         drop(reopened);
 
         let mut reopened = Store::open_with_cache(&disk, frames).unwrap();
-        assert_eq!(contents(&mut reopened).unwrap(), model, "ramki {frames}");
+        assert_eq!(contents(&mut reopened).unwrap(), model, "frames {frames}");
     }
 }
 
@@ -102,7 +102,7 @@ fn tiny_cache_deletes_down_to_empty_and_inserts_again() {
         let mut store = Store::create_with_cache(&disk, Settings::default(), LOG, frames).unwrap();
         let mut model = Model::new();
         for i in 0..300_u32 {
-            let key = format!("klucz/{i:04}").into_bytes();
+            let key = format!("key/{i:04}").into_bytes();
             let value = vec![u8::try_from(i.checked_rem(251).unwrap()).unwrap(); 300];
             store.insert(&key, &value).unwrap();
             model.extend([(key, value)]);
@@ -111,12 +111,12 @@ fn tiny_cache_deletes_down_to_empty_and_inserts_again() {
         assert_eq!(contents(&mut store).unwrap(), model);
 
         for i in (0..300_u32).step_by(2) {
-            let key = format!("klucz/{i:04}").into_bytes();
+            let key = format!("key/{i:04}").into_bytes();
             store.delete(&key).unwrap();
             let _old = model.remove(&key);
         }
         store.checkpoint(LOG).unwrap();
-        assert_eq!(contents(&mut store).unwrap(), model, "ramki {frames}");
+        assert_eq!(contents(&mut store).unwrap(), model, "frames {frames}");
 
         let keys: Vec<_> = model.keys().cloned().collect();
         for key in keys {
@@ -124,14 +124,14 @@ fn tiny_cache_deletes_down_to_empty_and_inserts_again() {
         }
         model.clear();
         store.checkpoint(LOG).unwrap();
-        assert_eq!(contents(&mut store).unwrap(), model, "ramki {frames}");
-        store.insert(b"nowy", b"1").unwrap();
-        model.extend([(b"nowy".to_vec(), b"1".to_vec())]);
+        assert_eq!(contents(&mut store).unwrap(), model, "frames {frames}");
+        store.insert(b"new", b"1").unwrap();
+        model.extend([(b"new".to_vec(), b"1".to_vec())]);
         store.checkpoint(LOG).unwrap();
-        assert_eq!(contents(&mut store).unwrap(), model, "ramki {frames}");
+        assert_eq!(contents(&mut store).unwrap(), model, "frames {frames}");
         drop(store);
         let mut reopened = Store::open_with_cache(&disk, frames).unwrap();
-        assert_eq!(contents(&mut reopened).unwrap(), model, "ramki {frames}");
+        assert_eq!(contents(&mut reopened).unwrap(), model, "frames {frames}");
     }
 }
 
@@ -140,22 +140,22 @@ fn cache_serves_repeated_reads_without_disk_reads() {
     let disk = SimDisk::new(1);
     let mut store = Store::create_with_cache(&disk, Settings::default(), LOG, 2).unwrap();
     for i in 0..400_u32 {
-        let key = format!("klucz/{i:04}").into_bytes();
+        let key = format!("key/{i:04}").into_bytes();
         store
-            .insert(&key, &format!("wartosc/{i}").repeat(4).into_bytes())
+            .insert(&key, &format!("value/{i}").repeat(4).into_bytes())
             .unwrap();
     }
     store.checkpoint(LOG).unwrap();
     drop(store);
 
     let mut store = Store::open_with_cache(&disk, 2).unwrap();
-    let key = b"klucz/0100".to_vec();
+    let key = b"key/0100".to_vec();
     let _first = store.get(&key).unwrap().unwrap();
     let operations = disk.operations().unwrap();
     for _ in 0..50 {
         assert_eq!(
             store.get(&key).unwrap(),
-            Some("wartosc/100".repeat(4).into_bytes())
+            Some("value/100".repeat(4).into_bytes())
         );
     }
     assert_eq!(disk.operations().unwrap(), operations);

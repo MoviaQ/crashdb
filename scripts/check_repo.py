@@ -43,19 +43,19 @@ def check_links(root: Path) -> list[str]:
             target, _, anchor = unquote(link).partition("#")
             path = (doc.parent / target).resolve() if target else doc
             if not path.exists():
-                errors.append(f"{doc.relative_to(root)}: link prowadzi donikąd: {link}")
+                errors.append(f"{doc.relative_to(root)}: link leads nowhere: {link}")
             elif anchor and path.suffix == ".md" and anchor not in anchors(path):
-                errors.append(f"{doc.relative_to(root)}: brak nagłówka: {link}")
+                errors.append(f"{doc.relative_to(root)}: missing heading: {link}")
     return errors
 
 
 def check_board(root: Path) -> list[str]:
     rows = re.findall(r"^\s*\|[^|\n]*?\b(CD-\d+)\b[^|\n]*\|", (root / "KANBAN.md").read_text(), re.M)
     cards = re.findall(r"^##\s+(CD-\d+)\b", (root / "docs/tasks.md").read_text(), re.M)
-    errors = [f"KANBAN.md: {i} występuje {n} razy" for i, n in Counter(rows).items() if n > 1]
-    errors += [f"docs/tasks.md: karta {i} powtórzona" for i, n in Counter(cards).items() if n > 1]
-    errors += [f"KANBAN.md: brak zadania {i}, które ma kartę" for i in sorted(set(cards) - set(rows))]
-    errors += [f"docs/tasks.md: brak karty {i}" for i in sorted(set(rows) - set(cards) - {"CD-000"})]
+    errors = [f"KANBAN.md: {i} appears {n} times" for i, n in Counter(rows).items() if n > 1]
+    errors += [f"docs/tasks.md: card {i} is repeated" for i, n in Counter(cards).items() if n > 1]
+    errors += [f"KANBAN.md: missing task {i}, which has a card" for i in sorted(set(cards) - set(rows))]
+    errors += [f"docs/tasks.md: missing card {i}" for i in sorted(set(rows) - set(cards) - {"CD-000"})]
     return errors
 
 
@@ -64,7 +64,7 @@ def check_crates(root: Path) -> list[str]:
     for manifest in tracked(root, "*Cargo.toml"):
         data = tomllib.loads(manifest.read_text())
         if "package" in data and data.get("lints") != {"workspace": True}:
-            errors.append(f"{manifest.relative_to(root)}: brak `[lints] workspace = true`")
+            errors.append(f"{manifest.relative_to(root)}: missing `[lints] workspace = true`")
     return errors
 
 
@@ -74,7 +74,7 @@ def check_skipped_tests(root: Path) -> list[str]:
         text = src.read_text()
         for match in IGNORE.finditer(text):
             line = text.count("\n", 0, match.start()) + 1
-            errors.append(f"{src.relative_to(root)}:{line}: wyłączony test (`#[ignore]`)")
+            errors.append(f"{src.relative_to(root)}:{line}: disabled test (`#[ignore]`)")
     return errors
 
 
@@ -83,7 +83,7 @@ def main() -> int:
     errors = check_links(root) + check_board(root) + check_crates(root) + check_skipped_tests(root)
     for error in errors:
         print(error, file=sys.stderr)
-    print(f"Spójność repozytorium: {len(errors)} błędów")
+    print(f"Repository consistency: {len(errors)} errors")
     return 1 if errors else 0
 
 

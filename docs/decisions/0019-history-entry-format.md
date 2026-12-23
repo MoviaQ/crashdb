@@ -5,7 +5,7 @@ Date: 2026-12-23 · Status: accepted
 ## Context
 
 [`docs/PROJEKT.md`](../PROJEKT.md), section 6, and decisions
-[0006](0006-historia-celow-w-bazie.md) and
+[0006](0006-goal-history-in-the-database.md) and
 [0012](0012-agent-request-format.md) say that history lives in the tree under
 `_history/<transaction>/0000`, `0001` and following, each `0000` carries the
 format version, time and the agent's goal, and each following entry names one

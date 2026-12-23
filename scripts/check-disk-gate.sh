@@ -97,10 +97,10 @@ normalize() {
 }
 
 found=0
-lista=$(mktemp)
-trap 'rm -f "$lista"' EXIT
+files=$(mktemp)
+trap 'rm -f "$files"' EXIT
 
-find "$SRC_DIR" -type f -name '*.rs' | sort > "$lista"
+find "$SRC_DIR" -type f -name '*.rs' | sort > "$files"
 while IFS= read -r file; do
     case "$file" in
         "$SRC_DIR/disk.rs"|"$SRC_DIR/disk/"*)
@@ -112,20 +112,20 @@ while IFS= read -r file; do
     normalized=$(normalize "$file")
     collapsed=""
     if printf '%s\n' "$normalized" | grep -qE "$PATTERN|$GROUPED_PATTERN"; then
-        collapsed="trafienie po usunięciu komentarzy i zwinięciu białych znaków"
+        collapsed="match after removing comments and collapsing whitespace"
     fi
 
     if [ -n "$matches" ] || [ -n "$collapsed" ]; then
-        echo "Naruszono bramkę dyskową w $file:" >&2
+        echo "Disk gate violated in $file:" >&2
         [ -n "$matches" ] && echo "$matches" >&2
         [ -n "$collapsed" ] && echo "$collapsed" >&2
         found=1
     fi
-done < "$lista"
+done < "$files"
 
 if [ "$found" -ne 0 ]; then
-    echo "Silnik może używać plików wyłącznie przez bramkę dyskową (disk.rs)." >&2
+    echo "The engine may use files only through the disk gate (disk.rs)." >&2
     exit 1
 fi
 
-echo "OK: brak użyć systemu plików poza bramką dyskową."
+echo "OK: no filesystem uses outside the disk gate."

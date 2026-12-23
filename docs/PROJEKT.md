@@ -1,241 +1,249 @@
-# Dokument projektu crashdb
+# crashdb project document
 
-Data: 2026-12-21 · Status: zatwierdzony przez Macieja
+Date: 2026-12-21 · Status: approved by Maciej
 
-Dokument mówi, co baza obiecuje, jak tej obietnicy dotrzymuje i jak to
-udowodnimy. Powody wyborów są w `docs/decisions/`, a etapy w `docs/PLAN.md`.
+This document says what the database promises, how it keeps that promise and how
+we will prove it. Reasons behind choices are in `docs/decisions/`, and stages are
+in `docs/PLAN.md`.
 
-## 1. Co obiecujemy
+## 1. What we promise
 
-1. **Zatwierdzone zostaje.** Gdy baza odpowie „zatwierdzone”, zmiana przetrwa
-   ubicie programu i zanik prądu.
-2. **Wszystko albo nic.** Po awarii transakcja jest widoczna w całości albo
-   wcale.
-3. **Uszkodzenie nie jest ukrywane.** Gdy baza wykryje, że dysk zepsuł
-   potwierdzone dane, mówi o tym, zamiast po cichu oddać złe.
+1. **Committed stays.** Once the database answers "committed", the change
+   survives killing the program and a power loss.
+2. **All or nothing.** After a crash, a transaction is visible either in full or
+   not at all.
+3. **Damage is not hidden.** When the database detects that the disk corrupted
+   committed data, it says so instead of silently returning wrong data.
 
-**Czego nie obiecujemy:**
+**What we do not promise:**
 
-- Odzyskania danych po zepsuciu dysku. Wykrywamy to, ale nie mamy drugiej kopii.
-- Ochrony przed dyskiem, który twierdzi, że zapisał, a nie zapisał.
-- Wykrycia każdego uszkodzenia. Znane luki opisuje sekcja 5.
-- Że odpowiedź zawsze dotrze. Jeśli awaria nastąpi tuż przed odpowiedzią,
-  transakcja mogła zostać zapisana, choć klient o tym nie wie. Powinien wtedy
-  sprawdzić stan albo ponowić zapis z warunkiem.
+- Recovering data after disk corruption. We detect it, but we have no second copy.
+- Protection against a disk that claims it wrote when it did not.
+- Detecting every kind of damage. Known gaps are described in section 5.
+- That an answer always arrives. If a crash happens right before the answer, the
+  transaction may have been saved even though the client does not know. It should
+  then check the state or retry the write with a condition.
 
-## 2. Jak płynie zapis
+## 2. How a write flows
 
-1. Agent otwiera transakcję i podaje **cel**, np. „obniżka świąteczna”. Celu nie
-   da się potem zmienić. Silnik od razu zgłasza go do dziennika zdarzeń, z
-   którego korzysta odtwarzacz.
-2. Agent zgłasza zmiany. Mogą mieć **warunek**: „tylko jeśli cena to 69”.
-   Zmiany czekają w pamięci.
-3. Przy zatwierdzaniu baza sprawdza warunki. Jeden niespełniony odrzuca całą
-   transakcję. Potem dopisuje do dziennika `Begin` z celem, wszystkie zmiany i
-   `Commit` z czasem.
-4. `fsync`, czyli polecenie „zapisz naprawdę na dysk”. Transakcje zatwierdzane w
-   tym samym czasie tworzą grupę i dzielą jeden `fsync`.
-5. Baza odpowiada „zatwierdzone” wszystkim transakcjom z grupy.
-6. Zmiany i wpis historii trafiają do drzewa w pamięci jako poprawki czekające obok
-   stron ([decyzja 0013](decisions/0013-zamrozona-strona-i-poprawki.md)),
-   a w tle zapisuje się znacznik „potwierdzone do N”.
-7. Co jakiś czas **checkpoint** przenosi zmiany z pamięci do pliku danych.
+1. An agent opens a transaction and gives a **goal**, for example "holiday
+   discount". The goal cannot be changed later. The engine reports it to the event
+   journal straight away, which the player uses.
+2. The agent submits changes. They may have a **condition**: "only if the price
+   is 69". Changes wait in memory.
+3. At commit, the database checks conditions. One failed condition rejects the
+   whole transaction. Then it appends to the journal `Begin` with the goal, all
+   changes and `Commit` with the time.
+4. `fsync`, that is the command "really write to disk". Transactions committed at
+   the same time form a group and share one `fsync`.
+5. The database answers "committed" to all transactions in the group.
+6. Changes and history entries go into the in-memory tree as amendments waiting
+   next to the pages ([decision 0013](decisions/0013-frozen-page-and-amendments.md)),
+   and in the background a "confirmed through N" mark is saved.
+7. From time to time a **checkpoint** moves changes from memory into the data file.
 
-Odczyty widzą tylko ostatni zatwierdzony stan.
+Reads see only the last committed state.
 
-Otwartych może być wiele transakcji, ale zatwierdzane są po kolei. Warunek widzi
-wszystkie wcześniejsze, także z tej samej grupy. Zapis bez warunku może nadpisać
-zmianę innego agenta. Kolejna grupa trafia do dziennika dopiero po udanym `fsync`
-poprzedniej. Gdy `fsync` dziennika zwróci błąd, baza przestaje
-przyjmować zapisy.
+Many transactions may be open at once, but they are committed in order. A
+condition sees all earlier transactions, including those in the same group. A
+write without a condition may overwrite another agent's change. The next group
+goes to the journal only after the previous `fsync` succeeded. When the journal
+`fsync` returns an error, the database stops accepting writes.
 
-Wygląd zapytań, odpowiedzi i odmów oraz angielski jako język projektu:
-[decyzja 0012](decisions/0012-agent-request-format.md).
+Shape of requests, answers and refusals, and English as the project language:
+[decision 0012](decisions/0012-agent-request-format.md).
 
-## 3. Co leży na dysku
+## 3. What lies on disk
 
-| Plik | Zawartość |
+| File | Contents |
 |---|---|
-| `data.db` | Dwa superblocki (zakładki) i strony drzewa po 4 KB |
-| `data.wal` | Dziennik zmian od ostatniego checkpointu |
-| `data.mark` | Znacznik „potwierdzone do transakcji N”, dwie kopie ([decyzja 0018](decisions/0018-confirmation-mark-format.md)) |
+| `data.db` | Two superblocks (tabs) and tree pages of 4 KB each |
+| `data.wal` | Journal of changes since the last checkpoint |
+| `data.mark` | Mark "confirmed through transaction N", two copies ([decision 0018](decisions/0018-confirmation-mark-format.md)) |
 
-**Strona** ma typ, własny numer, liczbę wpisów, generację i sumę kontrolną.
-Numer pozwala wykryć stronę zapisaną w złym miejscu. Wspólny początek kluczy jest
-na stronie zapisany raz, a za nim leżą ciasno wpisy w kolejności kluczy. Dokładny
-układ: [decyzja 0013](decisions/0013-zamrozona-strona-i-poprawki.md). Miejsca stron i
-superblocków w pliku: [decyzja 0014](decisions/0014-uklad-pliku-danych.md).
+A **page** has a type, its own number, an entry count, a generation and a
+checksum. The number lets us detect a page written in the wrong place. The shared
+key prefix is stored once on the page, followed tightly by entries in key order.
+Exact layout: [decision 0013](decisions/0013-frozen-page-and-amendments.md).
+Positions of pages and superblocks in the file:
+[decision 0014](decisions/0014-data-file-layout.md).
 
-**Superblock** ma wersję formatu, generację, numer strony głównej, liczbę stron,
-numer ostatniej transakcji objętej checkpointem, jej pozycję w dzienniku (LSN),
-ustawienia bazy, losowy identyfikator bieżącego dziennika i sumę kontrolną.
+A **superblock** has the format version, generation, root page number, page count,
+number of the last transaction covered by a checkpoint, its position in the
+journal (LSN), database settings, a random identifier of the current journal and
+a checksum.
 
-**Rekord dziennika** ma długość, kolejny numer (LSN), numer transakcji, typ,
-treść i sumę kontrolną. Do sumy wliczany jest identyfikator dziennika z
-superblocku. Dzięki temu baza nie pomyli rekordu ze starym dziennikiem ani z
-wartością, którą ktoś spreparował tak, by wyglądała jak rekord. Dokładny układ:
-[decyzja 0016](decisions/0016-format-dziennika.md).
+A **journal record** has a length, the next number (LSN), transaction number, type,
+body and checksum. The journal identifier from the superblock is included in the
+checksum. Thanks to this, the database does not confuse a record with an old
+journal or with a value someone crafted to look like a record. Exact layout:
+[decision 0016](decisions/0016-journal-format.md).
 
-| Typ rekordu | Treść |
+| Record type | Body |
 |---|---|
-| `Begin` | cel (może być pusty, jeśli ustawienia na to pozwalają) i pole „potwierdzone do N” |
-| `Put` | klucz i wartość |
-| `Delete` | klucz |
-| `Commit` | czas zatwierdzenia i liczba zmian w transakcji |
+| `Begin` | goal (may be empty if settings allow it) and the "confirmed through N" field |
+| `Put` | key and value |
+| `Delete` | key |
+| `Commit` | commit time and number of changes in the transaction |
 
-**Limity:** klucz 128 bajtów, wartość 1 KB, transakcja 1000 zmian, cel
-500 znaków i 1000 bajtów. Przekroczenie to odmowa z wyjaśnieniem.
+**Limits:** key 128 bytes, value 1 KB, transaction 1000 changes, goal 500
+characters and 1000 bytes. Exceeding a limit is a refusal with an explanation.
 
-**Ustawienia:** „wymagaj celu” oraz długość historii (domyślnie 100 000
-transakcji). Zmienia je człowiek osobną komendą przy zamkniętej bazie, nie agent
-zapytaniem.
+**Settings:** "require goal" and history length (100 000 transactions by default).
+A human changes them with a separate command while the database is closed, not
+an agent with a request.
 
 ## 4. Checkpoint
 
-Checkpoint odbywa się tylko między grupami transakcji.
+A checkpoint happens only between groups of transactions.
 
-1. Złóż każdą stronę z poprawkami od nowa i zapisz zmienione strony w nowych
-   miejscach. Starych nie ruszaj.
-2. `fsync` pliku danych.
-3. Zapisz superblock w miejscu starszego z dwóch, z nowym identyfikatorem
-   dziennika.
+1. Rebuild every page with amendments from scratch and write changed pages in new
+   places. Do not touch the old ones.
+2. `fsync` the data file.
+3. Write the superblock in the place of the older of the two, with a new journal
+   identifier.
 4. `fsync`.
-5. Upewnij się, że znacznik jest na dysku, a potem skróć dziennik i zrób jego
-   `fsync`.
-6. Oddaj stare strony do ponownego użycia.
+5. Make sure the confirmation mark is on disk, then shorten the journal and
+   `fsync` it.
+6. Return old pages for reuse.
 
-Do końca kroku 4 obowiązuje stara wersja drzewa i pełny dziennik. Od tej chwili
-obowiązuje nowa wersja. Nie ma momentu, w którym brakuje obu.
+Until the end of step 4 the old tree version and the full journal are valid. From
+that moment the new version is valid. There is no moment when both are missing.
 
-## 5. Start po awarii
+## 5. Startup after a crash
 
-1. Wybierz poprawny superblock z wyższą generacją. Gdy oba są zepsute, odmów
-   startu.
-2. Przejdź całe drzewo i sprawdź sumy kontrolne stron. Strony, do których drzewo
-   nie prowadzi, są wolne. Odmów startu, gdy strona drzewa jest zepsuta albo ma
-   generację nowszą niż superblock (czyli ktoś ją już nadpisał).
-3. Wykonuj transakcje z dziennika po kolei, aż do pierwszego uszkodzonego
-   rekordu. Za nim niczego już nie wykonuj, ale **przeszukaj resztę bajt po
-   bajcie**, czy nie ma tam poprawnych rekordów. Zapisana w zepsutym rekordzie
-   długość też może być błędna, więc nie wolno jej ufać.
-4. Ustal **R**, czyli ostatnią transakcję, którą mamy (z checkpointu albo z
-   dziennika), i **P**, czyli ostatnią, o której wiemy, że była potwierdzona.
-   P to większa z dwóch liczb: znacznik albo najwyższe pole „potwierdzone do N”
-   znalezione w dzienniku.
-5. **Jeśli P jest większe niż R, zginęły potwierdzone dane: odmów startu** i
-   powiedz, których transakcji brakuje.
-6. W przeciwnym razie zrób checkpoint, wyczyść dziennik i zacznij pracę.
+1. Pick the valid superblock with the higher generation. When both are corrupt,
+   refuse to start.
+2. Walk the whole tree and check page checksums. Pages the tree does not lead to
+   are free. Refuse to start when a tree page is corrupt or has a generation newer
+   than the superblock (that is, someone already overwrote it).
+3. Replay transactions from the journal in order, up to the first corrupt record.
+   Do not execute anything after it, but **scan the rest byte by byte** for
+   valid records. The length stored in a corrupt record may also be wrong, so it
+   must not be trusted.
+4. Determine **R**, the last transaction we have (from a checkpoint or from the
+   journal), and **P**, the last one we know was confirmed. P is the larger of two
+   numbers: the confirmation mark or the highest "confirmed through N" field
+   found in the journal.
+5. **If P is greater than R, confirmed data was lost: refuse to start** and say
+   which transactions are missing.
+6. Otherwise, make a checkpoint, clear the journal and start working.
 
-Przykład: baza odzyskała transakcje do 56, rekord 57 jest uszkodzony.
+Example: the database recovered transactions up to 56, record 57 is corrupt.
 
-| Co widać | P | Wynik |
+| What is visible | P | Result |
 |---|---|---|
-| Znacznik 56, nic po 57 | 56 | Zwykła awaria, start bez 57 |
-| Znacznik 57 | 57 | Zginęła potwierdzona 57, odmowa |
-| Znacznik 56, dalej jest 58 z polem „potwierdzone do 57” | 57 | Zginęła potwierdzona 57, odmowa |
-| Znacznik 56, dalej jest 58 z polem „potwierdzone do 56” | 56 | Przerwana grupa, start bez 57 i 58 |
+| Mark 56, nothing after 57 | 56 | Ordinary crash, start without 57 |
+| Mark 57 | 57 | Confirmed 57 was lost, refusal |
+| Mark 56, then 58 with "confirmed through 57" | 57 | Confirmed 57 was lost, refusal |
+| Mark 56, then 58 with "confirmed through 56" | 56 | Interrupted group, start without 57 and 58 |
 
-**Znane luki:**
+**Known gaps:**
 
-- Prąd zniknie do około sekundy po zatwierdzeniu, zanim zapisze się znacznik, i
-  dysk zepsuje akurat ostatnią transakcję.
-- Uszkodzi się znacznik, a razem z nim ostatnia transakcja albo nowszy
+- Power disappears up to about a second after commit, before the mark is saved,
+  and the disk corrupts exactly the last transaction.
+- The mark gets corrupted, along with the last transaction or the newer
   superblock.
-- Znacznik nie zdążył się zapisać, a uszkodzą się naraz potwierdzona transakcja i
-  `Begin` następnych, które by na nią wskazywały.
+- The mark did not manage to save, and at once both the confirmed transaction and
+  the `Begin` records pointing to it get corrupted.
 
-Zepsuty znacznik nie blokuje startu, ale baza to zgłasza.
+A corrupt mark does not block startup, but the database reports it.
 
-## 6. Historia celów
+## 6. Goal history
 
-- `_history/<numer>/0000` zawiera czas i cel, a `_history/<numer>/0001` i
-  kolejne po jednym zmienionym kluczu. Wpis `0000` ma też numer wersji formatu,
-  więc wartości „przed → po” dojdą w wersji 2 jako osobne wpisy. Numer ma stałą
-  długość, żeby wpisy leżały po kolei.
-- Baza tworzy historię sama z rekordów `Begin`, zmian i `Commit`. Po awarii
-  odtwarza więc dokładnie te same wpisy.
-- Agent może historię czytać, ale nie może jej zmieniać.
-- Cel jest pokazywany jako „cel podany przez agenta”, bo to deklaracja.
-- Transakcja bez celu nie ma wpisu `0000`, ale zostawia pod
-  `_history/<numer>/0001` i kolejnymi znaczniki zmienionych kluczy, żeby pytanie
-  o nie nie przypisało ich do starszego celu. Zapytana o klucz bez wpisu (także
-  zmieniony bez celu), baza mówi, że zmiana jest starsza niż historia albo
-  została zrobiona bez celu.
+- `_history/<number>/0000` contains the time and goal, and `_history/<number>/0001`
+  and following contain one entry per changed key. Entry `0000` also has the format
+  version number, so "before → after" values can arrive in version 2 as separate
+  entries. The number has a fixed length so entries lie in order.
+- The database builds history itself from `Begin`, changes and `Commit` records.
+  After a crash it therefore recreates exactly the same entries.
+- An agent may read history but may not change it.
+- The goal is shown as "goal declared by agent", because it is a declaration.
+- A transaction without a goal has no `0000` entry, but leaves `_history/<number>/0001`
+  and following markers of changed keys, so a question about them does not
+  attribute them to an older goal. When asked about a key with no entry (including
+  one changed without a goal), the database says the change is older than history
+  or was made without a goal.
 
-## 7. Usuwanie
+## 7. Deletion
 
-Usunięcie czeka w pamięci jako poprawka, a składanie strony w checkpoincie wyjmuje
-z niej wpis. Znacznik „usunięte” nigdy nie trafia do pliku danych. Gdy strona liścia zrobi się pusta, znika z
-drzewa i wraca do puli wolnych. Stron zapełnionych częściowo nie łączymy, więc
-strona wewnętrzna może mieć jednego potomka. Strona główna z jednym potomkiem
-ustępuje mu miejsca ([decyzja 0015](decisions/0015-strona-wewnetrzna-z-jednym-potomkiem.md)).
+A deletion waits in memory as an amendment, and building a page during a
+checkpoint removes it from the page. A "deleted" marker never reaches the data
+file. When a leaf page becomes empty, it disappears from the tree and returns to
+the free pool. We do not merge partially filled pages, so an internal page may
+have one child. A root page with one child gives way to it
+([decision 0015](decisions/0015-internal-page-with-one-child.md)).
 
-## 8. Jak to udowodnimy
+## 8. How we will prove it
 
-**Udawany dysk.** Silnik sięga po dysk tylko przez jedną bramkę. W testach stoi
-za nią udawany dysk, który przy awarii gubi zapisy bez `fsync`, ucina je w
-połowie i zmienia ich kolejność. Potrafi też zwrócić błąd i zepsuć dane już
-zapisane. Każdy scenariusz da się powtórzyć z jednej liczby (ziarna).
+**Simulated disk.** The engine reaches the disk only through one gate. In tests,
+a simulated disk stands behind it, and on a crash it loses writes without `fsync`,
+cuts them in half and reorders them. It can also return an error and corrupt data
+already written. Every scenario can be repeated from one number (seed).
 
-**Model.** Obok bazy test prowadzi zwykłą listę „co powinno być w środku”. Po
-każdej awarii stan bazy, razem z historią, musi być równy stanowi po wszystkich
-potwierdzonych transakcjach. Wolno mu zawierać dodatkowo tylko początek grupy,
-która była w trakcie zatwierdzania: po kolei i bez dziur.
+**Model.** Next to the database, a test keeps a plain list "what should be
+inside". After every crash, the database state, together with history, must equal
+the state after all confirmed transactions. It may additionally contain only the
+beginning of a group that was being committed: in order and without gaps.
 
-| Moment awarii | Co musi być po starcie |
+| Crash moment | What must be there after startup |
 |---|---|
-| Tworzenie nowej bazy | Pusta baza albo jej brak, nigdy połowa |
-| Zmiany jeszcze w pamięci | Transakcji nie ma |
-| W trakcie zapisu dziennika lub przed końcem `fsync` | Transakcja jest cała albo jej nie ma |
-| Po `fsync`, przed odpowiedzią | Transakcja jest cała |
-| Po odpowiedzi, przed znacznikiem | Transakcja jest cała |
-| W połowie zapisu znacznika | Nic nie ginie, baza startuje |
-| Checkpoint: zapis stron | Stare drzewo i dziennik dają pełny stan |
-| Checkpoint: w połowie superblocku | Drugi superblock i dziennik dają pełny stan |
-| Checkpoint: przed skróceniem dziennika lub w trakcie | Pełny stan, nic nie wykonuje się dwa razy |
-| Podczas odzyskiwania | Kolejny start daje ten sam wynik |
+| Creating a new database | Empty database or no database, never half |
+| Changes still in memory | The transaction is absent |
+| During journal write or before the end of `fsync` | The transaction is all there or absent |
+| After `fsync`, before the answer | The transaction is all there |
+| After the answer, before the mark | The transaction is all there |
+| Halfway through writing the mark | Nothing is lost, the database starts |
+| Checkpoint: writing pages | Old tree and journal give the full state |
+| Checkpoint: halfway through the superblock | The second superblock and journal give the full state |
+| Checkpoint: before shortening the journal or during it | Full state, nothing is executed twice |
+| During recovery | The next startup gives the same result |
 
-Osobne testy psują potwierdzone dane, w tym nowszy superblock po skróceniu
-dziennika, i sprawdzają, że baza odmawia startu.
+Separate tests corrupt confirmed data, including the newer superblock after the
+journal was shortened, and check that the database refuses to start.
 
-**Test samych testów.** Celowo psujemy silnik, np. usuwamy `fsync` przed
-odpowiedzią albo zamieniamy kroki 2 i 3 checkpointu. Testy muszą to wykryć. Bez
-tego „0 błędów” mogłoby znaczyć, że testy niczego nie sprawdzają.
+**Tests of the tests themselves.** We deliberately break the engine, for example
+remove `fsync` before the answer or swap checkpoint steps 2 and 3. The tests must
+detect this. Without that, "0 errors" could mean the tests check nothing.
 
-**Prawdziwy dysk.** Na końcu dochodzi mały test ubijania procesu na prawdziwym
-pliku. Na macOS używamy `F_FULLFSYNC`, bo zwykły `fsync` nie gwarantuje tam
-zapisu na nośnik.
+**Real disk.** At the end there is a small test of killing the process on a real
+file. On macOS we use `F_FULLFSYNC`, because ordinary `fsync` does not guarantee
+writing to the medium there.
 
-Wyniki (liczba scenariuszy, ziarna, błędy) powstają w CI i trafiają do README.
+Results (number of scenarios, seeds, errors) are produced in CI and go into the
+README.
 
-**Szybkość.** Cel: przy wielu agentach naraz zatwierdzać małe transakcje szybciej
-niż SQLite, przy tej samej trwałości. Wyniki dla jednego agenta i odczytów
-pokazujemy obok SQLite i LMDB, także przegrane. Przyspieszamy dopiero po
-testach awarii, które muszą przejść ponownie.
+**Speed.** Goal: with many agents at once, commit small transactions faster than
+SQLite, at the same durability. We show results for one agent and for reads next
+to SQLite and LMDB, including where we lose. We optimise only after the crash
+tests, which must pass again.
 
-## 9. Zmiany względem pierwszego planu
+## 9. Changes compared to the first plan
 
-Wyszły przy składaniu decyzji w całość. Zatwierdzone 2026-12-21 jako decyzja
-0010:
+They came out when assembling the decisions into one document. Approved on
+2026-12-21 as decision 0010:
 
-1. **Usuwanie od razu.** Plan zakładał znaczniki „usunięte” i okresową
-   przebudowę drzewa. Historia usuwa jednak stare wpisy przy niemal każdej
-   transakcji, więc śmieci rosłyby bez przerwy. Usuwanie musi też powstać
-   wcześniej: przed historią celów, a nie w etapie 5.
-2. **Do dziennika trafiają tylko transakcje zatwierdzane.** Porzucona nie
-   zostawia w nim śladu, więc rekordy `Abort` i `Checkpoint` są zbędne. Cel
-   porzuconej transakcji odtwarzacz zna z dziennika zdarzeń.
-3. **Każdy start sprawdza całe drzewo i kończy się checkpointem.** Nie trzeba
-   trzymać listy wolnych stron i od razu widać uszkodzenia. Koszt: start trwa
-   tym dłużej, im większa baza.
-4. **Identyfikator dziennika** chroni przed pomyleniem rekordów, a **znacznik
-   zapisany przed skróceniem dziennika** pozwala wykryć zepsuty superblock.
-5. **Ustawienia leżą w superblocku** i zmienia się je przy zamkniętej bazie.
-6. **Test samych testów** z sekcji 8. To nowa część zakresu.
+1. **Immediate deletion.** The plan assumed "deleted" markers and periodic tree
+   rebuilding. History, however, removes old entries on almost every transaction,
+   so garbage would grow without end. Deletion must also be built earlier: before
+   goal history, not in stage 5.
+2. **Only committed transactions go into the journal.** An abandoned one leaves no
+   trace in it, so `Abort` and `Checkpoint` records are unnecessary. The player
+   knows an abandoned transaction's goal from the event journal.
+3. **Every startup checks the whole tree and ends with a checkpoint.** There is no
+   need to keep a list of free pages, and damage becomes visible right away. Cost:
+   startup takes longer, the larger the database.
+4. A **journal identifier** protects against confusing records, and a **mark
+   saved before shortening the journal** lets us detect a corrupt superblock.
+5. **Settings live in the superblock** and are changed while the database is
+   closed.
+6. **Tests of the tests themselves** from section 8. This is a new part of the
+   scope.
 
-## 10. Co może poczekać
+## 10. What can wait
 
-- Kiedy robić checkpoint: po 4 MiB dziennika ([decyzja 0017](decisions/0017-checkpoint-and-journal-lifecycle.md)).
-- React czy czysty JavaScript: przed odtwarzaczem.
+- When to make a checkpoint: after 4 MiB of journal
+  ([decision 0017](decisions/0017-checkpoint-and-journal-lifecycle.md)).
+- React or plain JavaScript: before the player.
 
-Żadna z tych spraw nie blokuje udawanego dysku, od którego zaczynamy.
+None of these blocks the simulated disk, which is where we start.

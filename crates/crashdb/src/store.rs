@@ -71,17 +71,20 @@ pub enum StoreError {
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(err) => write!(f, "błąd dysku: {err}"),
+            Self::Io(err) => write!(f, "disk error: {err}"),
             Self::Tree(err) => err.fmt(f),
-            Self::Superblock(err) => write!(f, "nie da się odczytać superblocku: {err}"),
+            Self::Superblock(err) => write!(f, "cannot read superblock: {err}"),
             Self::MisplacedSuperblock { generation } => {
-                write!(f, "superblock generacji {generation} leży w złym miejscu")
+                write!(
+                    f,
+                    "superblock of generation {generation} lies in the wrong place"
+                )
             }
             Self::DamagedPage { page_id, cause } => {
-                write!(f, "uszkodzona strona {page_id}: {cause}")
+                write!(f, "damaged page {page_id}: {cause}")
             }
             Self::WrongPage { page_id, found } => {
-                write!(f, "w miejscu strony {page_id} leży strona {found}")
+                write!(f, "a page {found} lies in the place of page {page_id}")
             }
             Self::PageNewerThanSuperblock {
                 page_id,
@@ -89,32 +92,32 @@ impl fmt::Display for StoreError {
                 superblock,
             } => write!(
                 f,
-                "strona {page_id} ma generację {page}, nowszą niż superblock ({superblock})"
+                "page {page_id} has generation {page}, newer than the superblock ({superblock})"
             ),
             Self::PageOutOfRange {
                 page_id,
                 page_count,
             } => write!(
                 f,
-                "drzewo prowadzi do strony {page_id}, a plik ma {page_count} miejsc"
+                "the tree leads to page {page_id}, but the file has {page_count} slots"
             ),
             Self::FileTooShort { len, page_count } => write!(
                 f,
-                "plik danych ma {len} B, a powinien mieć {page_count} stron po {PAGE_SIZE} B"
+                "the data file has {len} B, but should have {page_count} pages of {PAGE_SIZE} B"
             ),
             Self::Unfinished => write!(
                 f,
-                "tworzenie bazy zostało przerwane; utwórz ją ponownie, żeby je dokończyć"
+                "database creation was interrupted; create it again to finish"
             ),
-            Self::AlreadyOpen => write!(f, "baza jest już otwarta"),
-            Self::AlreadyExists => write!(f, "plik danych już istnieje"),
-            Self::GenerationsExhausted => write!(f, "skończyły się numery generacji"),
+            Self::AlreadyOpen => write!(f, "the database is already open"),
+            Self::AlreadyExists => write!(f, "the data file already exists"),
+            Self::GenerationsExhausted => write!(f, "generation numbers are exhausted"),
             Self::NeedsReopen => write!(
                 f,
-                "poprzedni zapis superblocku się nie udał; otwórz bazę ponownie"
+                "the previous superblock write failed; open the database again"
             ),
-            Self::InvalidCacheSize => write!(f, "cache stron musi mieć co najmniej jedną ramkę"),
-            Self::CacheAllInUse => write!(f, "wszystkie ramki cache są w użyciu"),
+            Self::InvalidCacheSize => write!(f, "the page cache must have at least one frame"),
+            Self::CacheAllInUse => write!(f, "all cache frames are in use"),
         }
     }
 }
@@ -487,11 +490,11 @@ mod tests {
     fn cache_errors_have_clear_messages_and_mapping() {
         assert_eq!(
             StoreError::InvalidCacheSize.to_string(),
-            "cache stron musi mieć co najmniej jedną ramkę"
+            "the page cache must have at least one frame"
         );
         assert_eq!(
             StoreError::CacheAllInUse.to_string(),
-            "wszystkie ramki cache są w użyciu"
+            "all cache frames are in use"
         );
         assert!(matches!(
             StoreError::from(CacheError::<StoreError>::AllInUse),

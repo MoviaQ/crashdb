@@ -2,7 +2,7 @@
 name = "crashdb-cli"
 version = "0.1.0"
 edition = "2024"
-description = "Program wiersza poleceń do crashdb"
+description = "Command-line program for crashdb"
 publish = false
 
 [dependencies]

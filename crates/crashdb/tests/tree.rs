@@ -118,17 +118,17 @@ fn empty_tree_has_no_entries() {
     let mut tree = new_tree().unwrap();
     assert_matches(&mut tree, &Model::new());
     assert_eq!(tree.get(b"").unwrap(), None);
-    assert_eq!(tree.get(b"klucz").unwrap(), None);
+    assert_eq!(tree.get(b"key").unwrap(), None);
 }
 
 #[test]
 fn insert_overwrites_previous_value() {
     let mut tree = new_tree().unwrap();
-    tree.insert(b"cena", b"69").unwrap();
-    tree.insert(b"cena", b"49").unwrap();
-    assert_eq!(tree.get(b"cena").unwrap(), Some(b"49".to_vec()));
-    assert_eq!(tree.get(b"cen").unwrap(), None);
-    assert_eq!(tree.get(b"cena1").unwrap(), None);
+    tree.insert(b"price", b"69").unwrap();
+    tree.insert(b"price", b"49").unwrap();
+    assert_eq!(tree.get(b"price").unwrap(), Some(b"49".to_vec()));
+    assert_eq!(tree.get(b"pric").unwrap(), None);
+    assert_eq!(tree.get(b"price1").unwrap(), None);
     assert_eq!(
         scan(&mut tree, Bound::Unbounded, Bound::Unbounded)
             .unwrap()
@@ -144,7 +144,7 @@ fn empty_key_and_value_are_ordinary_entries() {
     for i in 0..2_000_u32 {
         insert_both(&mut tree, &mut model, i.to_be_bytes().to_vec(), Vec::new());
     }
-    insert_both(&mut tree, &mut model, Vec::new(), b"pusty klucz".to_vec());
+    insert_both(&mut tree, &mut model, Vec::new(), b"empty key".to_vec());
     assert_matches(&mut tree, &model);
 }
 
@@ -157,14 +157,14 @@ fn rejects_too_long_key_and_value_without_changing_the_tree() {
     assert_eq!(key, TreeError::KeyTooLong { len: 130 });
     assert_eq!(
         key.to_string(),
-        "klucz ma 130 B, a limit to 128 B (za dużo o 2 B)"
+        "key has 130 B, the limit is 128 B (2 B too many)"
     );
 
     let value = tree.insert(b"a", &[b'v'; MAX_VALUE_LEN + 1]).unwrap_err();
     assert_eq!(value, TreeError::ValueTooLong { len: 1025 });
     assert_eq!(
         value.to_string(),
-        "wartość ma 1025 B, a limit to 1024 B (za dużo o 1 B)"
+        "value has 1025 B, the limit is 1024 B (1 B too many)"
     );
 
     let model = Model::from([(b"a".to_vec(), b"1".to_vec())]);
@@ -211,7 +211,7 @@ fn ascending_and_descending_order() {
         let mut model = Model::new();
         for i in 0..5_000_u32 {
             let i = if descending { 4_999 - i } else { i };
-            let key = format!("klucz/{i:05}").into_bytes();
+            let key = format!("key/{i:05}").into_bytes();
             insert_both(&mut tree, &mut model, key, i.to_le_bytes().to_vec());
         }
         assert_matches(&mut tree, &model);
@@ -274,7 +274,7 @@ fn random_operations_match_the_model() {
                 assert_eq!(
                     tree.get(&key).unwrap(),
                     model.get(&key).cloned(),
-                    "ziarno {seed}"
+                    "seed {seed}"
                 );
             }
 
@@ -293,7 +293,7 @@ fn random_operations_match_the_model() {
                 assert_eq!(
                     scan(&mut tree, as_slice(&start), as_slice(&end)).unwrap(),
                     expected_range(&model, &start, &end),
-                    "ziarno {seed}, zakres {start:?}..{end:?}"
+                    "seed {seed}, range {start:?}..{end:?}"
                 );
             }
         }
@@ -360,7 +360,7 @@ fn deleted_keys_are_gone_before_and_after_the_checkpoint() {
     assert_matches(&mut tree, &model);
 
     delete_both(&mut tree, &mut model, b"b");
-    delete_both(&mut tree, &mut model, b"nie ma");
+    delete_both(&mut tree, &mut model, b"missing");
     assert_eq!(tree.get(b"b").unwrap(), None);
     assert_eq!(
         scan(&mut tree, Bound::Included(b"b"), Bound::Unbounded).unwrap(),
@@ -420,7 +420,7 @@ fn random_deletes_match_the_model_down_to_an_empty_tree() {
             }
             assert_matches(&mut tree, &model);
         }
-        insert_both(&mut tree, &mut model, b"nowy".to_vec(), b"1".to_vec());
+        insert_both(&mut tree, &mut model, b"new".to_vec(), b"1".to_vec());
         assert_matches(&mut tree, &model);
     }
 }

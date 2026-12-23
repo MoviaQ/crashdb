@@ -92,31 +92,28 @@ impl fmt::Display for FormatError {
                 actual,
             } => write!(
                 f,
-                "nieprawidłowa długość ({kind}): oczekiwano {expected} B, otrzymano {actual} B"
+                "invalid length ({kind}): expected {expected} B, got {actual} B"
             ),
-            Self::InvalidMagic { kind } => write!(f, "nieprawidłowy znacznik początku ({kind})"),
+            Self::InvalidMagic { kind } => write!(f, "invalid start marker ({kind})"),
             Self::ChecksumMismatch { expected, actual } => write!(
                 f,
-                "niezgodna suma kontrolna: oczekiwano {expected:#010x}, otrzymano {actual:#010x}"
+                "checksum mismatch: expected {expected:#010x}, got {actual:#010x}"
             ),
             Self::UnsupportedVersion { found, supported } => write!(
                 f,
-                "nieobsługiwana wersja formatu: {found} (obsługiwana: {supported})"
+                "unsupported format version: {found} (supported: {supported})"
             ),
-            Self::InvalidPageType { raw } => write!(f, "nieznany typ strony: {raw}"),
+            Self::InvalidPageType { raw } => write!(f, "unknown page type: {raw}"),
             Self::InvalidSetting { name, raw } => {
-                write!(f, "nieprawidłowa wartość ustawienia {name}: {raw}")
+                write!(f, "invalid value of setting {name}: {raw}")
             }
             Self::NonZeroReserved { kind, offset } => {
-                write!(
-                    f,
-                    "niezerowy bajt zarezerwowany ({kind}) na pozycji {offset}"
-                )
+                write!(f, "non-zero reserved byte ({kind}) at position {offset}")
             }
             Self::NoValidSuperblock { slot_a, slot_b } => {
                 write!(
                     f,
-                    "oba superblocki są uszkodzone: A=({slot_a}), B=({slot_b})"
+                    "both superblocks are corrupt: A=({slot_a}), B=({slot_b})"
                 )
             }
         }
@@ -165,7 +162,7 @@ impl Page {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, FormatError> {
-        const KIND: &str = "strona";
+        const KIND: &str = "page";
         let buf = require_page_size(bytes, KIND)?;
         check_magic(&buf[0..4], PAGE_MAGIC, KIND)?;
         verify_checksum(buf)?;

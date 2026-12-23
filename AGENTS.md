@@ -1,48 +1,49 @@
-# AGENTS.md — zasady pracy w crashdb
+# AGENTS.md — working rules in crashdb
 
-Gwarancje bazy i format danych na dysku opisuje [docs/PROJEKT.md](docs/PROJEKT.md).
-Zakres prac i kolejność etapów: [docs/PLAN.md](docs/PLAN.md). Powody decyzji:
-[docs/decisions/](docs/decisions/). Zadania i ich status: [KANBAN.md](KANBAN.md)
-oraz karty w [docs/tasks.md](docs/tasks.md).
+The database guarantees and the on-disk data format are described in
+[docs/PROJEKT.md](docs/PROJEKT.md). Scope and stage order: [docs/PLAN.md](docs/PLAN.md).
+Reasons behind decisions: [docs/decisions/](docs/decisions/). Tasks and their
+status: [KANBAN.md](KANBAN.md) (kept in Polish) and cards in [docs/tasks.md](docs/tasks.md).
 
-## Zasady
+## Rules
 
-- Nowy kod, komentarze, komunikaty i dokumenty pisz po angielsku
-  ([decyzja 0012](docs/decisions/0012-agent-request-format.md)).
-- Przeczytaj `docs/PROJEKT.md` i kartę zadania, zanim zmienisz kod.
-- Jedno zadanie ma jednego właściciela i kończy się jednym PR. Przejmij zadanie
-  w `KANBAN.md` (wpisz właściciela i przenieś do „W toku”), zanim zaczniesz kod.
-- Nie dodawaj funkcji z późniejszych kart.
-- Testy powstają razem z kodem i obejmują też przypadki błędów, nie tylko
-  udane.
-- Zmiana gwarancji albo formatu na dysku wymaga nowej decyzji w
-  `docs/decisions/` zatwierdzonej przez Macieja.
-- Silnik sięga po dysk wyłącznie przez bramkę dyskową (od CD-002). Poza bramką
-  nie używaj `std::fs` ani innych wywołań plikowych.
-- Po zakończeniu wpisz do `KANBAN.md` dowód: komendy, wynik i commit. Wpisz też,
-  czego nie sprawdzono.
-- Gdy kod i `docs/PROJEKT.md` się nie zgadzają, zatrzymaj się i zgłoś to.
+- New code, comments, messages and documentation are written in English
+  ([decision 0012](docs/decisions/0012-agent-request-format.md)). Only the working
+  board `KANBAN.md` stays in Polish.
+- Read `docs/PROJEKT.md` and the task card before you change code.
+- One task has one owner and ends with one PR. Take the task in `KANBAN.md`
+  (write the owner and move it to "W toku") before you start coding.
+- Do not add features from later cards.
+- Tests are written together with code and cover error cases too, not only
+  successful ones.
+- Changing a guarantee or the on-disk format requires a new decision in
+  `docs/decisions/` approved by Maciej.
+- The engine reaches the disk only through the disk gate (from CD-002). Outside
+  the gate do not use `std::fs` or any other file calls.
+- When finished, write the evidence into `KANBAN.md`: commands, result and commit.
+  Also write what was not checked.
+- When code and `docs/PROJEKT.md` disagree, stop and report it.
 
-## Sprawdzanie
+## Checking
 
-CI wywołuje ten sam skrypt, a testy uruchamia na Ubuntu i macOS:
+CI calls the same script, and runs the tests on Ubuntu and macOS:
 
 ```sh
-scripts/check.sh            # przed każdym commitem: kod i testy
-scripts/check.sh otoczenie  # cudze biblioteki i workflow (cargo-deny, zizmor)
-scripts/check.sh pokrycie   # testy wykonują co najmniej 90% linii (cargo-llvm-cov)
-scripts/check.sh mutanty    # czy testy łapią zepsuty kod (cargo-mutants)
+scripts/check.sh             # before every commit: code and tests
+scripts/check.sh environment # third-party libraries and workflow (cargo-deny, zizmor)
+scripts/check.sh coverage    # tests execute at least 90% of lines (cargo-llvm-cov)
+scripts/check.sh mutants     # whether tests catch broken code (cargo-mutants)
 ```
 
-Trzy ostatnie wymagają narzędzi podanych w nawiasach. Bez nich poczekaj na CI.
-Praca jest skończona, gdy zielony jest `CI OK`.
+The last three require the tools named in parentheses. Without them, wait for CI.
+Work is done when `CI OK` is green.
 
-## Gdy CI jest czerwone
+## When CI is red
 
-- Napraw kod albo test. Nie osłabiaj reguły, progu ani testu i nie używaj
-  `#[ignore]`.
-- Wyjątek od reguły to `#[expect(regula, reason = "...")]` przy jednym miejscu,
-  z prawdziwym powodem. `#[allow]` jest zablokowane.
-- `cargo mutants` zgłosił `MISSED`: brakuje testu, który sprawdza wynik. Jeśli
-  zepsuta wersja działa tak samo jak dobra, uprość kod. Dopiero gdy się nie da,
-  zaproponuj wyjątek w `.cargo/mutants.toml`.
+- Fix the code or the test. Do not weaken the rule, the threshold or the test, and
+  do not use `#[ignore]`.
+- An exception to a rule is `#[expect(rule, reason = "...")]` at one place, with a
+  real reason. `#[allow]` is blocked.
+- If `cargo mutants` reports `MISSED`, a test that checks the result is missing. If
+  the broken version behaves the same as the good one, simplify the code. Only when
+  that is impossible, propose an exception in `.cargo/mutants.toml`.
