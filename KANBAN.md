@@ -68,7 +68,7 @@ Następne w kolejce: CD-030 (po CD-029). CD-020 może poczekać.
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
-| CD-014 | [Program w terminalu (CLI)](docs/tasks.md#cd-014) | Mistral Vibe | Gałąź `cd-014-cli`, commit `d244989`. Program `crashdb-cli` z komendami: `create` (tworzenie bazy z opcjonalnymi ustawieniami), żądania JSON (`get`, `put`, `delete`, `scan`, `history` — format z decyzji 0012), `check` (sprawdzenie bazy), `settings` (odczyt i zmiana ustawień). Dodano API `Database::set_settings` i `Store::set_settings`. Testy w `crates/crashdb-cli/tests/cli.rs` (13 testów: create, write/read, condition, delete, scan, history, check, settings, błędy). Lokalnie na macOS: `scripts/check.sh` OK (fmt, clippy, doc, testy debug i release). Nie sprawdzono: Linux i CI, pokrycie, mutanty, ręczny test instrukcji przez Macieja. |
+| CD-014 | [Program w terminalu (CLI)](docs/tasks.md#cd-014) | Mistral Vibe | [PR #35](https://github.com/MoviaQ/crashdb/pull/35), gałąź `cd-014-cli`, head `68961b9`. Program `crashdb-cli` z komendami: `create`, żądania JSON (`get`, `put`, `delete`, `scan`, `history` — format z decyzji 0012), `check`, `settings`. Dodano API `Database::set_settings` i `Store::set_settings`. Testy w `crates/crashdb-cli/tests/cli.rs` (19 testów). `peer-pr-review` (OpenCode, rundy 1–4): PASS na `68961b9` — poprawiono: ścisła walidacja pól, walidacja typów, duplikaty kluczy (w tym escapowane), UTF-8 `not_text`, ISO-8601 czas, JSON błędy zamiast stderr, komentarze usunięte. Lokalnie na macOS: `scripts/check.sh` OK. Nie sprawdzono: Linux i CI, pokrycie, mutanty, ręczny test instrukcji przez Macieja. PR jest CONFLICTING z `main` (KANBAN.md — CD-030). |
 
 ## Gotowe
 
@@ -114,3 +114,4 @@ Następne w kolejce: CD-030 (po CD-029). CD-020 może poczekać.
 - 2026-12-23: OpenCode skończył CD-013 ([PR #32](https://github.com/MoviaQ/crashdb/pull/32)): decyzja 0019 zatwierdzona, `peer-pr-review` PASS po 4 rundach na `c1cc55a` (po scaleniu z `main` b4fbc63 / CD-012); czeka na scalenie.
 - 2026-12-23: Scalono CD-012 (PR #33, `b4fbc63`) i CD-013 (PR #32, `9132920`); przeniesiono je do „Gotowe”. Mistral Vibe przejął CD-014 (CLI).
 - 2026-12-23: Mistral Vibe ukończył CD-014 (gałąź `cd-014-cli`, commit `d244989`): program `crashdb-cli` z komendami create, żądaniami JSON, check i settings. `scripts/check.sh` OK lokalnie na macOS. Przeniesiono do „Przegląd”. CD-015 przeniesiono do „Gotowe do wzięcia”.
+- 2026-12-23: `peer-pr-review` dla CD-014 (PR #35): 4 rundy, PASS na `68961b9`. Poprawiono: ścisła walidacja JSON, duplikaty kluczy (w tym escapowane), UTF-8 `not_text`, ISO-8601 czas, JSON błędy, komentarze. PR gotowy do przeglądu, ale CONFLICTING z `main` (KANBAN.md — CD-030).
