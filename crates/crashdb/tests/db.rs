@@ -6,10 +6,10 @@ use crashdb::db::{Condition, Database, DbError, Limit, Options, Transaction};
 use crashdb::disk::{Disk, DiskFile};
 use crashdb::format::Settings;
 use crashdb::sim::{Fault, SimDisk, SimFile};
-use crashdb::store::DATA_FILE;
+use crashdb::store::{DATA_FILE, StoreError};
 use crashdb::tree::{MAX_KEY_LEN, MAX_VALUE_LEN};
 use crashdb::wal::{
-    self, MAX_GOAL_BYTES, MAX_GOAL_CHARS, MAX_TX_CHANGES, Record, RecordBody, WAL_FILE,
+    self, MAX_GOAL_BYTES, MAX_GOAL_CHARS, MAX_TX_CHANGES, Record, RecordBody, WAL_FILE, WalError,
 };
 
 type Model = BTreeMap<Vec<u8>, Vec<u8>>;
@@ -290,13 +290,7 @@ fn a_missing_journal_of_a_used_database_is_refused() {
     let _tx = db.commit(&put("a", "1")).unwrap();
     db.checkpoint().unwrap();
     assert!(db.superblock().generation > superblock.generation);
-    let data = disk.open(DATA_FILE).unwrap();
-    let mut bytes = vec![0; usize::try_from(data.len().unwrap()).unwrap()];
-    data.read_exact_at(0, &mut bytes).unwrap();
-    let copy = SimDisk::new(2);
-    let mut file = copy.create(DATA_FILE).unwrap();
-    file.write_at(0, &bytes).unwrap();
-    file.sync().unwrap();
+    let copy = copy_of_the_data_file(&disk).unwrap();
     assert!(matches!(
         Database::open(&copy),
         Err(DbError::MissingJournal)
@@ -479,4 +473,75 @@ fn a_crash_during_recovery_keeps_transactions_whole() {
             .unwrap();
         }
     }
+}
+
+fn copy_of_the_data_file(disk: &SimDisk) -> TestResult<SimDisk> {
+    let data = disk.open(DATA_FILE)?;
+    let mut bytes = vec![0; usize::try_from(data.len()?)?];
+    data.read_exact_at(0, &mut bytes)?;
+    let copy = SimDisk::new(2);
+    let mut file = copy.create(DATA_FILE)?;
+    file.write_at(0, &bytes)?;
+    file.sync()?;
+    Ok(copy)
+}
+
+#[test]
+fn a_new_database_without_a_journal_is_opened() {
+    let disk = SimDisk::new(1);
+    drop(create(&disk).unwrap());
+    let copy = copy_of_the_data_file(&disk).unwrap();
+    let mut db = Database::open(&copy).unwrap();
+    assert_eq!(db.commit(&put("a", "1")).unwrap(), 1);
+}
+
+#[test]
+fn a_disk_error_is_not_mistaken_for_a_missing_journal() {
+    let disk = SimDisk::new(1);
+    disk.inject(1, Fault::Error(ErrorKind::PermissionDenied))
+        .unwrap();
+    assert!(matches!(create(&disk), Err(DbError::Io(_))));
+
+    let prepare = || {
+        let disk = SimDisk::new(1);
+        drop(create(&disk).unwrap());
+        disk
+    };
+    let disk = prepare();
+    let before = disk.operations().unwrap();
+    drop(Database::open(&disk).unwrap());
+    let steps = disk.operations().unwrap() - before;
+    for step in 1..=steps {
+        let disk = prepare();
+        disk.inject(
+            disk.operations().unwrap() + step,
+            Fault::Error(ErrorKind::PermissionDenied),
+        )
+        .unwrap();
+        if let Err(err) = Database::open(&disk) {
+            assert!(!matches!(err, DbError::MissingJournal), "step {step}");
+        }
+    }
+}
+
+#[test]
+fn check_reports_a_damaged_tree() {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    disk.corrupt(DATA_FILE, 8192..8193).unwrap();
+    assert!(matches!(db.check(), Err(DbError::Store(_))));
+}
+
+#[test]
+fn errors_keep_their_cause() {
+    let io = || std::io::Error::other("cause");
+    for err in [
+        DbError::Io(io()),
+        DbError::CommitUnknown(io()),
+        DbError::Journal(WalError::BadMagic),
+        DbError::Store(StoreError::Unfinished),
+    ] {
+        assert!(err.source().is_some(), "{err}");
+    }
+    assert!(DbError::ReadOnly.source().is_none());
 }

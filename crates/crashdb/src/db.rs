@@ -14,7 +14,7 @@ use crate::wal::{
     self, MAX_GOAL_BYTES, MAX_GOAL_CHARS, MAX_TX_CHANGES, Record, RecordBody, WAL_FILE, WalError,
 };
 
-pub const DEFAULT_CHECKPOINT_BYTES: u64 = 4 * 1024 * 1024;
+pub const DEFAULT_CHECKPOINT_BYTES: u64 = 4_194_304;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
@@ -498,7 +498,9 @@ impl<F: DiskFile> Database<F> {
 }
 
 fn new_journal_id() -> [u8; WAL_ID_LEN] {
-    let half = || RandomState::new().hash_one(0_u8);
-    let id = u128::from(half()) << 64 | u128::from(half());
-    id.to_le_bytes()
+    let mut id = [0; WAL_ID_LEN];
+    for half in id.chunks_exact_mut(8) {
+        half.copy_from_slice(&RandomState::new().hash_one(0_u8).to_le_bytes());
+    }
+    id
 }
