@@ -316,6 +316,10 @@ impl<F: DiskFile> Store<F> {
         &self.superblock
     }
 
+    pub fn set_settings(&mut self, settings: Settings) {
+        self.superblock.settings = settings;
+    }
+
     pub fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
         self.tree.get(&mut self.file, key)
     }
