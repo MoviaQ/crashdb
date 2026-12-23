@@ -17,15 +17,14 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
-|---|---|---|---|---|
-| CD-014 | [Program w terminalu (CLI)](docs/tasks.md#cd-014) | 3 | 🟡 Średnie | Mistral Vibe |
+Brak.
 
 ## Gotowe do wzięcia
 
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
 | CD-030 | [Przetłumaczenie repozytorium na angielski](docs/tasks.md#cd-030) | 3 | 🟡 Średnie | — |
+| CD-015 | [1000 scenariuszy awarii w CI](docs/tasks.md#cd-015) | 4 | 🔴 Trudne | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 
 Następne w kolejce: CD-030 (po CD-029). CD-020 może poczekać.
@@ -40,7 +39,6 @@ Następne w kolejce: CD-030 (po CD-029). CD-020 może poczekać.
 
 | ID | Zadanie (1 PR) | Trudność | Warunek startu |
 |---|---|---|---|
-| CD-015 | [1000 scenariuszy awarii w CI](docs/tasks.md#cd-015) | 🔴 Trudne | CD-012, CD-013 |
 | CD-016 | [Test samych testów](docs/tasks.md#cd-016) | 🟡 Średnie | CD-015 |
 | CD-017 | [Ubijanie procesu na prawdziwym pliku](docs/tasks.md#cd-017) | 🟡 Średnie | CD-014 |
 
@@ -68,7 +66,9 @@ Następne w kolejce: CD-030 (po CD-029). CD-020 może poczekać.
 
 ## Przegląd
 
-*(pusty)*
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-014 | [Program w terminalu (CLI)](docs/tasks.md#cd-014) | Mistral Vibe | Gałąź `cd-014-cli`, commit `d244989`. Program `crashdb-cli` z komendami: `create` (tworzenie bazy z opcjonalnymi ustawieniami), żądania JSON (`get`, `put`, `delete`, `scan`, `history` — format z decyzji 0012), `check` (sprawdzenie bazy), `settings` (odczyt i zmiana ustawień). Dodano API `Database::set_settings` i `Store::set_settings`. Testy w `crates/crashdb-cli/tests/cli.rs` (13 testów: create, write/read, condition, delete, scan, history, check, settings, błędy). Lokalnie na macOS: `scripts/check.sh` OK (fmt, clippy, doc, testy debug i release). Nie sprawdzono: Linux i CI, pokrycie, mutanty, ręczny test instrukcji przez Macieja. |
 
 ## Gotowe
 
@@ -113,3 +113,4 @@ Następne w kolejce: CD-030 (po CD-029). CD-020 może poczekać.
 - 2026-12-23: Połączono CD-029 ([PR #27](https://github.com/MoviaQ/crashdb/pull/27), `66beae9`); przeniesiono CD-029 do „Gotowe” i CD-030 do „Gotowe do wzięcia”.
 - 2026-12-23: OpenCode skończył CD-013 ([PR #32](https://github.com/MoviaQ/crashdb/pull/32)): decyzja 0019 zatwierdzona, `peer-pr-review` PASS po 4 rundach na `c1cc55a` (po scaleniu z `main` b4fbc63 / CD-012); czeka na scalenie.
 - 2026-12-23: Scalono CD-012 (PR #33, `b4fbc63`) i CD-013 (PR #32, `9132920`); przeniesiono je do „Gotowe”. Mistral Vibe przejął CD-014 (CLI).
+- 2026-12-23: Mistral Vibe ukończył CD-014 (gałąź `cd-014-cli`, commit `d244989`): program `crashdb-cli` z komendami create, żądaniami JSON, check i settings. `scripts/check.sh` OK lokalnie na macOS. Przeniesiono do „Przegląd”. CD-015 przeniesiono do „Gotowe do wzięcia”.
