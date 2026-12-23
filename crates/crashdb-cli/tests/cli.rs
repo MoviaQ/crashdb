@@ -437,3 +437,23 @@ fn duplicate_keys_rejected() {
 
     cleanup(&dir);
 }
+
+#[test]
+fn escaped_duplicate_keys_rejected() {
+    let dir = temp_dir("escaped-duplicate-keys");
+
+    let output = cli().arg("create").arg(&dir).output().unwrap();
+    assert!(output.status.success());
+
+    let output = cli()
+        .arg(&dir)
+        .arg(r#"{"get":"k","\u0067et":"nope"}"#)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("invalid_request"));
+    assert!(stdout.contains("Duplicate key"));
+
+    cleanup(&dir);
+}

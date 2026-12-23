@@ -155,6 +155,80 @@ fn cmd_settings(args: &[String]) -> Result<String, String> {
 #[expect(
     clippy::indexing_slicing,
     clippy::collapsible_if,
+    reason = "JSON unescape: bounds are checked"
+)]
+fn unescape_json_key(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut result = String::new();
+    let mut i = 0_usize;
+    while i < chars.len() {
+        if chars[i] == '\\' && i.saturating_add(1) < chars.len() {
+            let next = chars[i.saturating_add(1)];
+            match next {
+                '"' => {
+                    result.push('"');
+                    i = i.saturating_add(2);
+                }
+                '\\' => {
+                    result.push('\\');
+                    i = i.saturating_add(2);
+                }
+                '/' => {
+                    result.push('/');
+                    i = i.saturating_add(2);
+                }
+                'b' => {
+                    result.push('\u{0008}');
+                    i = i.saturating_add(2);
+                }
+                'f' => {
+                    result.push('\u{000C}');
+                    i = i.saturating_add(2);
+                }
+                'n' => {
+                    result.push('\n');
+                    i = i.saturating_add(2);
+                }
+                'r' => {
+                    result.push('\r');
+                    i = i.saturating_add(2);
+                }
+                't' => {
+                    result.push('\t');
+                    i = i.saturating_add(2);
+                }
+                'u' => {
+                    if i.saturating_add(5) < chars.len() {
+                        let hex: String = chars[i.saturating_add(2)..i.saturating_add(6)]
+                            .iter()
+                            .collect();
+                        if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                            if let Some(c) = char::from_u32(code) {
+                                result.push(c);
+                                i = i.saturating_add(6);
+                                continue;
+                            }
+                        }
+                    }
+                    result.push(next);
+                    i = i.saturating_add(2);
+                }
+                _ => {
+                    result.push(next);
+                    i = i.saturating_add(2);
+                }
+            }
+        } else {
+            result.push(chars[i]);
+            i = i.saturating_add(1);
+        }
+    }
+    result
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    clippy::collapsible_if,
     reason = "JSON scanner: bounds are checked in the loop"
 )]
 fn check_duplicate_keys(json_str: &str) -> Result<(), String> {
@@ -180,7 +254,8 @@ fn check_duplicate_keys(json_str: &str) -> Result<(), String> {
                 if i >= chars.len() {
                     return Err("Unterminated string".to_owned());
                 }
-                let key: String = chars[start.saturating_add(1)..i].iter().collect();
+                let raw_key: String = chars[start.saturating_add(1)..i].iter().collect();
+                let key = unescape_json_key(&raw_key);
                 i = i.saturating_add(1);
                 while i < chars.len() && chars[i].is_whitespace() {
                     i = i.saturating_add(1);
