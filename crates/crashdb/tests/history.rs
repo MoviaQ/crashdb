@@ -127,7 +127,8 @@ fn transactions_without_a_goal_have_no_history_and_a_missing_entry_has_an_explic
     tx.put("plain", "1");
     assert_eq!(db.commit(&tx)?, 1);
     assert_eq!(db.history(b"plain")?, HistoryAnswer::NotFound);
-    assert_eq!(stored_history(&mut db)?, Vec::new());
+    assert!(header(&mut db, 1)?.is_none());
+    assert_eq!(changed_keys(&mut db, 1)?, vec![b"plain".to_vec()]);
 
     let mut tx = Transaction::new("declared goal");
     tx.put("other", "2");
@@ -137,7 +138,7 @@ fn transactions_without_a_goal_have_no_history_and_a_missing_entry_has_an_explic
     assert_eq!(entry.tx_id, 2);
     assert_eq!(entry.goal, "declared goal");
     assert!(header(&mut db, 1)?.is_none());
-    assert_eq!(stored_history(&mut db)?.len(), 2);
+    assert_eq!(stored_history(&mut db)?.len(), 3);
     Ok(())
 }
 
@@ -346,6 +347,54 @@ fn history_format_round_trips_at_the_limits() -> TestResult {
         too_many_bytes.encode_value().unwrap_err(),
         history::HistoryError::GoalTooLong { bytes: 1004 }
     ));
+    Ok(())
+}
+
+#[test]
+fn a_goal_less_overwrite_or_delete_hides_an_older_goal() -> TestResult {
+    let disk = SimDisk::new(1);
+    let settings = Settings {
+        require_goal: false,
+        ..Settings::default()
+    };
+    let mut db = Database::create(&disk, settings)?;
+    let mut tx = Transaction::new("holiday discount");
+    tx.put("price/42", "59");
+    tx.put("other", "kept");
+    assert_eq!(db.commit(&tx)?, 1);
+
+    let mut tx = Transaction::new("");
+    tx.put("price/42", "70");
+    assert_eq!(db.commit(&tx)?, 2);
+    assert_eq!(db.history(b"price/42")?, HistoryAnswer::NotFound);
+    assert_eq!(found(db.history(b"other")?)?.tx_id, 1);
+    assert!(header(&mut db, 2)?.is_none());
+    assert_eq!(changed_keys(&mut db, 2)?, vec![b"price/42".to_vec()]);
+    drop(db);
+
+    let mut db = Database::open(&disk)?;
+    assert_eq!(db.history(b"price/42")?, HistoryAnswer::NotFound);
+    assert_eq!(found(db.history(b"other")?)?.tx_id, 1);
+    assert_eq!(db.get(b"price/42")?, Some(b"70".to_vec()));
+
+    let mut tx = Transaction::new("second sale");
+    tx.put("price/42", "50");
+    assert_eq!(db.commit(&tx)?, 3);
+    let entry = found(db.history(b"price/42")?)?;
+    assert_eq!(entry.tx_id, 3);
+    assert_eq!(entry.goal, "second sale");
+
+    let mut tx = Transaction::new("");
+    tx.delete("price/42");
+    assert_eq!(db.commit(&tx)?, 4);
+    assert_eq!(db.history(b"price/42")?, HistoryAnswer::NotFound);
+    assert_eq!(changed_keys(&mut db, 4)?, vec![b"price/42".to_vec()]);
+    drop(db);
+
+    let mut db = Database::open(&disk)?;
+    assert_eq!(db.history(b"price/42")?, HistoryAnswer::NotFound);
+    assert_eq!(found(db.history(b"other")?)?.tx_id, 1);
+    assert_eq!(db.get(b"price/42")?, None);
     Ok(())
 }
 

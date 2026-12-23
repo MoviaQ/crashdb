@@ -22,7 +22,7 @@ digits, so entries sort in numeric order:
 - `_history/<tx_id:020>/0000` — header, one per transaction with a non-empty
   goal.
 - `_history/<tx_id:020>/<index:04>` — index `1..=1000`, one per changed key in
-  transaction order.
+  transaction order, for every transaction that changed keys.
 
 The underscore prefix `_history/` is reserved. A put or delete under it is
 refused with `ReservedKey` and writes nothing. Reads and scans see these entries
@@ -44,8 +44,10 @@ length, version, UTF-8 and the goal limits from decision 0009, and returns a
 `HistoryError` instead of panicking.
 
 Each per-key entry's value is the raw changed key bytes (at most 128 B). A
-delete is a changed key like a put. Transactions with an empty goal write no
-history entries.
+delete is a changed key like a put. A transaction with an empty goal writes no
+header, only its per-key entries; they mark the newest change so a query cannot
+report an older goal. A query that finds the key among those entries returns
+"not found", matching the "no goal" part of the answer.
 
 ### Length setting
 

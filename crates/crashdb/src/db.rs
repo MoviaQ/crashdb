@@ -287,6 +287,11 @@ struct OpenTransaction {
     changes: Vec<Change>,
 }
 
+enum HistoryMatch {
+    Goal(HistoryEntry),
+    NoGoal,
+}
+
 #[derive(Debug)]
 pub struct Database<F> {
     store: Store<F>,
@@ -503,16 +508,18 @@ impl<F: DiskFile> Database<F> {
         changes: &[Change],
     ) -> Result<(), DbError> {
         let limit = self.store.superblock().settings.history_len;
-        if !goal.is_empty() && limit != 0 {
-            let header = HistoryEntry {
-                tx_id,
-                commit_time,
-                goal: goal.to_owned(),
+        if limit != 0 {
+            if !goal.is_empty() {
+                let header = HistoryEntry {
+                    tx_id,
+                    commit_time,
+                    goal: goal.to_owned(),
+                }
+                .encode_value()?;
+                self.store
+                    .insert(&history::header_key(tx_id), &header)
+                    .map_err(StoreError::from)?;
             }
-            .encode_value()?;
-            self.store
-                .insert(&history::header_key(tx_id), &header)
-                .map_err(StoreError::from)?;
             let mut index = 1_u32;
             for change in changes {
                 let key = history::entry_key(tx_id, index);
@@ -556,32 +563,41 @@ impl<F: DiskFile> Database<F> {
         let limit = self.store.superblock().settings.history_len;
         let lowest = self.last_tx.saturating_sub(limit.saturating_sub(1)).max(1);
         for tx_id in (lowest..=self.last_tx).rev() {
-            if let Some(entry) = self.history_entry_for(tx_id, key)? {
-                return Ok(HistoryAnswer::Found(entry));
+            match self.history_match_for(tx_id, key)? {
+                Some(HistoryMatch::Goal(entry)) => return Ok(HistoryAnswer::Found(entry)),
+                Some(HistoryMatch::NoGoal) => return Ok(HistoryAnswer::NotFound),
+                None => {}
             }
         }
         Ok(HistoryAnswer::NotFound)
     }
 
-    fn history_entry_for(
+    fn history_match_for(
         &mut self,
         tx_id: u64,
         key: &[u8],
-    ) -> Result<Option<HistoryEntry>, DbError> {
-        let Some(bytes) = self.store.get(&history::header_key(tx_id))? else {
-            return Ok(None);
+    ) -> Result<Option<HistoryMatch>, DbError> {
+        let header = match self.store.get(&history::header_key(tx_id))? {
+            Some(bytes) => Some(HistoryEntry::decode_value(tx_id, &bytes)?),
+            None => None,
         };
-        let entry = HistoryEntry::decode_value(tx_id, &bytes)?;
         let start = history::entry_key(tx_id, 1);
-        let (_range_start, end) = history::tx_key_range(tx_id);
-        let scan = self.store.scan(start.as_slice()..end.as_slice())?;
-        for item in scan {
+        let end = history::tx_key_range(tx_id).1;
+        let mut changed = false;
+        for item in self.store.scan(start.as_slice()..end.as_slice())? {
             let (_entry_key, value) = item?;
             if value == key {
-                return Ok(Some(entry));
+                changed = true;
+                break;
             }
         }
-        Ok(None)
+        if !changed {
+            return Ok(None);
+        }
+        match header {
+            Some(entry) => Ok(Some(HistoryMatch::Goal(entry))),
+            None => Ok(Some(HistoryMatch::NoGoal)),
+        }
     }
 
     fn encode(
