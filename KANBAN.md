@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
+|---|---|---|---|---|
+| CD-029 | [Blokada pliku bazy](docs/tasks.md#cd-029) | 3 | 🟡 Średnie | Antigravity |
 
 ## Gotowe do wzięcia
 
@@ -25,9 +27,8 @@ Brak.
 |---|---|---|---|---|
 | CD-009 | [Decyzja: format zapytań agenta i język nazw](docs/tasks.md#cd-009) | 3 | 🟢 Łatwe | Maciej + AI |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
-| CD-029 | [Blokada pliku bazy](docs/tasks.md#cd-029) | 3 | 🟡 Średnie | — |
 
-Następne w kolejce: CD-029 (można brać od razu) i decyzja CD-009 (Maciej + AI), bo blokuje CD-011. CD-020 może poczekać.
+Następne w kolejce: decyzja CD-009 (Maciej + AI), bo blokuje CD-011. CD-020 może poczekać.
 
 ## Backlog
 

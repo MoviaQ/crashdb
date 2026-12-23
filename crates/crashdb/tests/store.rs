@@ -182,6 +182,7 @@ fn settings_are_kept() {
     };
     let mut store = Store::create(&disk, settings, log(0)).unwrap();
     store.checkpoint(log(1)).unwrap();
+    drop(store);
     assert_eq!(Store::open(&disk).unwrap().superblock().settings, settings);
 }
 
@@ -195,6 +196,7 @@ fn checkpoint_without_changes_writes_only_the_superblock() {
     let after = *store.superblock();
     assert_eq!(after.root_page_id, before.root_page_id);
     assert_eq!(after.generation, before.generation + 1);
+    drop(store);
     assert_eq!(contents(&mut Store::open(&disk).unwrap()).unwrap(), model);
 }
 
@@ -215,6 +217,7 @@ fn fault_during_checkpoint(fault: Fault) -> TestResult<(u32, u32)> {
             assert_eq!(contents(&mut store)?, new);
 
             let disk = restarted(&disk)?;
+            drop(store);
             let mut store = Store::open(&disk)?;
             let found = contents(&mut store)?;
             if found == new {
@@ -355,6 +358,7 @@ fn reopen_after_doubt(seed: u64, superblock_step: u64) -> TestResult {
             ))
         );
 
+        drop(store);
         let mut store = Store::open(&disk)?;
         let old = contents(&mut store)?;
         let mut new = old.clone();
@@ -479,11 +483,11 @@ fn interrupt_creation_twice(seed: u64, first_step: u64, fault: Fault) -> TestRes
 fn creation_interrupted_twice_can_still_be_finished() {
     for fault in [Fault::Crash, Fault::Error(ErrorKind::Other)] {
         for seed in 0..20 {
-            // Tworzenie to 6 operacji: plik, strona i dwa superblocki z `sync`.
-            for first_step in 1..=6 {
+            // Tworzenie to 7 operacji: plik, blokada, strona i dwa superblocki z `sync`.
+            for first_step in 1..=7 {
                 assert!(interrupt_creation_twice(seed, first_step, fault).unwrap());
             }
-            assert!(!interrupt_creation_twice(seed, 7, fault).unwrap());
+            assert!(!interrupt_creation_twice(seed, 8, fault).unwrap());
         }
     }
 }
@@ -535,6 +539,7 @@ fn repeated_changes_do_not_grow_the_file_forever() {
     }
     assert_eq!(file.len().unwrap(), len_after_warmup);
     assert_eq!(len_after_warmup, store.superblock().page_count * PAGE);
+    drop(store);
     assert_eq!(contents(&mut Store::open(&disk).unwrap()).unwrap(), model);
 }
 
@@ -624,7 +629,9 @@ fn old_version_overwritten_by_a_newer_checkpoint_is_refused() {
 /// Podmienia bajty w pliku i zwraca komunikat błędu z otwarcia.
 fn open_after(edit: impl FnOnce(&mut SimFile, Superblock) -> TestResult) -> TestResult<String> {
     let (disk, store, _) = prepared(1)?;
-    edit(&mut disk.open(DATA_FILE)?, *store.superblock())?;
+    let superblock = *store.superblock();
+    drop(store);
+    edit(&mut disk.open(DATA_FILE)?, superblock)?;
     match Store::open(&disk) {
         Ok(_) => Err("baza się otworzyła".into()),
         Err(err) => Ok(err.to_string()),
@@ -706,6 +713,7 @@ fn inconsistent_files_are_refused_with_an_explanation() {
 fn generations_can_run_out() {
     let (disk, store, _) = prepared(1).unwrap();
     let mut last = *store.superblock();
+    drop(store);
     last.generation = u64::MAX;
     let mut file = disk.open(DATA_FILE).unwrap();
     write_newest(&mut file, last).unwrap();
@@ -856,6 +864,7 @@ fn appending_and_trimming_like_history_does_not_grow_the_file() {
         }
     }
     assert_eq!(file.len().unwrap(), len_after_warmup);
+    drop(store);
     let mut reopened = Store::open(&disk).unwrap();
     assert_eq!(contents(&mut reopened).unwrap(), model);
 }
