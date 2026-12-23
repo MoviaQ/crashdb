@@ -464,3 +464,196 @@ behaviour or the on-disk format. `KANBAN.md` stays in Polish (Maciej, 2026-12-23
 **Acceptance:** `scripts/check.sh` passes, and a search for Polish characters and a
 review find no Polish text outside `KANBAN.md`. `reports/` may be removed or
 translated.
+
+## CD-031
+
+**Core database, mark and disk correctness** · 🔴 Hard
+
+**Why:** a commit error and a failed mark sync can leave reads and metadata
+inconsistent, history settings do not remove old entries, and every open fsyncs
+the directory ([#38](https://github.com/MoviaQ/crashdb/issues/38),
+[#39](https://github.com/MoviaQ/crashdb/issues/39),
+[#40](https://github.com/MoviaQ/crashdb/issues/40),
+[#41](https://github.com/MoviaQ/crashdb/issues/41)).
+
+**Requirements:**
+- A failed apply or `mark.advance` must never expose a partially applied
+  transaction or stale `last_tx`/`last_lsn`/`journal_len` (issue #38).
+- An earlier failed background mark sync must stop the next commit before its
+  journal write (`ReadOnly`, nothing written); protect the failure race; retry
+  or report the mark on close; align `Mark::load` mixed damaged/unreadable slots
+  with decision 0018 (issue #39).
+- `history_len = 0` disables queries; lowering or zeroing removes entries
+  outside the window; settings changes are validated and persisted atomically
+  (issue #40).
+- Remove the per-open directory sync from `RealFs::open`; keep it on create
+  (issue #41).
+- Tests cover every fixed failure path (including the newly covered cases in
+  issue #38 and #39) and no on-disk format changes without an approved decision.
+
+**Acceptance:** new regression tests fail on the old code and pass on the fix;
+`scripts/check.sh` and `CI OK` are green.
+
+## CD-032
+
+**Tree and store verification and checkpoint cost** · 🟡 Medium
+
+**Why:** `check()` trusts cached pages and skips generation checks, node helpers
+accept malformed input, and every checkpoint allocates a free-id list for all
+page slots ([#42](https://github.com/MoviaQ/crashdb/issues/42),
+[#43](https://github.com/MoviaQ/crashdb/issues/43)).
+
+**Requirements:**
+- `Tree::check` reads every reachable page from disk, checks page generation
+  against the superblock, and detects disk corruption of cached pages; fix
+  `Node::count_while` for `is_lt` on an empty key; validate sorted entries in
+  the page builder (issue #42).
+- Avoid building or scanning the entire page-slot range when no rebuild happens;
+  iterate free ids lazily or reuse a free-page structure (issue #43).
+- Add regression tests for cached-page corruption, generation checks, empty-key
+  count, unsorted input, and a no-change checkpoint.
+
+**Acceptance:** new tests fail on the old code and pass on the fix;
+`scripts/check.sh` and `CI OK` are green.
+
+## CD-033
+
+**CLI protocol correctness and test rigor** · 🟡 Medium
+
+**Why:** the default scan fails with `not_text` after any goal write, exit codes
+are inconsistent, CLI robustness panics, request validation has silent gaps, and
+the mark warning is dropped ([#44](https://github.com/MoviaQ/crashdb/issues/44),
+[#45](https://github.com/MoviaQ/crashdb/issues/45),
+[#46](https://github.com/MoviaQ/crashdb/issues/46),
+[#47](https://github.com/MoviaQ/crashdb/issues/47),
+[#50](https://github.com/MoviaQ/crashdb/issues/50),
+[#55](https://github.com/MoviaQ/crashdb/issues/55)).
+
+**Requirements:**
+- Decide and implement the text-scan behaviour for non-UTF-8 entries so a normal
+  database can be scanned; if the response format changes from decision 0012,
+  ask Maciej first (issue #44).
+- One documented exit-code contract for every `ok: false` response; non-UTF-8
+  args and broken pipes do not panic; O(1) ISO-8601 conversion (issues #45, #46).
+- Reject `if_absent: false` and empty `changes`; correct duplicate-key handling
+  including surrogate escapes; keep `condition_failed` fields consistent for
+  binary values (issue #47).
+- Report `mark_problem` in CLI output (issue #50).
+- Parse JSON in tests and cover all error codes and argument cases (issue #55).
+
+**Acceptance:** `crates/crashdb-cli/tests/cli.rs` parses exact JSON responses and
+covers all branches; new tests fail on the old code; `scripts/check.sh` and
+`CI OK` are green.
+
+## CD-034
+
+**CLI input and usage corrections** · 🟢 Easy · after CD-033
+
+**Why:** requests cannot be passed via stdin/file and usage/dispatch has several
+traps ([#48](https://github.com/MoviaQ/crashdb/issues/48),
+[#49](https://github.com/MoviaQ/crashdb/issues/49)).
+
+**Requirements:**
+- Accept the JSON request from stdin (`-` or omitted argument) and/or a file
+  option; test a maximum-size transaction (issue #48).
+- Add `--help`/`-h` (exit 0), document all fields/options, support `--` and flags
+  before or after operands, create the database directory when missing, and send
+  human diagnostics/usage to stderr with the agreed exit codes (issue #49).
+
+**Acceptance:** CLI tests cover stdin, large request, help, dispatch edge cases,
+bad flags, create on a new directory, and stdout/stderr separation;
+`scripts/check.sh` and `CI OK` are green.
+
+## CD-035
+
+**Scripts and CI checks hardening** · 🟢 Easy
+
+**Why:** the disk-gate script fails open on a missing directory, the macOS test
+filter misses platform-sensitive tests, and helper scripts leak or mis-parse
+([#51](https://github.com/MoviaQ/crashdb/issues/51),
+[#52](https://github.com/MoviaQ/crashdb/issues/52),
+[#53](https://github.com/MoviaQ/crashdb/issues/53)).
+
+**Requirements:**
+- `check-disk-gate.sh` fails when the source directory is missing/empty or
+  `disk.rs` is absent; clarify and enforce the rule scope for examples/tests
+  (issue #51).
+- Extend the macOS trigger filter to platform-sensitive test files and make the
+  decision step fail closed (issue #52).
+- Fix the `mktemp` trap leak in `scripts/check.sh` and the `prose()` parser in
+  `scripts/check_repo.py`; add negative/unit tests (issue #53).
+
+**Acceptance:** negative tests for the gate and repo checker pass;
+`scripts/check.sh` and `CI OK` are green.
+
+## CD-036
+
+**Test suite hardening** · 🟡 Medium · after CD-031 and CD-032
+
+**Why:** kill tests assert too little and are timing-fragile, test helpers can
+mask scan order violations, and several engine edge cases are untested
+([#54](https://github.com/MoviaQ/crashdb/issues/54),
+[#56](https://github.com/MoviaQ/crashdb/issues/56)).
+
+**Requirements:**
+- Kill tests compare exact expected key/value pairs, assert whole-or-absent for
+  the killed transaction, check integrity after restart, fail on early child
+  exit, and use randomized/seeded kill moments (issue #54).
+- Test helpers return errors on order violations before mutating models; remove
+  hardcoded disk-operation offsets; fix `SimDisk::corrupt` after failed sync and
+  the "same content" test; add bounded random scans with deletes/overwrites and
+  the missing engine edge cases (issue #56).
+
+**Acceptance:** tests pass reliably across repeated runs; `scripts/check.sh` and
+`CI OK` are green.
+
+## CD-037
+
+**History query performance** · 🟡 Medium · after CD-031
+
+**Why:** `history(key)` can scan the whole history window per query
+([#57](https://github.com/MoviaQ/crashdb/issues/57)).
+
+**Requirements:**
+- Measure worst-case lookup time; choose a bounded lookup (index, in-memory
+  structure or bounded scan). Any on-disk format change needs a decision
+  approved by Maciej before implementation.
+- Add tests/benchmarks for missing keys, old keys, and many changes per
+  transaction; document the trade-off.
+
+**Acceptance:** measurement before/after shows the bound; tests and
+`scripts/check.sh` pass; `CI OK` is green.
+
+## CD-038
+
+**Library API ergonomics** · 🟡 Medium · after CD-031
+
+**Why:** `Transaction` accepts unbounded input until commit, reads need
+`&mut self`, and `wal::read` collects the whole journal
+([#58](https://github.com/MoviaQ/crashdb/issues/58)).
+
+**Requirements:**
+- Validate transaction limits early (or return checked methods), add
+  `len`/`is_empty`/`goal` accessors and `Condition` convenience constructors
+  (issue #58).
+- Make `wal::read` bounded/streaming or document it as test-only; fix the
+  reserved-offset diagnostic; add `Send`/`Sync` assertion tests and decide on
+  concurrent read access if needed (issue #58).
+
+**Acceptance:** tests cover early validation and WAL helper bounds;
+`scripts/check.sh` and `CI OK` are green.
+
+## CD-039
+
+**README status and CLI quickstart** · 🟢 Easy · after CD-033
+
+**Why:** `README.md` shows stale stages and no CLI instructions
+([#59](https://github.com/MoviaQ/crashdb/issues/59)).
+
+**Requirements:**
+- Update the `Status` section: stages done, merged tasks, next work (issue #59).
+- Add a short CLI quickstart with create, JSON requests, scan/history, check,
+  settings and the exit-code contract; link decisions and limitations; keep
+  `python3 scripts/check_repo.py` at 0 errors (issue #59).
+
+**Acceptance:** README matches `main` and the cards; repo checks pass.
