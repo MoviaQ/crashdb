@@ -499,8 +499,8 @@ impl<F: DiskFile> Database<F> {
 
 fn new_journal_id() -> [u8; WAL_ID_LEN] {
     let mut id = [0; WAL_ID_LEN];
-    for half in id.chunks_exact_mut(8) {
-        half.copy_from_slice(&RandomState::new().hash_one(0_u8).to_le_bytes());
+    for half in id.as_chunks_mut::<8>().0 {
+        *half = RandomState::new().hash_one(0_u8).to_le_bytes();
     }
     id
 }
