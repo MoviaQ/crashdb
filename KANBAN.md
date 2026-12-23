@@ -17,16 +17,17 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
+|---|---|---|---|---|
+| CD-015 | [1000 scenariuszy awarii w CI](docs/tasks.md#cd-015) | 4 | 🔴 Trudne | Antigravity |
 
 ## Gotowe do wzięcia
 
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
-| CD-015 | [1000 scenariuszy awarii w CI](docs/tasks.md#cd-015) | 4 | 🔴 Trudne | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 
-Następne w kolejce: CD-015, CD-020.
+Następne w kolejce: CD-020.
 
 ## Backlog
 
