@@ -69,11 +69,30 @@ fn make_large_transaction(iter: u64, changes: usize) -> String {
     )
 }
 
+#[expect(clippy::unwrap_used, reason = "test helper: probe write must succeed")]
+fn measure_write_time(dir: &std::path::Path) -> Duration {
+    let request = make_large_transaction(0, 20);
+    let start = Instant::now();
+    let output = cli().arg(dir).arg(&request).output().unwrap();
+    assert!(output.status.success());
+    start.elapsed()
+}
+
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "test helper: fractional delay calculation"
+)]
 #[test]
 fn kill_during_write_never_leaves_partial_state() {
     let dir = temp_dir("kill-write");
     let output = cli().arg("create").arg(&dir).output().unwrap();
     assert!(output.status.success());
+
+    let probe_time = measure_write_time(&dir);
+    eprintln!("Probe write time: {probe_time:?}");
 
     let mut model: BTreeMap<String, String> = BTreeMap::new();
     let changes_per_tx = 20;
@@ -81,10 +100,14 @@ fn kill_during_write_never_leaves_partial_state() {
     let mut fully_absent = 0;
     let mut actual_kills = 0;
 
-    for i in 0..15_u64 {
-        let request = make_large_transaction(i, changes_per_tx);
+    let fractions = [0.2, 0.4, 0.6, 0.8, 1.0, 1.2];
+    for (i, fraction) in fractions.iter().enumerate() {
+        let iter = 1 + i as u64;
+        let request = make_large_transaction(iter, changes_per_tx);
 
-        let start = Instant::now();
+        let delay_nanos = (probe_time.as_nanos() as f64 * fraction) as u64;
+        let delay = Duration::from_nanos(delay_nanos);
+
         let mut child = cli()
             .arg(&dir)
             .arg(&request)
@@ -93,7 +116,6 @@ fn kill_during_write_never_leaves_partial_state() {
             .spawn()
             .unwrap();
 
-        let delay = Duration::from_millis(20 + (i % 40));
         std::thread::sleep(delay);
 
         let alive_before_kill = child.try_wait().unwrap().is_none();
@@ -103,9 +125,8 @@ fn kill_during_write_never_leaves_partial_state() {
             actual_kills += 1;
         }
         drop(child.wait());
-        let elapsed = start.elapsed();
 
-        let prefix = format!("tx{i:03}/");
+        let prefix = format!("tx{iter:03}/");
         let state = scan_prefix(&dir, &prefix);
         let tx_keys_present = state.len();
 
@@ -118,7 +139,7 @@ fn kill_during_write_never_leaves_partial_state() {
             }
         } else {
             panic!(
-                "Partial state at iteration {i}: {tx_keys_present}/{changes_per_tx} keys present. Elapsed: {elapsed:?}"
+                "Partial state at iteration {i} (fraction {fraction}): {tx_keys_present}/{changes_per_tx} keys present"
             );
         }
 
@@ -142,16 +163,26 @@ fn kill_during_write_never_leaves_partial_state() {
     cleanup(&dir);
 }
 
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "test helper: fractional delay calculation"
+)]
 #[test]
 fn confirmed_transactions_survive_kills() {
     let dir = temp_dir("kill-confirmed");
     let output = cli().arg("create").arg(&dir).output().unwrap();
     assert!(output.status.success());
 
+    let probe_time = measure_write_time(&dir);
+
     let mut model: BTreeMap<String, String> = BTreeMap::new();
     let mut actual_kills = 0;
 
-    for i in 0..10_u64 {
+    let fractions = [0.3, 0.5, 0.7, 0.9, 1.1];
+    for (i, fraction) in fractions.iter().enumerate() {
         let key = format!("confirmed/{i:03}");
         let value = format!("value-{i:03}-{}", "y".repeat(200));
         let request = format!(
@@ -164,7 +195,10 @@ fn confirmed_transactions_survive_kills() {
         assert!(stdout.contains("\"ok\":true"));
         drop(model.insert(key, value));
 
-        let write_req = make_large_transaction(100 + i, 15);
+        let write_req = make_large_transaction(100 + i as u64, 15);
+        let delay_nanos = (probe_time.as_nanos() as f64 * fraction) as u64;
+        let delay = Duration::from_nanos(delay_nanos);
+
         let mut child = cli()
             .arg(&dir)
             .arg(&write_req)
@@ -172,7 +206,9 @@ fn confirmed_transactions_survive_kills() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        std::thread::sleep(Duration::from_millis(25 + (i % 30)));
+
+        std::thread::sleep(delay);
+
         let alive = child.try_wait().unwrap().is_none();
         if alive {
             let kill_result = child.kill();
@@ -192,7 +228,7 @@ fn confirmed_transactions_survive_kills() {
     }
 
     eprintln!(
-        "Confirmed transactions survive kills: {actual_kills} actual kills, 10/10 model entries verified"
+        "Confirmed transactions survive kills: {actual_kills} actual kills, model entries verified"
     );
     assert!(actual_kills > 0, "No write process was ever killed alive");
 
