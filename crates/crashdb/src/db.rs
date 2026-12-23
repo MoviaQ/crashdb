@@ -191,7 +191,7 @@ impl fmt::Display for DbError {
                 };
                 write!(
                     f,
-                    "{what} has {actual} {unit}, the limit is {max} ({over} over)"
+                    "{what} has {actual} {unit}, the limit is {max} ({over} over). Nothing was written."
                 )
             }
             Self::ConditionFailed {
@@ -211,7 +211,7 @@ impl fmt::Display for DbError {
             ),
             Self::CommitUnknown(err) => write!(
                 f,
-                "the disk failed during commit ({err}): the change may or may not be saved. Check before retrying"
+                "the disk failed during commit ({err}): the change may or may not be saved. Open the database again and check before retrying"
             ),
             Self::AlreadyExists => write!(f, "the database already exists"),
             Self::MissingJournal => write!(f, "the journal {WAL_FILE} is missing"),

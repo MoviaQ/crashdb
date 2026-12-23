@@ -192,7 +192,10 @@ fn limits_are_refused_with_the_excess() {
         actual: MAX_KEY_LEN + 2,
     }
     .to_string();
-    assert_eq!(message, "key has 130 bytes, the limit is 128 (2 over)");
+    assert_eq!(
+        message,
+        "key has 130 bytes, the limit is 128 (2 over). Nothing was written."
+    );
 }
 
 #[test]
