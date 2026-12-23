@@ -34,8 +34,8 @@ fn main() -> ExitCode {
             println!("{output}");
             ExitCode::SUCCESS
         }
-        Err(message) => {
-            eprintln!("{message}");
+        Err(response) => {
+            println!("{response}");
             ExitCode::FAILURE
         }
     }
@@ -49,9 +49,8 @@ fn run(args: &[String]) -> Result<String, String> {
         "--version" | "-V" => Ok(version_line()),
         "create" => cmd_create(args),
         _ => {
-            // First argument is the database directory
             let Some(second) = args.get(1) else {
-                return Err("missing command or JSON request\n\n".to_owned() + USAGE);
+                return Err(USAGE.to_owned());
             };
             match second.as_str() {
                 "check" => cmd_check(args),
@@ -166,28 +165,50 @@ fn cmd_request(args: &[String]) -> Result<String, String> {
         };
         return Err(format!("unexpected argument: {extra}"));
     }
-    let request: Value =
-        serde_json::from_str(request_str).map_err(|e| format!("invalid JSON: {e}\n\n{USAGE}"))?;
-    let disk = RealFs::new(dir).map_err(|e| format!("{e}"))?;
-    let mut db = Database::open(&disk).map_err(|e| e.to_string())?;
+    let request: Value = match serde_json::from_str(request_str) {
+        Ok(v) => v,
+        Err(e) => {
+            return Err(json!({
+                "ok": false,
+                "error": "invalid_request",
+                "message": format!("Bad JSON: {e}")
+            })
+            .to_string());
+        }
+    };
+    let disk = match RealFs::new(dir) {
+        Ok(d) => d,
+        Err(e) => {
+            return Err(json!({
+                "ok": false,
+                "error": "storage_error",
+                "message": e.to_string()
+            })
+            .to_string());
+        }
+    };
+    let mut db = match Database::open(&disk) {
+        Ok(db) => db,
+        Err(e) => {
+            return Err(db_error_response(&e).to_string());
+        }
+    };
     let response = handle_request(&mut db, &request);
-    let output = serde_json::to_string(&response)
-        .map_err(|e| format!("failed to serialize response: {e}"))?;
-    Ok(output)
+    Ok(response.to_string())
 }
 
 fn handle_request(db: &mut Database<crashdb::disk::RealFile>, request: &Value) -> Value {
     let Some(obj) = request.as_object() else {
         return error_response("invalid_request", "Request must be a JSON object");
     };
-    if let Some(get_key) = obj.get("get") {
-        return handle_get(db, get_key);
+    if obj.contains_key("get") {
+        return handle_get(db, obj);
     }
-    if let Some(scan) = obj.get("scan") {
-        return handle_scan(db, scan);
+    if obj.contains_key("scan") {
+        return handle_scan(db, obj);
     }
-    if let Some(history_key) = obj.get("history") {
-        return handle_history(db, history_key);
+    if obj.contains_key("history") {
+        return handle_history(db, obj);
     }
     if obj.contains_key("changes") || obj.contains_key("goal") {
         return handle_write(db, obj);
@@ -198,7 +219,28 @@ fn handle_request(db: &mut Database<crashdb::disk::RealFile>, request: &Value) -
     )
 }
 
-fn handle_get(db: &mut Database<crashdb::disk::RealFile>, key: &Value) -> Value {
+fn validate_fields(obj: &serde_json::Map<String, Value>, allowed: &[&str]) -> Result<(), Value> {
+    for key in obj.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(error_response(
+                "invalid_request",
+                &format!("Unknown field: {key:?}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn handle_get(
+    db: &mut Database<crashdb::disk::RealFile>,
+    obj: &serde_json::Map<String, Value>,
+) -> Value {
+    if let Err(e) = validate_fields(obj, &["get"]) {
+        return e;
+    }
+    let Some(key) = obj.get("get") else {
+        return error_response("invalid_request", "Missing get field");
+    };
     let Some(key_str) = key.as_str() else {
         return error_response("invalid_request", "get: key must be a string");
     };
@@ -212,37 +254,76 @@ fn handle_get(db: &mut Database<crashdb::disk::RealFile>, key: &Value) -> Value 
     }
 }
 
-fn handle_scan(db: &mut Database<crashdb::disk::RealFile>, scan: &Value) -> Value {
-    let Some(obj) = scan.as_object() else {
-        return error_response("invalid_request", "scan: expected an object with from/to");
+fn handle_scan(
+    db: &mut Database<crashdb::disk::RealFile>,
+    obj: &serde_json::Map<String, Value>,
+) -> Value {
+    if let Err(e) = validate_fields(obj, &["scan"]) {
+        return e;
+    }
+    let Some(scan) = obj.get("scan") else {
+        return error_response("invalid_request", "Missing scan field");
     };
-    let from = obj.get("from").and_then(Value::as_str).unwrap_or("");
-    let to = obj.get("to").and_then(Value::as_str);
-    let mut items = Vec::new();
+    let Some(scan_obj) = scan.as_object() else {
+        return error_response("invalid_request", "scan: expected an object");
+    };
+    if let Err(e) = validate_fields(scan_obj, &["from", "to"]) {
+        return e;
+    }
+    let from = match scan_obj.get("from") {
+        Some(v) => match v.as_str() {
+            Some(s) => s,
+            None => return error_response("invalid_request", "scan.from must be a string"),
+        },
+        None => "",
+    };
+    let to = match scan_obj.get("to") {
+        Some(v) => match v.as_str() {
+            Some(s) => Some(s),
+            None => return error_response("invalid_request", "scan.to must be a string"),
+        },
+        None => None,
+    };
     let range: &[u8] = from.as_bytes();
     let scan_result = match to {
         Some(to_str) => db.scan(range..to_str.as_bytes()),
         None => db.scan(range..),
     };
     match scan_result {
-        Ok(iterator) => {
-            for item in iterator {
-                match item {
-                    Ok((key, value)) => {
-                        let key_str = String::from_utf8_lossy(&key).to_string();
-                        let value_str = String::from_utf8_lossy(&value).to_string();
-                        items.push(json!({"key": key_str, "value": value_str}));
-                    }
-                    Err(e) => return db_error_response(&e.into()),
-                }
-            }
-            json!({"ok": true, "items": items})
-        }
+        Ok(iterator) => collect_scan_items(iterator),
         Err(e) => db_error_response(&e),
     }
 }
 
-fn handle_history(db: &mut Database<crashdb::disk::RealFile>, key: &Value) -> Value {
+fn collect_scan_items(iterator: crashdb::tree::Scan<'_, crashdb::disk::RealFile>) -> Value {
+    let mut items: Vec<Value> = Vec::new();
+    for item in iterator {
+        match item {
+            Ok((key, value)) => {
+                let Ok(key_str) = String::from_utf8(key) else {
+                    return error_response("not_text", "Stored key is not valid UTF-8");
+                };
+                let Ok(value_str) = String::from_utf8(value) else {
+                    return error_response("not_text", "Stored value is not valid UTF-8");
+                };
+                items.push(json!({"key": key_str, "value": value_str}));
+            }
+            Err(e) => return db_error_response(&e.into()),
+        }
+    }
+    json!({"ok": true, "items": items})
+}
+
+fn handle_history(
+    db: &mut Database<crashdb::disk::RealFile>,
+    obj: &serde_json::Map<String, Value>,
+) -> Value {
+    if let Err(e) = validate_fields(obj, &["history"]) {
+        return e;
+    }
+    let Some(key) = obj.get("history") else {
+        return error_response("invalid_request", "Missing history field");
+    };
     let Some(key_str) = key.as_str() else {
         return error_response("invalid_request", "history: key must be a string");
     };
@@ -252,7 +333,7 @@ fn handle_history(db: &mut Database<crashdb::disk::RealFile>, key: &Value) -> Va
                 "ok": true,
                 "found": true,
                 "tx": entry.tx_id,
-                "time": entry.commit_time,
+                "time": format_iso8601(entry.commit_time),
                 "goal_declared_by_agent": entry.goal
             })
         }
@@ -265,84 +346,171 @@ fn handle_history(db: &mut Database<crashdb::disk::RealFile>, key: &Value) -> Va
     }
 }
 
-fn handle_write(
+fn handle_write<'a>(
     db: &mut Database<crashdb::disk::RealFile>,
-    obj: &serde_json::Map<String, Value>,
+    obj: &'a serde_json::Map<String, Value>,
 ) -> Value {
-    let goal = obj.get("goal").and_then(Value::as_str).unwrap_or("");
+    if let Err(e) = validate_fields(obj, &["goal", "changes"]) {
+        return e;
+    }
+    let goal = match obj.get("goal") {
+        Some(v) => match v.as_str() {
+            Some(s) => s,
+            None => return error_response("invalid_request", "goal must be a string"),
+        },
+        None => "",
+    };
     let Some(changes) = obj.get("changes").and_then(Value::as_array) else {
         return error_response("invalid_request", "Write request must have a changes array");
     };
     let mut tx = Transaction::new(goal);
-    let mut seen_keys = std::collections::HashSet::new();
+    let mut seen_keys: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
     for change in changes {
-        let Some(change_obj) = change.as_object() else {
-            return error_response("invalid_request", "Each change must be an object");
-        };
-        let has_if_value = change_obj.contains_key("if_value");
-        let has_if_absent = change_obj.contains_key("if_absent");
-        if has_if_value && has_if_absent {
-            return error_response(
-                "invalid_request",
-                "A change has at most one condition (if_value or if_absent)",
-            );
-        }
-        let has_put = change_obj.contains_key("put");
-        let has_delete = change_obj.contains_key("delete");
-        if has_put == has_delete {
-            return error_response(
-                "invalid_request",
-                "Each change must have exactly one of: put or delete",
-            );
-        }
-        let key = if has_put {
-            change_obj.get("put").and_then(Value::as_str)
-        } else {
-            change_obj.get("delete").and_then(Value::as_str)
-        };
-        let Some(key_str) = key else {
-            return error_response("invalid_request", "Change key must be a string");
-        };
-        if !seen_keys.insert(key_str) {
-            return error_response(
-                "invalid_request",
-                &format!("Key {key_str:?} appears more than once in the request"),
-            );
-        }
-        let condition = if has_if_value {
-            match change_obj.get("if_value").and_then(Value::as_str) {
-                Some(v) => Some(Condition::Value(v.as_bytes().to_vec())),
-                None => {
-                    return error_response("invalid_request", "if_value must be a string");
-                }
-            }
-        } else if has_if_absent {
-            match change_obj.get("if_absent").and_then(Value::as_bool) {
-                Some(true) => Some(Condition::Absent),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        if has_put {
-            let Some(value) = change_obj.get("value").and_then(Value::as_str) else {
-                return error_response("invalid_request", "put: value must be a string");
-            };
-            match condition {
-                Some(c) => tx.put_if(key_str.as_bytes().to_vec(), value.as_bytes().to_vec(), c),
-                None => tx.put(key_str.as_bytes().to_vec(), value.as_bytes().to_vec()),
-            }
-        } else {
-            match condition {
-                Some(c) => tx.delete_if(key_str.as_bytes().to_vec(), c),
-                None => tx.delete(key_str.as_bytes().to_vec()),
-            }
+        match parse_change(change, &mut seen_keys, &mut tx) {
+            Ok(()) => {}
+            Err(e) => return e,
         }
     }
     match db.commit(&tx) {
         Ok(tx_id) => json!({"ok": true, "tx": tx_id}),
         Err(e) => db_error_response(&e),
     }
+}
+
+fn parse_change<'a>(
+    change: &'a Value,
+    seen_keys: &mut std::collections::HashSet<&'a str>,
+    tx: &mut Transaction,
+) -> Result<(), Value> {
+    let Some(change_obj) = change.as_object() else {
+        return Err(error_response(
+            "invalid_request",
+            "Each change must be an object",
+        ));
+    };
+    validate_fields(
+        change_obj,
+        &["put", "delete", "value", "if_value", "if_absent"],
+    )?;
+    let has_if_value = change_obj.contains_key("if_value");
+    let has_if_absent = change_obj.contains_key("if_absent");
+    if has_if_value && has_if_absent {
+        return Err(error_response(
+            "invalid_request",
+            "A change has at most one condition (if_value or if_absent)",
+        ));
+    }
+    let has_put = change_obj.contains_key("put");
+    let has_delete = change_obj.contains_key("delete");
+    if has_put == has_delete {
+        return Err(error_response(
+            "invalid_request",
+            "Each change must have exactly one of: put or delete",
+        ));
+    }
+    let key = if has_put {
+        change_obj.get("put").and_then(Value::as_str)
+    } else {
+        change_obj.get("delete").and_then(Value::as_str)
+    };
+    let Some(key_str) = key else {
+        return Err(error_response(
+            "invalid_request",
+            "Change key must be a string",
+        ));
+    };
+    if !seen_keys.insert(key_str) {
+        return Err(error_response(
+            "invalid_request",
+            &format!("Key {key_str:?} appears more than once in the request"),
+        ));
+    }
+    let condition = parse_condition(change_obj, has_if_value, has_if_absent)?;
+    if has_put {
+        parse_put(change_obj, key_str, condition, tx)
+    } else {
+        parse_delete(change_obj, key_str, condition, tx)
+    }
+}
+
+fn parse_condition(
+    change_obj: &serde_json::Map<String, Value>,
+    has_if_value: bool,
+    has_if_absent: bool,
+) -> Result<Option<Condition>, Value> {
+    if has_if_value {
+        let Some(v) = change_obj.get("if_value") else {
+            return Ok(None);
+        };
+        let Some(s) = v.as_str() else {
+            return Err(error_response(
+                "invalid_request",
+                "if_value must be a string",
+            ));
+        };
+        Ok(Some(Condition::Value(s.as_bytes().to_vec())))
+    } else if has_if_absent {
+        let Some(v) = change_obj.get("if_absent") else {
+            return Ok(None);
+        };
+        let Some(b) = v.as_bool() else {
+            return Err(error_response(
+                "invalid_request",
+                "if_absent must be a boolean",
+            ));
+        };
+        if b {
+            Ok(Some(Condition::Absent))
+        } else {
+            Ok(None)
+        }
+    } else {
+        Ok(None)
+    }
+}
+
+fn parse_put(
+    change_obj: &serde_json::Map<String, Value>,
+    key_str: &str,
+    condition: Option<Condition>,
+    tx: &mut Transaction,
+) -> Result<(), Value> {
+    if !change_obj.contains_key("value") {
+        return Err(error_response(
+            "invalid_request",
+            "put: missing value field",
+        ));
+    }
+    let Some(value) = change_obj.get("value").and_then(Value::as_str) else {
+        return Err(error_response(
+            "invalid_request",
+            "put: value must be a string",
+        ));
+    };
+    match condition {
+        Some(c) => tx.put_if(key_str.as_bytes().to_vec(), value.as_bytes().to_vec(), c),
+        None => tx.put(key_str.as_bytes().to_vec(), value.as_bytes().to_vec()),
+    }
+    Ok(())
+}
+
+fn parse_delete(
+    change_obj: &serde_json::Map<String, Value>,
+    key_str: &str,
+    condition: Option<Condition>,
+    tx: &mut Transaction,
+) -> Result<(), Value> {
+    if change_obj.contains_key("value") {
+        return Err(error_response(
+            "invalid_request",
+            "delete: value field is not allowed",
+        ));
+    }
+    match condition {
+        Some(c) => tx.delete_if(key_str.as_bytes().to_vec(), c),
+        None => tx.delete(key_str.as_bytes().to_vec()),
+    }
+    Ok(())
 }
 
 fn db_error_response(err: &DbError) -> Value {
@@ -364,14 +532,18 @@ fn db_error_response(err: &DbError) -> Value {
             key,
             expected,
             actual,
-        } => json!({
-            "ok": false,
-            "error": "condition_failed",
-            "key": String::from_utf8_lossy(key),
-            "expected": expected.as_ref().map(|v| String::from_utf8_lossy(v).to_string()),
-            "actual": actual.as_ref().map(|v| String::from_utf8_lossy(v).to_string()),
-            "message": message
-        }),
+        } => {
+            let expected_str = opt_bytes_to_json(expected.as_ref());
+            let actual_str = opt_bytes_to_json(actual.as_ref());
+            json!({
+                "ok": false,
+                "error": "condition_failed",
+                "key": String::from_utf8_lossy(key),
+                "expected": expected_str,
+                "actual": actual_str,
+                "message": message
+            })
+        }
         DbError::ReservedKey { key } => json!({
             "ok": false,
             "error": "reserved_key",
@@ -388,8 +560,60 @@ fn db_error_response(err: &DbError) -> Value {
     }
 }
 
+fn opt_bytes_to_json(bytes: Option<&Vec<u8>>) -> Value {
+    match bytes {
+        Some(v) => match String::from_utf8(v.clone()) {
+            Ok(s) => Value::String(s),
+            Err(_) => Value::Null,
+        },
+        None => Value::Null,
+    }
+}
+
 fn error_response(code: &str, message: &str) -> Value {
     json!({"ok": false, "error": code, "message": message})
+}
+
+fn format_iso8601(unix_secs: u64) -> String {
+    let days = unix_secs / 86_400;
+    let rem = unix_secs % 86_400;
+    let hours = rem / 3_600;
+    let minutes = (rem % 3_600) / 60;
+    let seconds = rem % 60;
+    let (year, month, day) = unix_days_to_ymd(days);
+    format!("{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}Z")
+}
+
+fn unix_days_to_ymd(days: u64) -> (u64, u64, u64) {
+    let mut remaining = days;
+    let mut year = 1970_u64;
+    loop {
+        let days_in_year = if is_leap_year(year) { 366 } else { 365 };
+        if remaining < days_in_year {
+            break;
+        }
+        remaining = remaining.saturating_sub(days_in_year);
+        year = year.saturating_add(1);
+    }
+    let days_in_months: [u64; 12] = if is_leap_year(year) {
+        [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    } else {
+        [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    };
+    let mut month = 1_u64;
+    for days_in_month in days_in_months {
+        if remaining < days_in_month {
+            break;
+        }
+        remaining = remaining.saturating_sub(days_in_month);
+        month = month.saturating_add(1);
+    }
+    let day = remaining.saturating_add(1);
+    (year, month, day)
+}
+
+fn is_leap_year(year: u64) -> bool {
+    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
 }
 
 #[cfg(test)]

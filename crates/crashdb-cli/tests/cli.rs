@@ -352,8 +352,97 @@ fn invalid_json_error() {
     // Try invalid JSON
     let output = cli().arg(&dir).arg("not json").output().unwrap();
     assert!(!output.status.success());
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("invalid JSON"));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("invalid_request"));
+    assert!(stdout.contains("Bad JSON"));
+
+    cleanup(&dir);
+}
+
+#[test]
+fn unknown_field_rejected() {
+    let dir = temp_dir("unknown-field");
+
+    let output = cli().arg("create").arg(&dir).output().unwrap();
+    assert!(output.status.success());
+
+    let output = cli()
+        .arg(&dir)
+        .arg(r#"{"goal":"g","changes":[{"put":"k","value":"v","if_vaule":"wrong"}]}"#)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("invalid_request"));
+    assert!(stdout.contains("Unknown field"));
+
+    cleanup(&dir);
+}
+
+#[test]
+fn wrong_type_rejected() {
+    let dir = temp_dir("wrong-type");
+
+    let output = cli().arg("create").arg(&dir).output().unwrap();
+    assert!(output.status.success());
+
+    let output = cli()
+        .arg(&dir)
+        .arg(r#"{"scan":{"from":"a","to":5}}"#)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("invalid_request"));
+    assert!(stdout.contains("scan.to must be a string"));
+
+    cleanup(&dir);
+}
+
+#[test]
+fn delete_with_value_rejected() {
+    let dir = temp_dir("delete-value");
+
+    let output = cli().arg("create").arg(&dir).output().unwrap();
+    assert!(output.status.success());
+
+    let output = cli()
+        .arg(&dir)
+        .arg(r#"{"goal":"g","changes":[{"delete":"k","value":"ignored"}]}"#)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("invalid_request"));
+    assert!(stdout.contains("value field is not allowed"));
+
+    cleanup(&dir);
+}
+
+#[test]
+fn history_time_is_iso8601() {
+    let dir = temp_dir("history-time");
+
+    let output = cli().arg("create").arg(&dir).output().unwrap();
+    assert!(output.status.success());
+
+    let output = cli()
+        .arg(&dir)
+        .arg(r#"{"goal":"test","changes":[{"put":"key","value":"value"}]}"#)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+
+    let output = cli()
+        .arg(&dir)
+        .arg(r#"{"history":"key"}"#)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("\"found\":true"));
+    assert!(stdout.contains('T'));
+    assert!(stdout.contains('Z'));
 
     cleanup(&dir);
 }
