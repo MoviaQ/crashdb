@@ -150,6 +150,20 @@ mod tests {
     }
 
     #[test]
+    fn one_invalid_slot_is_reported_as_damaged() {
+        for (offset, left) in SLOT_OFFSETS.into_iter().zip([4, 3]) {
+            let disk = SimDisk::new(1);
+            drop(holding(&disk, [3, 4]));
+            let mut file = disk.open(MARK_FILE).unwrap();
+            file.write_at(offset, &[0; SLOT_LEN]).unwrap();
+            file.sync().unwrap();
+            let loaded = Mark::load(&disk).unwrap();
+            assert_eq!(loaded.problem, Some(MarkProblem::Damaged));
+            assert_eq!(loaded.confirmed_through, left);
+        }
+    }
+
+    #[test]
     fn one_unreadable_slot_does_not_block_and_keeps_its_cause() {
         for failing in 0..2 {
             let disk = SimDisk::new(1);
