@@ -152,6 +152,63 @@ fn cmd_settings(args: &[String]) -> Result<String, String> {
     }
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    clippy::collapsible_if,
+    reason = "JSON scanner: bounds are checked in the loop"
+)]
+fn check_duplicate_keys(json_str: &str) -> Result<(), String> {
+    let chars: Vec<char> = json_str.chars().collect();
+    let mut stack: Vec<std::collections::HashSet<String>> = Vec::new();
+    let mut i = 0_usize;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '"' => {
+                let start = i;
+                i = i.saturating_add(1);
+                while i < chars.len() {
+                    if chars[i] == '\\' {
+                        i = i.saturating_add(2);
+                        continue;
+                    }
+                    if chars[i] == '"' {
+                        break;
+                    }
+                    i = i.saturating_add(1);
+                }
+                if i >= chars.len() {
+                    return Err("Unterminated string".to_owned());
+                }
+                let key: String = chars[start.saturating_add(1)..i].iter().collect();
+                i = i.saturating_add(1);
+                while i < chars.len() && chars[i].is_whitespace() {
+                    i = i.saturating_add(1);
+                }
+                if i < chars.len() && chars[i] == ':' {
+                    if let Some(top) = stack.last_mut() {
+                        if !top.insert(key.clone()) {
+                            return Err(format!("Duplicate key: {key:?}"));
+                        }
+                    }
+                }
+            }
+            '{' => {
+                stack.push(std::collections::HashSet::new());
+                i = i.saturating_add(1);
+            }
+            '}' => {
+                drop(stack.pop());
+                i = i.saturating_add(1);
+            }
+            _ => {
+                i = i.saturating_add(1);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn cmd_request(args: &[String]) -> Result<String, String> {
     let Some(dir) = args.first() else {
         return Err(USAGE.to_owned());
@@ -164,6 +221,14 @@ fn cmd_request(args: &[String]) -> Result<String, String> {
             return Err("unexpected argument".to_owned());
         };
         return Err(format!("unexpected argument: {extra}"));
+    }
+    if let Err(dup_err) = check_duplicate_keys(request_str) {
+        return Err(json!({
+            "ok": false,
+            "error": "invalid_request",
+            "message": dup_err
+        })
+        .to_string());
     }
     let request: Value = match serde_json::from_str(request_str) {
         Ok(v) => v,
@@ -533,8 +598,24 @@ fn db_error_response(err: &DbError) -> Value {
             expected,
             actual,
         } => {
-            let expected_str = opt_bytes_to_json(expected.as_ref());
-            let actual_str = opt_bytes_to_json(actual.as_ref());
+            let expected_str = match expected.as_ref() {
+                Some(v) => match String::from_utf8(v.clone()) {
+                    Ok(s) => Value::String(s),
+                    Err(_) => {
+                        return error_response("not_text", "Expected value is not valid UTF-8");
+                    }
+                },
+                None => Value::Null,
+            };
+            let actual_str = match actual.as_ref() {
+                Some(v) => match String::from_utf8(v.clone()) {
+                    Ok(s) => Value::String(s),
+                    Err(_) => {
+                        return error_response("not_text", "Actual value is not valid UTF-8");
+                    }
+                },
+                None => Value::Null,
+            };
             json!({
                 "ok": false,
                 "error": "condition_failed",
@@ -557,16 +638,6 @@ fn db_error_response(err: &DbError) -> Value {
             json!({"ok": false, "error": "commit_unknown", "message": message})
         }
         _ => json!({"ok": false, "error": "storage_error", "message": message}),
-    }
-}
-
-fn opt_bytes_to_json(bytes: Option<&Vec<u8>>) -> Value {
-    match bytes {
-        Some(v) => match String::from_utf8(v.clone()) {
-            Ok(s) => Value::String(s),
-            Err(_) => Value::Null,
-        },
-        None => Value::Null,
     }
 }
 

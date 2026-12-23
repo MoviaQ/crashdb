@@ -39,7 +39,6 @@ fn create_makes_a_database() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("Database created at"));
 
-    // Verify files were created
     assert!(dir.join("data.db").exists());
     assert!(dir.join("data.wal").exists());
     assert!(dir.join("data.mark").exists());
@@ -62,7 +61,6 @@ fn create_with_settings() {
 
     assert!(output.status.success());
 
-    // Check settings were applied
     let output = cli().arg(&dir).arg("settings").output().unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -76,11 +74,9 @@ fn create_with_settings() {
 fn write_and_read() {
     let dir = temp_dir("write-read");
 
-    // Create database
     let output = cli().arg("create").arg(&dir).output().unwrap();
     assert!(output.status.success());
 
-    // Write with goal
     let output = cli()
         .arg(&dir)
         .arg(r#"{"goal": "test goal", "changes": [{"put": "key1", "value": "value1"}]}"#)
@@ -91,7 +87,6 @@ fn write_and_read() {
     assert!(stdout.contains("\"ok\":true"));
     assert!(stdout.contains("\"tx\":1"));
 
-    // Read back
     let output = cli().arg(&dir).arg(r#"{"get": "key1"}"#).output().unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -105,11 +100,9 @@ fn write_and_read() {
 fn write_with_condition() {
     let dir = temp_dir("condition");
 
-    // Create database
     let output = cli().arg("create").arg(&dir).output().unwrap();
     assert!(output.status.success());
 
-    // Write initial value
     let output = cli()
         .arg(&dir)
         .arg(r#"{"goal": "initial", "changes": [{"put": "key", "value": "100"}]}"#)
@@ -117,7 +110,6 @@ fn write_with_condition() {
         .unwrap();
     assert!(output.status.success());
 
-    // Conditional write: should succeed (value is 100)
     let output = cli()
         .arg(&dir)
         .arg(
@@ -129,10 +121,11 @@ fn write_with_condition() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("\"ok\":true"));
 
-    // Conditional write: should fail (value is now 200, expected 100)
     let output = cli()
         .arg(&dir)
-        .arg(r#"{"goal": "update2", "changes": [{"put": "key", "value": "300", "if_value": "100"}]}"#)
+        .arg(
+            r#"{"goal": "update2", "changes": [{"put": "key", "value": "300", "if_value": "100"}]}"#,
+        )
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -147,11 +140,9 @@ fn write_with_condition() {
 fn delete_key() {
     let dir = temp_dir("delete");
 
-    // Create database
     let output = cli().arg("create").arg(&dir).output().unwrap();
     assert!(output.status.success());
 
-    // Write a key
     let output = cli()
         .arg(&dir)
         .arg(r#"{"goal": "test", "changes": [{"put": "key", "value": "value"}]}"#)
@@ -159,7 +150,6 @@ fn delete_key() {
         .unwrap();
     assert!(output.status.success());
 
-    // Delete it
     let output = cli()
         .arg(&dir)
         .arg(r#"{"goal": "delete", "changes": [{"delete": "key"}]}"#)
@@ -169,7 +159,6 @@ fn delete_key() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("\"ok\":true"));
 
-    // Verify it's gone
     let output = cli().arg(&dir).arg(r#"{"get": "key"}"#).output().unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -182,11 +171,9 @@ fn delete_key() {
 fn scan_range() {
     let dir = temp_dir("scan");
 
-    // Create database
     let output = cli().arg("create").arg(&dir).output().unwrap();
     assert!(output.status.success());
 
-    // Write several keys
     let output = cli()
         .arg(&dir)
         .arg(r#"{"goal": "test", "changes": [{"put": "a/1", "value": "1"}, {"put": "a/2", "value": "2"}, {"put": "b/1", "value": "3"}]}"#)
@@ -194,7 +181,6 @@ fn scan_range() {
         .unwrap();
     assert!(output.status.success());
 
-    // Scan range
     let output = cli()
         .arg(&dir)
         .arg(r#"{"scan": {"from": "a/", "to": "b"}}"#)
@@ -214,11 +200,9 @@ fn scan_range() {
 fn history_query() {
     let dir = temp_dir("history");
 
-    // Create database
     let output = cli().arg("create").arg(&dir).output().unwrap();
     assert!(output.status.success());
 
-    // Write with goal
     let output = cli()
         .arg(&dir)
         .arg(r#"{"goal": "my goal", "changes": [{"put": "key", "value": "value"}]}"#)
@@ -226,7 +210,6 @@ fn history_query() {
         .unwrap();
     assert!(output.status.success());
 
-    // Query history
     let output = cli()
         .arg(&dir)
         .arg(r#"{"history": "key"}"#)
@@ -245,11 +228,9 @@ fn history_query() {
 fn check_database() {
     let dir = temp_dir("check");
 
-    // Create database
     let output = cli().arg("create").arg(&dir).output().unwrap();
     assert!(output.status.success());
 
-    // Check it
     let output = cli().arg(&dir).arg("check").output().unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -262,18 +243,15 @@ fn check_database() {
 fn settings_get_and_set() {
     let dir = temp_dir("settings");
 
-    // Create database
     let output = cli().arg("create").arg(&dir).output().unwrap();
     assert!(output.status.success());
 
-    // Get current settings
     let output = cli().arg(&dir).arg("settings").output().unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("require_goal=true"));
     assert!(stdout.contains("history_len=100000"));
 
-    // Change settings
     let output = cli()
         .arg(&dir)
         .arg("settings")
@@ -287,7 +265,6 @@ fn settings_get_and_set() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("Settings updated"));
 
-    // Verify changes
     let output = cli().arg(&dir).arg("settings").output().unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -301,11 +278,9 @@ fn settings_get_and_set() {
 fn goal_required_error() {
     let dir = temp_dir("goal-required");
 
-    // Create database with require_goal=true (default)
     let output = cli().arg("create").arg(&dir).output().unwrap();
     assert!(output.status.success());
 
-    // Try to write without goal
     let output = cli()
         .arg(&dir)
         .arg(r#"{"changes": [{"put": "key", "value": "value"}]}"#)
@@ -323,11 +298,9 @@ fn goal_required_error() {
 fn reserved_key_error() {
     let dir = temp_dir("reserved-key");
 
-    // Create database
     let output = cli().arg("create").arg(&dir).output().unwrap();
     assert!(output.status.success());
 
-    // Try to write to a _history/ key
     let output = cli()
         .arg(&dir)
         .arg(r#"{"goal": "test", "changes": [{"put": "_history/foo", "value": "bar"}]}"#)
@@ -345,11 +318,9 @@ fn reserved_key_error() {
 fn invalid_json_error() {
     let dir = temp_dir("invalid-json");
 
-    // Create database
     let output = cli().arg("create").arg(&dir).output().unwrap();
     assert!(output.status.success());
 
-    // Try invalid JSON
     let output = cli().arg(&dir).arg("not json").output().unwrap();
     assert!(!output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -443,6 +414,26 @@ fn history_time_is_iso8601() {
     assert!(stdout.contains("\"found\":true"));
     assert!(stdout.contains('T'));
     assert!(stdout.contains('Z'));
+
+    cleanup(&dir);
+}
+
+#[test]
+fn duplicate_keys_rejected() {
+    let dir = temp_dir("duplicate-keys");
+
+    let output = cli().arg("create").arg(&dir).output().unwrap();
+    assert!(output.status.success());
+
+    let output = cli()
+        .arg(&dir)
+        .arg(r#"{"get":"k","get":"nope"}"#)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("invalid_request"));
+    assert!(stdout.contains("Duplicate key"));
 
     cleanup(&dir);
 }
