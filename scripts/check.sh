@@ -20,6 +20,7 @@ code() {
 
 tests() {
   step cargo test --workspace --all-features --locked --no-fail-fast
+  step cargo test -p crashdb --test crash_scenarios --all-features --locked -- --nocapture
   step cargo test --workspace --all-features --locked --no-fail-fast --release
 }
 
