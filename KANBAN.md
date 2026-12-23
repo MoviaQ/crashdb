@@ -71,7 +71,7 @@ Następne w kolejce: CD-030 (po CD-029). CD-020 może poczekać.
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
-| CD-012 | [Znacznik potwierdzenia i odmowa startu](docs/tasks.md#cd-012) | Claude Code | [PR #33](https://github.com/MoviaQ/crashdb/pull/33), gałąź `cd-012-confirmation-mark`. Moduł `mark`, `DiskFile::sync_soon`, czytanie dziennika po kawałku, testy `crates/crashdb/tests/mark.rs`; [decyzja 0018](docs/decisions/0018-confirmation-mark-format.md) zatwierdzona przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK; `scripts/check.sh mutanty` — 108 mutantów: 94 złapanych, 14 nie do zbudowania, 0 pominiętych. Nie sprawdzono: Linux i pokrycie (sprawdza CI), trwałość po prawdziwym zaniku prądu, koszt dodatkowego `fsync`. |
+| CD-012 | [Znacznik potwierdzenia i odmowa startu](docs/tasks.md#cd-012) | Claude Code | [PR #33](https://github.com/MoviaQ/crashdb/pull/33), gałąź `cd-012-confirmation-mark`. Moduł `mark`, `DiskFile::sync_soon`, czytanie dziennika po kawałku, testy `crates/crashdb/tests/mark.rs`; [decyzja 0018](docs/decisions/0018-confirmation-mark-format.md) zatwierdzona przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK; `scripts/check.sh mutanty` — 114 mutantów: 101 złapanych, 13 nie do zbudowania, 0 pominiętych. Nie sprawdzono: Linux i pokrycie (sprawdza CI), trwałość po prawdziwym zaniku prądu, koszt dodatkowego `fsync`. |
 
 ## Gotowe
 
