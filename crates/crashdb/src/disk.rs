@@ -7,7 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 #[cfg(not(unix))]
-compile_error!("RealFs wspiera obecnie wyłącznie systemy Unix (Linux, macOS).");
+compile_error!("RealFs currently supports only Unix systems (Linux, macOS).");
 
 pub trait Disk {
     type File: DiskFile;
@@ -306,7 +306,7 @@ fn sync_file(file: &File) -> io::Result<()> {
 
     #[expect(
         unsafe_code,
-        reason = "macOS F_FULLFSYNC wymaga bezpośredniego wywołania fcntl bez cichego przejścia na fsync"
+        reason = "macOS F_FULLFSYNC requires a direct fcntl call without silently falling back to fsync"
     )]
     unsafe extern "C" {
         fn fcntl(fd: std::ffi::c_int, cmd: std::ffi::c_int, ...) -> std::ffi::c_int;
@@ -314,9 +314,9 @@ fn sync_file(file: &File) -> io::Result<()> {
 
     #[expect(
         unsafe_code,
-        reason = "macOS F_FULLFSYNC wymaga bezpośredniego wywołania fcntl na ważnym deskryptorze"
+        reason = "macOS F_FULLFSYNC requires a direct fcntl call on a valid descriptor"
     )]
-    // SAFETY: `file` pozostaje otwarty podczas wywołania, więc jego deskryptor jest ważny.
+    // SAFETY: `file` stays open during the call, so its descriptor is valid.
     let rc = unsafe { fcntl(file.as_raw_fd(), F_FULLFSYNC) };
     if rc == -1 {
         return Err(io::Error::last_os_error());

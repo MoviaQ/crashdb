@@ -21,8 +21,8 @@ pub const MAX_VALUE_LEN: usize = 1024;
 
 const MAX_DEPTH: usize = 64;
 
-const NO_CHILDREN: &str = "strona wewnętrzna nie ma potomków";
-const CYCLE: &str = "drzewo prowadzi z niej z powrotem do niej samej";
+const NO_CHILDREN: &str = "internal page has no children";
+const CYCLE: &str = "the tree leads from it back to itself";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TreeError {
@@ -39,19 +39,19 @@ impl fmt::Display for TreeError {
             let excess = len.saturating_sub(max);
             write!(
                 f,
-                "{what} ma {len} B, a limit to {max} B (za dużo o {excess} B)"
+                "{what} has {len} B, the limit is {max} B ({excess} B too many)"
             )
         };
         match self {
-            Self::KeyTooLong { len } => over_limit("klucz", *len, MAX_KEY_LEN),
-            Self::ValueTooLong { len } => over_limit("wartość", *len, MAX_VALUE_LEN),
+            Self::KeyTooLong { len } => over_limit("key", *len, MAX_KEY_LEN),
+            Self::ValueTooLong { len } => over_limit("value", *len, MAX_VALUE_LEN),
             Self::CorruptPage { page_id, reason } => {
-                write!(f, "uszkodzona strona {page_id}: {reason}")
+                write!(f, "corrupt page {page_id}: {reason}")
             }
             Self::MissingPage { page_id } => {
-                write!(f, "drzewo prowadzi do strony {page_id}, której nie ma")
+                write!(f, "the tree leads to page {page_id}, which does not exist")
             }
-            Self::PageIdsExhausted => write!(f, "skończyły się numery stron"),
+            Self::PageIdsExhausted => write!(f, "page numbers are exhausted"),
         }
     }
 }
@@ -392,7 +392,7 @@ impl Tree {
         if let Some(page_id) = live.iter().copied().find(|id| !seen.contains(id)) {
             return Err(TreeError::CorruptPage {
                 page_id,
-                reason: "nie prowadzi do niej żadna droga",
+                reason: "no path leads to it",
             }
             .into());
         }
@@ -420,19 +420,17 @@ fn verify_tree<F: DiskFile>(
         after_load(subtree.page_id, &page)?;
         let node = Node::new(&page);
         if !seen.insert(subtree.page_id) {
-            return Err(node
-                .corrupt("prowadzi do niej więcej niż jedna droga")
-                .into());
+            return Err(node.corrupt("more than one path leads to it").into());
         }
         if subtree.depth > MAX_DEPTH {
-            return Err(node.corrupt("drzewo jest za głębokie").into());
+            return Err(node.corrupt("the tree is too deep").into());
         }
         let entries = node.entries()?;
         check_node(node, &entries, &subtree)?;
         match node.page_type() {
             PageType::Leaf => {
                 if *leaf_depth.get_or_insert(subtree.depth) != subtree.depth {
-                    return Err(node.corrupt("liście są na różnych głębokościach").into());
+                    return Err(node.corrupt("leaves are at different depths").into());
                 }
             }
             PageType::Internal => {
@@ -512,7 +510,7 @@ impl<F: DiskFile, I: Iterator<Item = u64>> Rebuild<'_, F, I> {
             if parts.len() >= top.len() {
                 return Err(TreeError::CorruptPage {
                     page_id: old_root,
-                    reason: "podział strony się nie kończy",
+                    reason: "the page split does not finish",
                 }
                 .into());
             }
@@ -629,7 +627,7 @@ impl<F: DiskFile, I: Iterator<Item = u64>> Rebuild<'_, F, I> {
         let Some(parts) = divide(page_type, entries, appended) else {
             return Err(TreeError::CorruptPage {
                 page_id: old_page_id,
-                reason: "wpisu nie da się zmieścić na żadnej stronie",
+                reason: "an entry does not fit on any page",
             }
             .into());
         };
@@ -700,21 +698,21 @@ struct Subtree {
 
 fn check_node(node: Node<'_>, entries: &[Entry<'_>], subtree: &Subtree) -> Result<(), TreeError> {
     if !entries.is_sorted_by(|(a, _), (b, _)| a < b) {
-        return Err(node.corrupt("klucze nie rosną"));
+        return Err(node.corrupt("keys are not increasing"));
     }
     if !node.matches_rebuilt(&build(node.page_type(), subtree.page_id, entries)?) {
-        return Err(node.corrupt("układ strony nie zgadza się z wpisami"));
+        return Err(node.corrupt("the page layout does not match the entries"));
     }
     if entries.iter().any(|(key, _)| key.len() > MAX_KEY_LEN) {
-        return Err(node.corrupt("klucz przekracza limit"));
+        return Err(node.corrupt("key exceeds the limit"));
     }
     let bounded = match node.page_type() {
         PageType::Leaf => {
             if entries.is_empty() && subtree.depth > 0 {
-                return Err(node.corrupt("pusty liść"));
+                return Err(node.corrupt("empty leaf"));
             }
             if entries.iter().any(|(_, value)| value.len() > MAX_VALUE_LEN) {
-                return Err(node.corrupt("wartość przekracza limit"));
+                return Err(node.corrupt("value exceeds the limit"));
             }
             entries
         }
@@ -731,7 +729,7 @@ fn check_node(node: Node<'_>, entries: &[Entry<'_>], subtree: &Subtree) -> Resul
         above_lower && subtree.upper.as_ref().is_none_or(|upper| key < upper)
     };
     if !bounded.iter().all(|(key, _)| in_range(key)) {
-        return Err(node.corrupt("klucz poza zakresem podanym przez stronę wyżej"));
+        return Err(node.corrupt("key outside the range given by the higher page"));
     }
     Ok(())
 }
@@ -1013,16 +1011,16 @@ mod tests {
     fn tree_err<T>(result: Result<T, StoreError>) -> TreeError {
         match result {
             Err(StoreError::Tree(err)) => err,
-            Err(other) => panic!("inny błąd: {other}"),
-            Ok(_) => panic!("operacja się udała"),
+            Err(other) => panic!("unexpected error: {other}"),
+            Ok(_) => panic!("the operation succeeded"),
         }
     }
 
     fn scan_tree_err(result: Option<StoreError>) -> TreeError {
         match result {
             Some(StoreError::Tree(err)) => err,
-            Some(other) => panic!("inny błąd: {other}"),
-            None => panic!("skan się udał"),
+            Some(other) => panic!("unexpected error: {other}"),
+            None => panic!("the scan succeeded"),
         }
     }
 
@@ -1032,7 +1030,7 @@ mod tests {
         fixture.write_page(page);
         match tree_err(fixture.check()) {
             TreeError::CorruptPage { page_id, reason } => (page_id, reason),
-            other => panic!("inny błąd: {other}"),
+            other => panic!("unexpected error: {other}"),
         }
     }
 
@@ -1040,13 +1038,13 @@ mod tests {
     fn check_detects_wrong_keys() {
         assert_eq!(
             defect(&leaf(1, &[(b"b", b""), (b"a", b"")])),
-            (1, "klucze nie rosną")
+            (1, "keys are not increasing")
         );
         assert_eq!(
             defect(&leaf(1, &[(b"a", b""), (b"a", b"")])),
-            (1, "klucze nie rosną")
+            (1, "keys are not increasing")
         );
-        let out_of_range = "klucz poza zakresem podanym przez stronę wyżej";
+        let out_of_range = "key outside the range given by the higher page";
         assert_eq!(defect(&leaf(1, &[(b"m", b"")])), (1, out_of_range));
         assert_eq!(defect(&leaf(2, &[(b"l", b"")])), (2, out_of_range));
     }
@@ -1056,18 +1054,18 @@ mod tests {
         let long_key = [b'a'; MAX_KEY_LEN + 1];
         assert_eq!(
             defect(&leaf(1, &[(&long_key, b"")])),
-            (1, "klucz przekracza limit")
+            (1, "key exceeds the limit")
         );
         let long_value = [0; MAX_VALUE_LEN + 1];
         assert_eq!(
             defect(&leaf(1, &[(b"a", &long_value)])),
-            (1, "wartość przekracza limit")
+            (1, "value exceeds the limit")
         );
     }
 
     #[test]
     fn check_detects_wrong_structure() {
-        assert_eq!(defect(&leaf(2, &[])), (2, "pusty liść"));
+        assert_eq!(defect(&leaf(2, &[])), (2, "empty leaf"));
         let mut no_children = Fixture::from_pages(0, [internal(0, &[])]);
         let too_few = TreeError::CorruptPage {
             page_id: 0,
@@ -1079,12 +1077,9 @@ mod tests {
         assert_eq!(tree_err(no_children.rebuild(1, 10..)), too_few);
         assert_eq!(
             defect(&internal(0, &[(b"", 1), (b"m", 1)])).1,
-            "klucz poza zakresem podanym przez stronę wyżej"
+            "key outside the range given by the higher page"
         );
-        assert_eq!(
-            defect(&leaf(3, &[(b"x", b"")])),
-            (3, "nie prowadzi do niej żadna droga")
-        );
+        assert_eq!(defect(&leaf(3, &[(b"x", b"")])), (3, "no path leads to it"));
     }
 
     #[test]
@@ -1097,7 +1092,7 @@ mod tests {
             tree_err(fixture.check()),
             TreeError::CorruptPage {
                 page_id: 0,
-                reason: "prowadzi do niej więcej niż jedna droga"
+                reason: "more than one path leads to it"
             }
         );
     }
@@ -1134,7 +1129,7 @@ mod tests {
             );
             match &entries[2] {
                 Err(StoreError::Tree(err)) => assert_eq!(*err, cycle),
-                other => panic!("inny wynik: {other:?}"),
+                other => panic!("unexpected result: {other:?}"),
             }
 
             fixture.insert(b"z", b"").unwrap();
@@ -1155,14 +1150,14 @@ mod tests {
             ],
         );
         let TreeError::CorruptPage { reason, .. } = tree_err(fixture.check()) else {
-            panic!("inny błąd");
+            panic!("unexpected error");
         };
-        assert_eq!(reason, "liście są na różnych głębokościach");
+        assert_eq!(reason, "leaves are at different depths");
     }
 
     #[test]
     fn check_detects_damaged_page_content() {
-        let wrong_layout = "układ strony nie zgadza się z wpisami";
+        let wrong_layout = "the page layout does not match the entries";
         let mut page = leaf(1, &[(b"a", b"")]);
         *page.body.last_mut().unwrap() = 1;
         assert_eq!(defect(&page), (1, wrong_layout));
@@ -1199,7 +1194,7 @@ mod tests {
         );
         match &entries[2] {
             Err(StoreError::Tree(err)) => assert_eq!(*err, missing),
-            other => panic!("inny wynik: {other:?}"),
+            other => panic!("unexpected result: {other:?}"),
         }
     }
 
@@ -1221,7 +1216,7 @@ mod tests {
         assert_eq!(entries[0].as_ref().unwrap(), &(b"a".to_vec(), b"".to_vec()));
         match &entries[1] {
             Err(StoreError::Tree(TreeError::MissingPage { page_id: 2 })) => {}
-            other => panic!("inny wynik: {other:?}"),
+            other => panic!("unexpected result: {other:?}"),
         }
     }
 
@@ -1240,11 +1235,9 @@ mod tests {
     #[test]
     fn leaf_split_passes_a_short_separator_up() {
         let mut fixture = Fixture::empty();
-        fixture
-            .insert(b"a/dlugi klucz", &[0; MAX_VALUE_LEN])
-            .unwrap();
+        fixture.insert(b"a/long key", &[0; MAX_VALUE_LEN]).unwrap();
         fixture.fold();
-        for key in ["b/dlugi klucz", "c/dlugi", "d/dlugi"] {
+        for key in ["b/long key", "c/long", "d/long"] {
             fixture.insert(key.as_bytes(), &[0; MAX_VALUE_LEN]).unwrap();
         }
         fixture.insert(b"a", b"").unwrap();
@@ -1306,7 +1299,7 @@ mod tests {
         let nothing = fixture.rebuild(1, 10..).unwrap();
         assert_eq!((nothing.root, nothing.added.len()), (0, 0));
 
-        fixture.insert(b"m", b"nowa").unwrap();
+        fixture.insert(b"m", b"new").unwrap();
         let rebuilt = fixture.rebuild(7, 10..).unwrap();
         assert_eq!(rebuilt.replaced, HashSet::from([0, 2]));
         assert_eq!(rebuilt.root, 11);
@@ -1327,7 +1320,7 @@ mod tests {
         fixture.check().unwrap();
         assert!(fixture.tree.has_page(1) && !fixture.tree.has_page(0) && !fixture.tree.has_page(2));
         assert!(fixture.tree.pending.is_empty());
-        assert_eq!(fixture.get(b"m").unwrap(), Some(b"nowa".to_vec()));
+        assert_eq!(fixture.get(b"m").unwrap(), Some(b"new".to_vec()));
     }
 
     fn leaves_after_appending(batch: usize, batches: usize) -> usize {
@@ -1446,7 +1439,7 @@ mod tests {
             tree_err(fixture.rebuild(1, 1..)),
             TreeError::CorruptPage {
                 page_id: 0,
-                reason: "wpisu nie da się zmieścić na żadnej stronie"
+                reason: "an entry does not fit on any page"
             }
         );
     }
@@ -1467,7 +1460,7 @@ mod tests {
             tree_err(fixture.check()),
             TreeError::CorruptPage {
                 page_id: 2,
-                reason: "klucz poza zakresem podanym przez stronę wyżej"
+                reason: "key outside the range given by the higher page"
             }
         );
     }
@@ -1490,7 +1483,7 @@ mod tests {
             tree_err(fixture.check()),
             TreeError::CorruptPage {
                 page_id: 5,
-                reason: "klucz poza zakresem podanym przez stronę wyżej"
+                reason: "key outside the range given by the higher page"
             }
         );
     }
@@ -1582,7 +1575,7 @@ mod tests {
             tree_err(chain(limit.saturating_add(1)).check()),
             TreeError::CorruptPage {
                 page_id: limit.saturating_add(1),
-                reason: "drzewo jest za głębokie"
+                reason: "the tree is too deep"
             }
         );
     }
@@ -1591,16 +1584,16 @@ mod tests {
     fn errors_explain_the_problem() {
         let corrupt = TreeError::CorruptPage {
             page_id: 5,
-            reason: "pusty liść",
+            reason: "empty leaf",
         };
-        assert_eq!(corrupt.to_string(), "uszkodzona strona 5: pusty liść");
+        assert_eq!(corrupt.to_string(), "corrupt page 5: empty leaf");
         assert_eq!(
             TreeError::MissingPage { page_id: 6 }.to_string(),
-            "drzewo prowadzi do strony 6, której nie ma"
+            "the tree leads to page 6, which does not exist"
         );
         assert_eq!(
             TreeError::PageIdsExhausted.to_string(),
-            "skończyły się numery stron"
+            "page numbers are exhausted"
         );
     }
 }

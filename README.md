@@ -1,16 +1,16 @@
 # crashdb
 
-Mały silnik bazy klucz–wartość z wizualizatorem wnętrza.
+A small key–value database engine with a visualizer for its internals.
 
-Obietnica: **zatwierdzone dane przetrwają ubicie procesu w dowolnym momencie, a niedokończona transakcja zniknie bez uszkodzenia bazy.**
+Promise: **committed data survives killing the process at any moment, and an unfinished transaction disappears without damaging the database.**
 
-Plan MVP: [docs/PLAN.md](docs/PLAN.md).
+MVP plan: [docs/PLAN.md](docs/PLAN.md).
 
 ## Status
 
-Etapy 1–2 gotowe: udawany dysk, drzewo B+ i cache stron; trwa etap 3 (dziennik i transakcje).
-[Dokument projektu](docs/PROJEKT.md) zatwierdzony.
-Zadania: [KANBAN.md](KANBAN.md). Połączone z `main`: bramka dyskowa (CD-002), udawany dysk
-(CD-003), format strony (CD-004), drzewo B+ (CD-005), copy-on-write i checkpoint (CD-006),
-usuwanie z drzewa (CD-007), cache stron (CD-008), format dziennika (CD-010) oraz ścisłe CI
-(CD-024–CD-028). Następne: blokada pliku bazy (CD-029) i transakcje (CD-011).
+Stages 1–2 are done: simulated disk, B+ tree and page cache; stage 3 is in progress (journal and transactions).
+The [project document](docs/PROJEKT.md) is approved.
+Tasks: [KANBAN.md](KANBAN.md) (the working board stays in Polish). Merged into `main`: disk gate (CD-002),
+simulated disk (CD-003), page format (CD-004), B+ tree (CD-005), copy-on-write and checkpoint (CD-006),
+deleting from the tree (CD-007), page cache (CD-008), journal format (CD-010) and strict CI
+(CD-024–CD-028). Next: database file lock (CD-029) and transactions (CD-011).

@@ -4,7 +4,7 @@ Date: 2026-12-23 · Status: accepted
 
 ## Context
 
-[Decision 0008](0008-uszkodzony-dziennik-i-znacznik-potwierdzenia.md) says that
+[Decision 0008](0008-corrupt-journal-and-confirmation-mark.md) says that
 `data.mark` holds "confirmed through N" in two copies with a CRC, written in
 turns, and that its `fsync` runs in the background, at most about a second later,
 and on close. It does not give the byte layout or say who runs that `fsync`.

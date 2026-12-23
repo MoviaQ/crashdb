@@ -19,21 +19,21 @@ class CheckRepoTest(unittest.TestCase):
         path.write_text(text)
 
     def test_links_accepted(self) -> None:
-        self.write("cel z odstępem.md", "# Nagłówek\n## [Link](x) i `kod`\n# Nagłówek\n")
+        self.write("target with space.md", "# Heading\n## [Link](x) and `code`\n# Heading\n")
         for link in [
-            "<cel z odstępem.md>",
-            "cel%20z%20odstępem.md#nagłówek",
-            '<cel z odstępem.md#nagłówek-1> "tytuł"',
-            "<cel z odstępem.md#link-i-kod>",
-            "https://example.com/brak",
+            "<target with space.md>",
+            "target%20with%20space.md#heading",
+            '<target with space.md#heading-1> "title"',
+            "<target with space.md#link-and-code>",
+            "https://example.com/missing",
         ]:
             with self.subTest(link=link):
                 self.write("a.md", f"[x]({link})\n")
                 self.assertEqual([e for e in check_repo.check_links(self.root) if e.startswith("a.md")], [])
 
     def test_links_rejected(self) -> None:
-        self.write("cel.md", "# Jest\n```sh\n# tylko kod\n```\n")
-        for link in ["brak.md", 'brak.md "tytuł"', "<brak pliku.md>", "cel.md#brak", "cel.md#jest-1", "cel.md#tylko-kod", "#brak"]:
+        self.write("target.md", "# Present\n```sh\n# only code\n```\n")
+        for link in ["missing.md", 'missing.md "title"', "<missing file.md>", "target.md#missing", "target.md#present-1", "target.md#only-code", "#missing"]:
             with self.subTest(link=link):
                 self.write("a.md", f"[x]({link})\n")
                 self.assertEqual(len(check_repo.check_links(self.root)), 1)
@@ -45,15 +45,18 @@ class CheckRepoTest(unittest.TestCase):
 
     def test_board(self) -> None:
         cards = "## CD-001\n\n## CD-002\n"
-        self.assertEqual(self.board("| CD-000 | x |\n| CD-001 | x |\n|**CD-002**| po CD-001 |\n", cards), [])
-        self.assertEqual(self.board("| CD-001 | x |\n", cards), ["KANBAN.md: brak zadania CD-002, które ma kartę"])
+        self.assertEqual(self.board("| CD-000 | x |\n| CD-001 | x |\n|**CD-002**| after CD-001 |\n", cards), [])
         self.assertEqual(
-            self.board("| CD-001 | x |\n| CD-002 | x |\n  | [CD-002](y) | x |\n", cards),
-            ["KANBAN.md: CD-002 występuje 2 razy"],
+            self.board("| CD-001 | x |\n", cards),
+            ["KANBAN.md: missing task CD-002, which has a card"],
         )
         self.assertEqual(
-            self.board("| CD-001 | x |\n| CD-002 | x |\n| CD-003 | x |\n", cards + "## CD-001 znowu\n"),
-            ["docs/tasks.md: karta CD-001 powtórzona", "docs/tasks.md: brak karty CD-003"],
+            self.board("| CD-001 | x |\n| CD-002 | x |\n  | [CD-002](y) | x |\n", cards),
+            ["KANBAN.md: CD-002 appears 2 times"],
+        )
+        self.assertEqual(
+            self.board("| CD-001 | x |\n| CD-002 | x |\n| CD-003 | x |\n", cards + "## CD-001 again\n"),
+            ["docs/tasks.md: card CD-001 is repeated", "docs/tasks.md: missing card CD-003"],
         )
 
     def test_crates(self) -> None:
@@ -61,13 +64,19 @@ class CheckRepoTest(unittest.TestCase):
         self.write("a/Cargo.toml", '[package]\nname = "a"\n[lints]\nworkspace = true\n')
         self.assertEqual(check_repo.check_crates(self.root), [])
         self.write("a/Cargo.toml", '[package]\nname = "a"\n')
-        self.assertEqual(check_repo.check_crates(self.root), ["a/Cargo.toml: brak `[lints] workspace = true`"])
+        self.assertEqual(
+            check_repo.check_crates(self.root),
+            ["a/Cargo.toml: missing `[lints] workspace = true`"],
+        )
 
     def test_skipped_tests(self) -> None:
-        for attr in ["#[ignore]", '#[ignore = "wolny"]', "#[\n    ignore\n]", "#[cfg_attr(unix, ignore)]", "#[test] #[ignore]"]:
+        for attr in ["#[ignore]", '#[ignore = "slow"]', "#[\n    ignore\n]", "#[cfg_attr(unix, ignore)]", "#[test] #[ignore]"]:
             with self.subTest(attr=attr):
                 self.write("a.rs", f"\n{attr}\nfn a() {{}}\n")
-                self.assertEqual(check_repo.check_skipped_tests(self.root), ["a.rs:2: wyłączony test (`#[ignore]`)"])
+                self.assertEqual(
+                    check_repo.check_skipped_tests(self.root),
+                    ["a.rs:2: disabled test (`#[ignore]`)"],
+                )
         self.write("a.rs", '#[expect(dead_code, reason = "ignore")]\nfn ignore() {}\n')
         self.assertEqual(check_repo.check_skipped_tests(self.root), [])
 

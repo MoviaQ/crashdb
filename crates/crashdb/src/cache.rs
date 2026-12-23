@@ -206,7 +206,7 @@ mod tests {
         cache.put(page(1), false, &mut write).unwrap();
         cache.put(page(2), false, &mut write).unwrap();
         cache.put(page(3), false, &mut write).unwrap();
-        assert!(!cache.contains(1), "przy remisie wypada pierwsza ramka");
+        assert!(!cache.contains(1), "the first frame is evicted on a tie");
         assert!(cache.contains(2) && cache.contains(3));
     }
 
@@ -218,7 +218,7 @@ mod tests {
         cache.put(page(2), false, &mut write).unwrap();
         let held = cache.get(1).unwrap();
         cache.put(page(3), false, &mut write).unwrap();
-        assert!(cache.contains(1), "strona w użyciu została wypchnięta");
+        assert!(cache.contains(1), "a page in use was evicted");
         assert!(!cache.contains(2));
         assert_eq!(held.page_id, 1);
 
@@ -254,10 +254,10 @@ mod tests {
         cache
             .put(page(1), true, |_: &Page| Ok::<(), ()>(()))
             .unwrap();
-        let mut write = |_: &Page| Err::<(), &'static str>("dysk pełny");
+        let mut write = |_: &Page| Err::<(), &'static str>("disk full");
         assert_eq!(
             cache.put(page(2), false, &mut write),
-            Err(CacheError::Write("dysk pełny"))
+            Err(CacheError::Write("disk full"))
         );
         assert!(cache.contains(1));
         assert!(!cache.contains(2));
@@ -357,7 +357,7 @@ mod tests {
                 Ok::<(), ()>(())
             })
             .unwrap();
-        assert_eq!(written, [1], "zastąpiona strona zachowała brudny stan");
+        assert_eq!(written, [1], "the replaced page kept its dirty state");
     }
 
     #[test]

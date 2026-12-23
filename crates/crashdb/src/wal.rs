@@ -139,74 +139,67 @@ impl fmt::Display for WalError {
                 let excess = len.saturating_sub(MAX_KEY_LEN);
                 write!(
                     f,
-                    "klucz ma {len} B, a limit to {MAX_KEY_LEN} B (za dużo o {excess} B)"
+                    "key has {len} B, the limit is {MAX_KEY_LEN} B ({excess} B too many)"
                 )
             }
             Self::ValueTooLong { len } => {
                 let excess = len.saturating_sub(MAX_VALUE_LEN);
                 write!(
                     f,
-                    "wartość ma {len} B, a limit to {MAX_VALUE_LEN} B (za dużo o {excess} B)"
+                    "value has {len} B, the limit is {MAX_VALUE_LEN} B ({excess} B too many)"
                 )
             }
             Self::GoalTooManyChars { chars } => {
                 let excess = chars.saturating_sub(MAX_GOAL_CHARS);
                 write!(
                     f,
-                    "cel ma {chars} znaków, a limit to {MAX_GOAL_CHARS} (za dużo o {excess})"
+                    "goal has {chars} characters, the limit is {MAX_GOAL_CHARS} ({excess} too many)"
                 )
             }
             Self::GoalTooLong { bytes } => {
                 let excess = bytes.saturating_sub(MAX_GOAL_BYTES);
                 write!(
                     f,
-                    "cel ma {bytes} B, a limit to {MAX_GOAL_BYTES} B (za dużo o {excess} B)"
+                    "goal has {bytes} B, the limit is {MAX_GOAL_BYTES} B ({excess} B too many)"
                 )
             }
             Self::TooManyChanges { count } => {
                 write!(
                     f,
-                    "transakcja ma {count} zmian, a limit to {MAX_TX_CHANGES}"
+                    "transaction has {count} changes, the limit is {MAX_TX_CHANGES}"
                 )
             }
-            Self::InvalidUtf8 => write!(f, "cel nie jest poprawnym tekstem UTF-8"),
-            Self::BadMagic => write!(f, "nieprawidłowy znacznik początku rekordu"),
+            Self::InvalidUtf8 => write!(f, "goal is not valid UTF-8 text"),
+            Self::BadMagic => write!(f, "invalid record start marker"),
             Self::InvalidLength { len } => {
-                write!(f, "nieprawidłowa długość rekordu: {len} B")
+                write!(f, "invalid record length: {len} B")
             }
             Self::Truncated {
                 expected,
                 available,
-            } => write!(
-                f,
-                "rekord ucięty: potrzeba {expected} B, jest {available} B"
-            ),
+            } => write!(f, "record cut short: need {expected} B, have {available} B"),
             Self::NonZeroReserved { offset } => {
-                write!(
-                    f,
-                    "niezerowy bajt zarezerwowany rekordu na pozycji {offset}"
-                )
+                write!(f, "non-zero reserved byte of record at position {offset}")
             }
             Self::ChecksumMismatch { expected, actual } => write!(
                 f,
-                "niezgodna suma kontrolna rekordu: oczekiwano {expected:#010x}, otrzymano {actual:#010x}"
+                "record checksum mismatch: expected {expected:#010x}, got {actual:#010x}"
             ),
-            Self::UnknownType { raw } => write!(f, "nieznany typ rekordu: {raw}"),
+            Self::UnknownType { raw } => write!(f, "unknown record type: {raw}"),
             Self::InvalidPayload {
                 kind,
                 expected,
                 actual,
             } => write!(
                 f,
-                "zła treść rekordu {kind}: oczekiwano {expected} B, otrzymano {actual} B"
+                "bad body of {kind} record: expected {expected} B, got {actual} B"
             ),
             Self::UnexpectedLsn { expected, found } => {
-                write!(f, "oczekiwano LSN {expected}, otrzymano {found}")
+                write!(f, "expected LSN {expected}, got {found}")
             }
-            Self::LsnExhausted { found } => write!(
-                f,
-                "nie ma następnego LSN po {found}: numer właśnie się skończył"
-            ),
+            Self::LsnExhausted { found } => {
+                write!(f, "no next LSN after {found}: the number just ran out")
+            }
         }
     }
 }

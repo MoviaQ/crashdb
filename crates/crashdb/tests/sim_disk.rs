@@ -142,7 +142,7 @@ fn unsynced_write_can_lose_any_sector() {
                 image[range.clone()].fill(b'N');
             }
         }
-        assert!(seen.contains(&image[..]), "brak wyniku {kept:03b}");
+        assert!(seen.contains(&image[..]), "missing outcome {kept:03b}");
     }
 }
 
@@ -196,9 +196,9 @@ fn write_after_truncation_can_survive_without_the_truncation() {
         file.write_at(0, b"new")
     })
     .unwrap();
-    assert!(seen.contains(&b"new-old"[..]), "skrócenie zginęło");
-    assert!(seen.contains(&b""[..]), "zapis zginął");
-    assert!(seen.contains(&b"new"[..]), "przetrwało wszystko");
+    assert!(seen.contains(&b"new-old"[..]), "truncation was lost");
+    assert!(seen.contains(&b""[..]), "write was lost");
+    assert!(seen.contains(&b"new"[..]), "everything survived");
 }
 
 #[test]
@@ -320,7 +320,7 @@ fn nothing_works_through_old_handles_after_a_crash() {
     assert_eq!(old.restart().unwrap_err().kind(), ErrorKind::InvalidInput);
     old.crash().unwrap();
     assert_eq!(old.crash().unwrap_err().kind(), ErrorKind::Other);
-    assert!(old.open("f").is_err(), "dysk bez prądu");
+    assert!(old.open("f").is_err(), "disk without power");
 
     let new = old.restart().unwrap();
     assert!(!new.is_crashed().unwrap());
@@ -505,14 +505,18 @@ fn corruption_refuses_what_is_not_stored() {
     file.write_at(0, b"abc").unwrap();
     let refused = |name: &str, range| disk.corrupt(name, range).unwrap_err().kind();
 
-    assert_eq!(refused("f", 0..1), ErrorKind::InvalidInput, "bez fsync");
+    assert_eq!(refused("f", 0..1), ErrorKind::InvalidInput, "without fsync");
     file.sync().unwrap();
-    assert_eq!(refused("f", 1..1), ErrorKind::InvalidInput, "pusty zakres");
-    assert_eq!(refused("f", 2..4), ErrorKind::InvalidInput, "poza plikiem");
+    assert_eq!(refused("f", 1..1), ErrorKind::InvalidInput, "empty range");
+    assert_eq!(
+        refused("f", 2..4),
+        ErrorKind::InvalidInput,
+        "past the end of the file"
+    );
     assert_eq!(refused("absent", 0..1), ErrorKind::NotFound);
     assert_eq!(contents(&disk, "f").unwrap(), b"abc");
     file.write_at(0, b"abc").unwrap();
-    assert_eq!(refused("f", 0..1), ErrorKind::InvalidInput, "ta sama treść");
+    assert_eq!(refused("f", 0..1), ErrorKind::InvalidInput, "same content");
 
     let mut differed = false;
     for seed in SEEDS {
@@ -523,7 +527,7 @@ fn corruption_refuses_what_is_not_stored() {
         assert_eq!(file.sync().unwrap_err().kind(), ErrorKind::Other);
         if disk.corrupt("f", 0..1).is_ok() {
             let stored = contents(&restarted(&disk).unwrap(), "f").unwrap();
-            assert_eq!(&stored[1..], b"bc", "ziarno {seed}");
+            assert_eq!(&stored[1..], b"bc", "seed {seed}");
         } else {
             differed = true;
         }
@@ -579,11 +583,11 @@ fn same_seed_gives_the_same_bytes_and_other_seeds_differ() {
     let mut all = Vec::new();
     for seed in SEEDS {
         let image = scenario(seed).unwrap();
-        assert_eq!(image, scenario(seed).unwrap(), "ziarno {seed}");
+        assert_eq!(image, scenario(seed).unwrap(), "seed {seed}");
         all.extend(&image);
         let _new = distinct.insert(image);
     }
-    assert!(distinct.len() > 250, "tylko {} wyników", distinct.len());
+    assert!(distinct.len() > 250, "only {} outcomes", distinct.len());
     assert_eq!(crc32c(&all), 3_524_581_644);
 }
 

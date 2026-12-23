@@ -47,7 +47,7 @@ fn change<F: DiskFile>(
 ) -> TestResult {
     for i in 0..count {
         let number = i.wrapping_mul(37).wrapping_add(round.wrapping_mul(11)) % 200;
-        let key = format!("klucz/{number:03}").into_bytes();
+        let key = format!("key/{number:03}").into_bytes();
         let value = format!("{round}/{i}/").repeat(12).into_bytes();
         store.insert(&key, &value)?;
         model.extend([(key, value)]);
@@ -63,7 +63,7 @@ fn append_and_trim<F: DiskFile>(
     kept: usize,
 ) -> TestResult {
     for _ in 0..added {
-        let key = format!("historia/{next:012}").into_bytes();
+        let key = format!("history/{next:012}").into_bytes();
         let value = vec![7; 200];
         store.insert(&key, &value)?;
         model.extend([(key, value)]);
@@ -152,13 +152,13 @@ fn changes_survive_reopening_only_after_a_checkpoint() {
     let before = *store.superblock();
     assert_eq!((before.checkpoint_tx_id, before.checkpoint_lsn), (2, 20));
     assert_eq!(before.wal_id, [2; 16]);
-    store.insert(b"bez checkpointu", b"x").unwrap();
+    store.insert(b"without checkpoint", b"x").unwrap();
     drop(store);
 
     let mut store = Store::open(&disk).unwrap();
     assert_eq!(*store.superblock(), before);
     assert_eq!(contents(&mut store).unwrap(), model);
-    assert_eq!(store.get(b"bez checkpointu").unwrap(), None);
+    assert_eq!(store.get(b"without checkpoint").unwrap(), None);
 }
 
 #[test]
@@ -198,7 +198,7 @@ fn fault_during_checkpoint(fault: Fault) -> TestResult<(u32, u32)> {
             change(&mut store, &mut new, 3, 40)?;
             let result = run_step(&disk, &mut steps, step, fault, || store.checkpoint(log(3)))?;
             let finished = result.is_ok();
-            assert_eq!(finished, step == 0, "ziarno {seed}, operacja {step}");
+            assert_eq!(finished, step == 0, "seed {seed}, operation {step}");
             assert_eq!(contents(&mut store)?, new);
 
             let disk = restarted(&disk)?;
@@ -209,8 +209,8 @@ fn fault_during_checkpoint(fault: Fault) -> TestResult<(u32, u32)> {
                 assert_eq!(store.superblock().checkpoint_tx_id, 3);
                 kept_new = kept_new.saturating_add(1);
             } else {
-                assert_eq!(found, old, "ziarno {seed}, operacja {step}");
-                assert!(!finished, "zginął zakończony checkpoint");
+                assert_eq!(found, old, "seed {seed}, operation {step}");
+                assert!(!finished, "completed checkpoint was lost");
                 assert_eq!(store.superblock().checkpoint_tx_id, 2);
                 kept_old = kept_old.saturating_add(1);
             }
@@ -227,13 +227,13 @@ fn fault_during_checkpoint(fault: Fault) -> TestResult<(u32, u32)> {
 #[test]
 fn crash_during_a_checkpoint_leaves_the_whole_old_or_new_version() {
     let (old, new) = fault_during_checkpoint(Fault::Crash).unwrap();
-    assert!(old > 40 && new > 40, "stare: {old}, nowe: {new}");
+    assert!(old > 40 && new > 40, "old: {old}, new: {new}");
 }
 
 #[test]
 fn disk_error_during_a_checkpoint_leaves_the_whole_old_or_new_version() {
     let (old, new) = fault_during_checkpoint(Fault::Error(ErrorKind::StorageFull)).unwrap();
-    assert!(old > 40 && new > 40, "stare: {old}, nowe: {new}");
+    assert!(old > 40 && new > 40, "old: {old}, new: {new}");
 }
 
 fn tiny_cache_fault_during_checkpoint(fault: Fault, cache_frames: usize) -> TestResult<u32> {
@@ -249,7 +249,7 @@ fn tiny_cache_fault_during_checkpoint(fault: Fault, cache_frames: usize) -> Test
             assert_eq!(
                 finished,
                 step == 0,
-                "ramki {cache_frames}, ziarno {seed}, operacja {step}"
+                "frames {cache_frames}, seed {seed}, operation {step}"
             );
             if finished || !matches!(fault, Fault::Crash) {
                 assert_eq!(contents(&mut store)?, new);
@@ -262,9 +262,9 @@ fn tiny_cache_fault_during_checkpoint(fault: Fault, cache_frames: usize) -> Test
             } else {
                 assert_eq!(
                     found, old,
-                    "ramki {cache_frames}, ziarno {seed}, operacja {step}"
+                    "frames {cache_frames}, seed {seed}, operation {step}"
                 );
-                assert!(!finished, "zginął zakończony checkpoint");
+                assert!(!finished, "completed checkpoint was lost");
                 assert_eq!(reopened.superblock().checkpoint_tx_id, 2);
             }
             tried = tried.saturating_add(1);
@@ -327,7 +327,7 @@ fn reopen_after_doubt(seed: u64, superblock_step: u64) -> TestResult {
         assert_eq!(
             store.checkpoint(log(3)).map_err(|err| err.to_string()),
             Err(format!(
-                "błąd dysku: simulated error at operation {}",
+                "disk error: simulated error at operation {}",
                 disk.operations()?
             ))
         );
@@ -344,7 +344,7 @@ fn reopen_after_doubt(seed: u64, superblock_step: u64) -> TestResult {
         let found = contents(&mut Store::open(&restarted(&disk)?)?)?;
         assert!(
             found == new || (found == old && !finished),
-            "ziarno {seed}, operacja {step}"
+            "seed {seed}, operation {step}"
         );
     }
     Ok(())
@@ -395,11 +395,11 @@ fn fault_during_creation(fault: Fault, crash: bool) -> TestResult<(u32, u32)> {
                     if matches!(&err, StoreError::Unfinished)
                         || matches!(&err, StoreError::Io(err) if err.kind() == ErrorKind::NotFound) =>
                 {
-                    assert!(step > 0, "zginęła utworzona baza");
+                    assert!(step > 0, "created database was lost");
                     absent = absent.saturating_add(1);
                     create(&disk)
                 }
-                Err(err) => return Err(format!("ziarno {seed}, operacja {step}: {err}").into()),
+                Err(err) => return Err(format!("seed {seed}, operation {step}: {err}").into()),
             };
             assert_eq!(contents(&mut opened?)?, Model::new());
             let disk = restarted(&disk)?;
@@ -442,7 +442,7 @@ fn interrupt_creation_twice(seed: u64, first_step: u64, fault: Fault) -> TestRes
             Err(err) => return Err(err.into()),
         }
         let mut store = Store::open(&restarted(&disk)?)
-            .map_err(|err| format!("ziarno {seed}, operacje {first_step} i {step}: {err}"))?;
+            .map_err(|err| format!("seed {seed}, operations {first_step} and {step}: {err}"))?;
         assert_eq!(store.superblock().generation, 2);
         assert_eq!(contents(&mut store)?, Model::new());
     }
@@ -534,7 +534,7 @@ fn damaged_page_is_refused_and_a_free_one_does_not_matter() {
                 assert!(matches!(cause, FormatError::ChecksumMismatch { .. }));
                 refused += 1;
             }
-            Err(err) => panic!("miejsce {place}: {err}"),
+            Err(err) => panic!("place {place}: {err}"),
         }
     }
     assert!(refused > 3 && opened > 0, "{refused} {opened}");
@@ -593,7 +593,7 @@ fn open_after(edit: impl FnOnce(&mut SimFile, Superblock) -> TestResult) -> Test
     drop(store);
     edit(&mut disk.open(DATA_FILE)?, superblock)?;
     match Store::open(&disk) {
-        Ok(_) => Err("baza się otworzyła".into()),
+        Ok(_) => Err("the database opened".into()),
         Err(err) => Ok(err.to_string()),
     }
 }
@@ -609,7 +609,7 @@ fn inconsistent_files_are_refused_with_an_explanation() {
         superblock.root_page_id = superblock.page_count;
         write_newest(file, superblock)
     });
-    assert!(far_root.unwrap().starts_with("drzewo prowadzi do strony "));
+    assert!(far_root.unwrap().starts_with("the tree leads to page "));
 
     let root_in_superblock = open_after(|file, mut superblock| {
         superblock.root_page_id = 1;
@@ -618,14 +618,14 @@ fn inconsistent_files_are_refused_with_an_explanation() {
     assert!(
         root_in_superblock
             .unwrap()
-            .starts_with("drzewo prowadzi do strony 1,")
+            .starts_with("the tree leads to page 1,")
     );
 
     let too_short = open_after(|file, mut superblock| {
         superblock.page_count += 1;
         write_newest(file, superblock)
     });
-    assert!(too_short.unwrap().starts_with("plik danych ma "));
+    assert!(too_short.unwrap().starts_with("the data file has "));
 
     let huge = open_after(|file, mut superblock| {
         superblock.page_count = u64::MAX;
@@ -633,7 +633,7 @@ fn inconsistent_files_are_refused_with_an_explanation() {
     });
     assert_eq!(
         huge.unwrap(),
-        "drzewo prowadzi do strony 18446744073709551615, a plik ma 4503599627370495 miejsc"
+        "the tree leads to page 18446744073709551615, but the file has 4503599627370495 slots"
     );
 
     let misplaced = open_after(|file, mut superblock| {
@@ -642,7 +642,7 @@ fn inconsistent_files_are_refused_with_an_explanation() {
     });
     assert_eq!(
         misplaced.unwrap(),
-        "superblock generacji 5 leży w złym miejscu"
+        "superblock of generation 5 lies in the wrong place"
     );
 
     let wrong_page = open_after(|file, superblock| {
@@ -652,20 +652,24 @@ fn inconsistent_files_are_refused_with_an_explanation() {
         file.read_exact_at(other * PAGE, &mut page)?;
         Ok(file.write_at(root * PAGE, &page)?)
     });
-    assert!(wrong_page.unwrap().starts_with("w miejscu strony "));
+    assert!(wrong_page.unwrap().starts_with("a page "));
 
     let wrong_layout = open_after(|file, superblock| {
         let root = superblock.root_page_id;
         let page = Page::new(PageType::Leaf, root, 1, 1);
         Ok(file.write_at(root * PAGE, &page.encode())?)
     });
-    assert!(wrong_layout.unwrap().starts_with("uszkodzona strona "));
+    assert!(wrong_layout.unwrap().starts_with("corrupt page "));
 
     let unknown_version = open_after(|file, mut superblock| {
         superblock.format_version = 2;
         write_newest(file, superblock)
     });
-    assert!(unknown_version.unwrap().contains("nieobsługiwana wersja"));
+    assert!(
+        unknown_version
+            .unwrap()
+            .contains("unsupported format version")
+    );
 }
 
 #[test]
@@ -690,21 +694,21 @@ fn foreign_or_used_file_is_never_overwritten_by_create() {
         superblock.format_version = version;
         superblock.encode().to_vec()
     };
-    let foreign_page = [vec![0; 8192], b"obcy plik".to_vec()].concat();
+    let foreign_page = [vec![0; 8192], b"foreign file".to_vec()].concat();
     let long = vec![0; 3 * 4096 + 1];
     let second_used = [vec![0; 5000], vec![1]].concat();
     for data in [
-        b"obcy plik".to_vec(),
+        b"foreign file".to_vec(),
         valid(3, 1),
         valid(1, 2),
         foreign_page,
         long,
         second_used,
-        [vec![0; 4], b"cudze notatki".repeat(100)].concat(),
-        b"CRSB - notatki, a nie baza".to_vec(),
-        [vec![0; 4000], b"cudze".to_vec()].concat(),
-        [vec![0; 8192], b"CRPG cudza strona".to_vec()].concat(),
-        [vec![0; 12_000], b"cudze".to_vec()].concat(),
+        [vec![0; 4], b"foreign notes".repeat(100)].concat(),
+        b"CRSB - notes, not a database".to_vec(),
+        [vec![0; 4000], b"foreign".to_vec()].concat(),
+        [vec![0; 8192], b"CRPG foreign page".to_vec()].concat(),
+        [vec![0; 12_000], b"foreign".to_vec()].concat(),
     ] {
         let disk = SimDisk::new(1);
         let mut file = disk.create(DATA_FILE).unwrap();
@@ -739,11 +743,11 @@ fn foreign_or_used_file_is_never_overwritten_by_create() {
 #[test]
 fn errors_keep_their_cause() {
     let missing = Store::open(&SimDisk::new(1)).unwrap_err();
-    assert_eq!(missing.to_string(), "błąd dysku: no such file: \"data.db\"");
+    assert_eq!(missing.to_string(), "disk error: no such file: \"data.db\"");
     assert!(missing.source().is_some());
     assert!(StoreError::Unfinished.source().is_none());
 
-    let cause = FormatError::InvalidMagic { kind: "strona" };
+    let cause = FormatError::InvalidMagic { kind: "page" };
     let damaged = StoreError::DamagedPage { page_id: 2, cause };
     assert!(damaged.source().is_some_and(<dyn Error>::is::<FormatError>));
 
@@ -751,13 +755,13 @@ fn errors_keep_their_cause() {
     let full = Fault::Error(ErrorKind::StorageFull);
     disk.inject(1, full).unwrap();
     let Err(StoreError::Io(err)) = create(&disk) else {
-        panic!("inny wynik");
+        panic!("unexpected result");
     };
     assert_eq!(err.kind(), ErrorKind::StorageFull);
 
     let mut store = create(&SimDisk::new(1)).unwrap();
     let too_long = StoreError::from(store.insert(&[0; 200], b"").unwrap_err());
-    assert!(too_long.to_string().starts_with("klucz ma 200 B"));
+    assert!(too_long.to_string().starts_with("key has 200 B"));
     assert!(too_long.source().is_some());
 }
 
@@ -774,7 +778,7 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         if let Err(err) = std::fs::remove_dir_all(&self.0) {
-            eprintln!("nie usunięto {}: {err}", self.0.display());
+            eprintln!("could not remove {}: {err}", self.0.display());
         }
     }
 }
@@ -801,7 +805,7 @@ fn one_hundred_thousand_keys_survive_reopening_a_real_file() {
     let mut store = Store::open(&disk).unwrap();
     assert_eq!(model.len(), 100_000);
     let same = contents(&mut store).unwrap() == model;
-    assert!(same, "zawartość po otwarciu jest inna");
+    assert!(same, "content after opening is different");
 }
 
 #[test]
@@ -848,7 +852,7 @@ fn crash_during_a_checkpoint_with_deletes_leaves_the_old_or_new_version() {
             let found = contents(&mut reopened).unwrap();
             assert!(
                 found == new || (found == old && !finished),
-                "ziarno {seed}, operacja {step}"
+                "seed {seed}, operation {step}"
             );
         }
     }

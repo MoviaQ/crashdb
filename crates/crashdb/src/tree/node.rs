@@ -39,7 +39,7 @@ impl<'a> Node<'a> {
     pub(crate) fn len(self) -> Result<usize, TreeError> {
         match usize::try_from(self.page.entry_count) {
             Ok(len) if len <= MAX_ENTRIES => Ok(len),
-            _ => Err(self.corrupt("za dużo wpisów")),
+            _ => Err(self.corrupt("too many entries")),
         }
     }
 
@@ -61,7 +61,7 @@ impl<'a> Node<'a> {
         let (_, data) = self.cell(index)?;
         match data.as_array() {
             Some(id) => Ok(u64::from_le_bytes(*id)),
-            None => Err(self.corrupt("numer potomka nie ma 8 bajtów")),
+            None => Err(self.corrupt("child number does not have 8 bytes")),
         }
     }
 
@@ -105,13 +105,13 @@ impl<'a> Node<'a> {
     fn prefix(self) -> Result<&'a [u8], TreeError> {
         match self.split_prefix() {
             Some((prefix, _)) => Ok(prefix),
-            None => Err(self.corrupt("wspólny początek wykracza poza stronę")),
+            None => Err(self.corrupt("shared prefix extends past the page")),
         }
     }
 
     fn cell(self, index: usize) -> Result<(&'a [u8], &'a [u8]), TreeError> {
         self.read_cell(index)
-            .ok_or_else(|| self.corrupt("wpis wykracza poza stronę"))
+            .ok_or_else(|| self.corrupt("entry extends past the page"))
     }
 
     fn split_prefix(self) -> Option<(&'a [u8], &'a [u8])> {
@@ -214,7 +214,7 @@ pub(crate) fn build(
         Some(()) => Ok(page),
         None => Err(TreeError::CorruptPage {
             page_id,
-            reason: "wpisy nie mieszczą się na stronie",
+            reason: "entries do not fit on the page",
         }),
     }
 }
@@ -373,8 +373,8 @@ pub(crate) mod tests {
     fn leaf_layout_matches_the_documentation() {
         assert_layout(
             PageType::Leaf,
-            &owned(&[(b"klient/1", b"69"), (b"klient/2", b"120")]),
-            b"\x07klient/\x11\x00\x01\x15\x00\x011692120",
+            &owned(&[(b"client/1", b"69"), (b"client/2", b"120")]),
+            b"\x07client/\x11\x00\x01\x15\x00\x011692120",
         );
         assert_layout(
             PageType::Leaf,
@@ -409,7 +409,7 @@ pub(crate) mod tests {
         assert_eq!(Node::new(&page).entries().unwrap(), entries[..3]);
         assert_eq!(
             build(PageType::Leaf, 1, &entries).unwrap_err(),
-            corrupt(1, "wpisy nie mieszczą się na stronie")
+            corrupt(1, "entries do not fit on the page")
         );
     }
 
@@ -418,7 +418,7 @@ pub(crate) mod tests {
         let entries = owned(&[(b"ab", b""), (b"x", b""), (b"ac", b"")]);
         assert_eq!(
             build(PageType::Leaf, 1, &entries).unwrap_err(),
-            corrupt(1, "wpisy nie mieszczą się na stronie")
+            corrupt(1, "entries do not fit on the page")
         );
     }
 
@@ -440,9 +440,9 @@ pub(crate) mod tests {
 
     #[test]
     fn counting_compares_whole_keys() {
-        let keys: [&[u8]; 3] = [b"kot", b"kot/a", b"kot/b"];
+        let keys: [&[u8]; 3] = [b"cat", b"cat/a", b"cat/b"];
         let wanted: [&[u8]; 9] = [
-            b"", b"a", b"ko", b"kot", b"kot/", b"kot/a", b"kot/aa", b"kot/b", b"z",
+            b"", b"a", b"ca", b"cat", b"cat/", b"cat/a", b"cat/aa", b"cat/b", b"z",
         ];
         for page_type in [PageType::Leaf, PageType::Internal] {
             let skipped = usize::from(page_type == PageType::Internal);
@@ -468,9 +468,9 @@ pub(crate) mod tests {
     #[test]
     fn separator_is_the_shortest_that_works() {
         for (left, right, expected) in [
-            (&b"kot"[..], &b"pies"[..], &b"p"[..]),
-            (b"klient/1", b"klient/2/cena", b"klient/2"),
-            (b"kot", b"kotek", b"kote"),
+            (&b"cat"[..], &b"dog"[..], &b"d"[..]),
+            (b"client/1", b"client/2/price", b"client/2"),
+            (b"cat", b"cater", b"cate"),
             (b"", b"abc", b"a"),
         ] {
             assert_eq!(shortest_separator(left, right), expected);
@@ -656,7 +656,7 @@ pub(crate) mod tests {
 
     #[test]
     fn corrupt_pages_are_reported() {
-        let outside = corrupt(3, "wpis wykracza poza stronę");
+        let outside = corrupt(3, "entry extends past the page");
         let mut page = Page::new(PageType::Leaf, 3, 1, 0);
         page.body[1..3].copy_from_slice(&u16::MAX.to_le_bytes());
         assert_eq!(Node::new(&page).entry(0).unwrap_err(), outside);
@@ -669,18 +669,18 @@ pub(crate) mod tests {
         page.entry_count = u32::MAX;
         assert_eq!(
             Node::new(&page).len().unwrap_err(),
-            corrupt(3, "za dużo wpisów")
+            corrupt(3, "too many entries")
         );
 
         let page = build(PageType::Internal, 4, &owned(&[(b"", b"1234567")])).unwrap();
         assert_eq!(
             Node::new(&page).child(0).unwrap_err(),
-            corrupt(4, "wpis wykracza poza stronę")
+            corrupt(4, "entry extends past the page")
         );
         let page = build(PageType::Leaf, 5, &owned(&[(b"", b"1234567")])).unwrap();
         assert_eq!(
             Node::new(&page).child(0).unwrap_err(),
-            corrupt(5, "numer potomka nie ma 8 bajtów")
+            corrupt(5, "child number does not have 8 bytes")
         );
     }
 
@@ -709,6 +709,6 @@ pub(crate) mod tests {
             }
             readable += usize::from(node.count_while(&next(), Ordering::is_le).is_ok());
         }
-        assert!(readable > 0, "żaden losowy wpis nie dał się odczytać");
+        assert!(readable > 0, "no random entry could be read");
     }
 }

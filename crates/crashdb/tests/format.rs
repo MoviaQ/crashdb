@@ -68,7 +68,7 @@ fn page_roundtrip_random_data() {
         rng.fill_bytes(page.body.as_mut_slice());
 
         let encoded = page.encode();
-        let decoded = Page::decode(&encoded).expect("zakodowana strona powinna się zdekodować");
+        let decoded = Page::decode(&encoded).expect("encoded page should decode");
         assert_eq!(decoded, page);
     }
 }
@@ -93,8 +93,7 @@ fn superblock_roundtrip_random_data() {
         );
 
         let encoded = sb.encode();
-        let decoded =
-            Superblock::decode(&encoded).expect("zakodowany superblock powinien się zdekodować");
+        let decoded = Superblock::decode(&encoded).expect("encoded superblock should decode");
         assert_eq!(decoded, sb);
         assert_eq!(decoded.format_version, FORMAT_VERSION);
     }
@@ -111,13 +110,13 @@ fn page_detects_every_single_bit_flip() {
         for bit in 0..8 {
             let mut mutated = encoded;
             mutated[byte_idx] ^= 1 << bit;
-            let err = Page::decode(&mutated).expect_err("nie wykryto zmiany bitu w stronie");
+            let err = Page::decode(&mutated).expect_err("bit flip in the page was not detected");
             if byte_idx < PAGE_MAGIC.len() {
-                assert_eq!(err, FormatError::InvalidMagic { kind: "strona" });
+                assert_eq!(err, FormatError::InvalidMagic { kind: "page" });
             } else {
                 assert!(
                     matches!(err, FormatError::ChecksumMismatch { .. }),
-                    "oczekiwano ChecksumMismatch dla bajtu {byte_idx}, bitu {bit}, otrzymano: {err:?}"
+                    "expected ChecksumMismatch for byte {byte_idx}, bit {bit}, got: {err:?}"
                 );
             }
         }
@@ -133,14 +132,14 @@ fn superblock_detects_every_single_bit_flip() {
         for bit in 0..8 {
             let mut mutated = encoded;
             mutated[byte_idx] ^= 1 << bit;
-            let err =
-                Superblock::decode(&mutated).expect_err("nie wykryto zmiany bitu w superblocku");
+            let err = Superblock::decode(&mutated)
+                .expect_err("bit flip in the superblock was not detected");
             if byte_idx < SUPERBLOCK_MAGIC.len() {
                 assert_eq!(err, FormatError::InvalidMagic { kind: "superblock" });
             } else {
                 assert!(
                     matches!(err, FormatError::ChecksumMismatch { .. }),
-                    "oczekiwano ChecksumMismatch dla bajtu {byte_idx}, bitu {bit}, otrzymano: {err:?}"
+                    "expected ChecksumMismatch for byte {byte_idx}, bit {bit}, got: {err:?}"
                 );
             }
         }
@@ -265,7 +264,7 @@ fn rejects_invalid_page_type_and_reserved_bytes_with_valid_checksum() {
     assert_eq!(
         Page::decode(&page_bytes),
         Err(FormatError::NonZeroReserved {
-            kind: "strona",
+            kind: "page",
             offset: 6,
         })
     );
@@ -301,7 +300,7 @@ fn rejects_invalid_lengths_explicitly() {
     assert_eq!(
         Page::decode(&short),
         Err(FormatError::InvalidLength {
-            kind: "strona",
+            kind: "page",
             expected: PAGE_SIZE,
             actual: PAGE_SIZE - 1,
         })
@@ -309,7 +308,7 @@ fn rejects_invalid_lengths_explicitly() {
     assert_eq!(
         Page::decode(&long),
         Err(FormatError::InvalidLength {
-            kind: "strona",
+            kind: "page",
             expected: PAGE_SIZE,
             actual: PAGE_SIZE + 1,
         })
@@ -344,13 +343,13 @@ fn rejects_swapped_magic_and_checks_page_body_size() {
     );
     assert_eq!(
         Page::decode(&sb_bytes),
-        Err(FormatError::InvalidMagic { kind: "strona" })
+        Err(FormatError::InvalidMagic { kind: "page" })
     );
 }
 
 #[test]
 fn error_messages_name_the_cause() {
-    let magic = FormatError::InvalidMagic { kind: "strona" };
+    let magic = FormatError::InvalidMagic { kind: "page" };
     let version = FormatError::UnsupportedVersion {
         found: 2,
         supported: 1,
@@ -358,48 +357,48 @@ fn error_messages_name_the_cause() {
     let cases = [
         (
             FormatError::InvalidLength {
-                kind: "strona",
+                kind: "page",
                 expected: 4096,
                 actual: 5,
             },
-            "nieprawidłowa długość (strona): oczekiwano 4096 B, otrzymano 5 B",
+            "invalid length (page): expected 4096 B, got 5 B",
         ),
-        (magic.clone(), "nieprawidłowy znacznik początku (strona)"),
+        (magic.clone(), "invalid start marker (page)"),
         (
             FormatError::ChecksumMismatch {
                 expected: 0xAB,
                 actual: 1,
             },
-            "niezgodna suma kontrolna: oczekiwano 0x000000ab, otrzymano 0x00000001",
+            "checksum mismatch: expected 0x000000ab, got 0x00000001",
         ),
         (
             version.clone(),
-            "nieobsługiwana wersja formatu: 2 (obsługiwana: 1)",
+            "unsupported format version: 2 (supported: 1)",
         ),
         (
             FormatError::InvalidPageType { raw: 9 },
-            "nieznany typ strony: 9",
+            "unknown page type: 9",
         ),
         (
             FormatError::InvalidSetting {
                 name: "require_goal",
                 raw: 2,
             },
-            "nieprawidłowa wartość ustawienia require_goal: 2",
+            "invalid value of setting require_goal: 2",
         ),
         (
             FormatError::NonZeroReserved {
                 kind: "superblock",
                 offset: 80,
             },
-            "niezerowy bajt zarezerwowany (superblock) na pozycji 80",
+            "non-zero reserved byte (superblock) at position 80",
         ),
         (
             FormatError::NoValidSuperblock {
                 slot_a: Box::new(magic),
                 slot_b: Box::new(version),
             },
-            "oba superblocki są uszkodzone: A=(nieprawidłowy znacznik początku (strona)), B=(nieobsługiwana wersja formatu: 2 (obsługiwana: 1))",
+            "both superblocks are corrupt: A=(invalid start marker (page)), B=(unsupported format version: 2 (supported: 1))",
         ),
     ];
     for (error, message) in cases {

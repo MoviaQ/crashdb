@@ -4,7 +4,7 @@ const CRC32C_POLY: u32 = 0x82F6_3B78;
     clippy::cast_possible_truncation,
     clippy::as_conversions,
     clippy::indexing_slicing,
-    reason = "tablica powstaje przy kompilacji: przepełnienie albo zły indeks przerwie budowanie"
+    reason = "the table is built at compile time: overflow or a bad index would break the build"
 )]
 const CRC32C_TABLE: [u32; 256] = {
     let mut table = [0u32; 256];
@@ -28,7 +28,7 @@ const CRC32C_TABLE: [u32; 256] = {
 
 #[expect(
     clippy::indexing_slicing,
-    reason = "indeks to jeden bajt, a tablica ma 256 pozycji"
+    reason = "the index is one byte, and the table has 256 positions"
 )]
 pub fn crc32c(data: &[u8]) -> u32 {
     let mut crc = !0u32;
