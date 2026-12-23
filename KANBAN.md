@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
+|---|---|---|---|---|
+| CD-012 | [Znacznik potwierdzenia i odmowa startu](docs/tasks.md#cd-012) | 3 | 🔴 Trudne | Claude Code |
 
 ## Gotowe do wzięcia
 
@@ -34,7 +36,6 @@ Następne w kolejce: CD-030 (po CD-029). CD-020 może poczekać.
 
 | ID | Zadanie (1 PR) | Trudność | Warunek startu |
 |---|---|---|---|
-| CD-012 | [Znacznik potwierdzenia i odmowa startu](docs/tasks.md#cd-012) | 🔴 Trudne | CD-011 |
 | CD-013 | [Historia celów](docs/tasks.md#cd-013) | 🟡 Średnie | CD-011 |
 | CD-014 | [Program w terminalu (CLI)](docs/tasks.md#cd-014) | 🟡 Średnie | CD-012, CD-013, CD-029 |
 
@@ -70,14 +71,13 @@ Następne w kolejce: CD-030 (po CD-029). CD-020 może poczekać.
 
 ## Przegląd
 
-| ID | Zadanie | Właściciel | Dowód |
-|---|---|---|---|
-| CD-011 | [Transakcje: cel, warunek, limity, odtwarzanie](docs/tasks.md#cd-011) | Claude Code | [PR #30](https://github.com/MoviaQ/crashdb/pull/30) (gałąź `cd-011-transakcje`, kod na head PR). Moduł `db` i testy `crates/crashdb/tests/db.rs`; [decyzja 0017](docs/decisions/0017-checkpoint-and-journal-lifecycle.md) zatwierdzona przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK; `scripts/check.sh mutanty` — 74 mutanty: 61 złapanych, 13 nie do zbudowania, 0 pominiętych. Znana luka do CD-012: uszkodzony dziennik (np. jeden zepsuty bajt) przy otwarciu jest po cichu ucinany i potwierdzone transakcje giną. Nie sprawdzono: czas checkpointu na Linuksie. |
+Brak.
 
 ## Gotowe
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
+| CD-011 | [Transakcje: cel, warunek, limity, odtwarzanie](docs/tasks.md#cd-011) | Claude Code | [PR #30](https://github.com/MoviaQ/crashdb/pull/30) (połączony `bee4afe`, gałąź `cd-011-transakcje`). Moduł `db` i testy `crates/crashdb/tests/db.rs`; [decyzja 0017](docs/decisions/0017-checkpoint-and-journal-lifecycle.md) zatwierdzona przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK; `scripts/check.sh mutanty` — 74 mutanty: 61 złapanych, 13 nie do zbudowania, 0 pominiętych. Znana luka do CD-012: uszkodzony dziennik (np. jeden zepsuty bajt) przy otwarciu jest po cichu ucinany i potwierdzone transakcje giną. Nie sprawdzono: czas checkpointu na Linuksie. |
 | CD-029 | [Blokada pliku bazy](docs/tasks.md#cd-029) | Antigravity | [PR #27](https://github.com/MoviaQ/crashdb/pull/27) (połączony `66beae9`, 2026-12-23), gałąź `cd-029-blokada-pliku`. `DiskFile::try_lock` w bramce dyskowej (`RealFile` na `File::try_lock`, `SimFile` ze zwalnianiem przy `Drop` i awarii), blokada w `Store::create_with_cache` i `Store::open_with_cache` przed pierwszym odczytem/zapisem, błąd `StoreError::AlreadyOpen`. Testy `crates/crashdb/tests/lock.rs` (udawany dysk, prawdziwy plik, drugi proces + `kill -9`) oraz poprawki w `crates/crashdb/tests/store.rs`. Lokalnie na macOS: `scripts/check.sh` OK (fmt, clippy, doc, testy debug i release). Przegląd `peer-pr-review` (OpenCode, runda 1/3): PASS (`0d1b79b`), `cargo mutants --in-diff`: 10 caught / 4 unviable. W CI na `8b0f669`: `Reguły`, `Testy (ubuntu-latest)`, `Testy (macos-latest)`, `Jakość testów` i `CI OK` — zielone. |
 | CD-007 | [Usuwanie z drzewa](docs/tasks.md#cd-007) | Claude Code | [PR #22](https://github.com/MoviaQ/crashdb/pull/22) (połączony `36cac7d`, 2026-12-22). `Store::delete`, [decyzja 0015](docs/decisions/0015-strona-wewnetrzna-z-jednym-potomkiem.md) wybrana przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK. Model z usuwaniem do pustej bazy, 600 checkpointów dopisywania i usuwania bez wzrostu pliku, awaria na każdej operacji checkpointu z usuwaniem (20 ziaren). W CI na `402d45d`: Linux i „Jakość testów” OK, testy macOS pominięte przez filtr. |
 | CD-008 | [Cache stron](docs/tasks.md#cd-008) | OpenCode | [PR #23](https://github.com/MoviaQ/crashdb/pull/23) (połączony `4d1ce2e`, 2026-12-22), gałąź `cd-008-cache-stron`, kod `565d9f7` scalony z `main` po CD-007. Moduł `cache` (LRU, stała liczba ramek, strona w użyciu chroniona, brudna strona zapisywana przy wypychaniu na nowe miejsce) i drzewo czytające strony przez cache. Lokalnie na macOS: `scripts/check.sh` — OK (testy w debug i release), `scripts/check.sh pokrycie` — 96,64% linii, `scripts/check.sh mutanty` — 102 mutanty: 80 złapanych, 22 nie do zbudowania, 0 pominiętych i 0 przekroczeń czasu; mały cache 1–3 ramki zgodny z modelem (także z usuwaniem do pustej bazy), awarie checkpointu przy 1–2 ramkach (10 ziaren) — OK. Nie sprawdzono: Linux i CI (sprawdza CI). |

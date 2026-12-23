@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::error::Error;
 use std::fmt;
 use std::io;
@@ -224,7 +225,7 @@ pub struct Corruption {
     pub error: WalError,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JournalRead {
     pub records: Vec<Record>,
     pub damaged: Option<Corruption>,
@@ -232,6 +233,14 @@ pub struct JournalRead {
 }
 
 impl JournalRead {
+    fn add(&mut self, found: Found) {
+        match found {
+            Found::Next(record) => self.records.push(record),
+            Found::Damage(corruption) => self.damaged = Some(corruption),
+            Found::AfterDamage(found) => self.after_damage.push(found),
+        }
+    }
+
     pub fn max_confirmed_through(&self) -> u64 {
         self.records
             .iter()
@@ -247,25 +256,111 @@ impl JournalRead {
     }
 }
 
+const CHUNK_LEN: usize = 64 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found {
+    Next(Record),
+    Damage(Corruption),
+    AfterDamage(FoundRecord),
+}
+
+trait Source {
+    type Error;
+
+    fn len(&self) -> usize;
+
+    fn window(&mut self, offset: usize) -> Result<&[u8], Self::Error>;
+}
+
+impl Source for &[u8] {
+    type Error = Infallible;
+
+    fn len(&self) -> usize {
+        <[u8]>::len(self)
+    }
+
+    fn window(&mut self, offset: usize) -> Result<&[u8], Infallible> {
+        Ok(self.get(offset..).unwrap_or_default())
+    }
+}
+
+struct Chunked<'a, F> {
+    file: &'a F,
+    len: usize,
+    start: usize,
+    bytes: Vec<u8>,
+}
+
+impl<F: DiskFile> Source for Chunked<'_, F> {
+    type Error = io::Error;
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn window(&mut self, offset: usize) -> io::Result<&[u8]> {
+        let wanted = offset.saturating_add(MAX_RECORD_LEN).min(self.len);
+        if offset < self.start || wanted > self.start.saturating_add(self.bytes.len()) {
+            let size = self.len.saturating_sub(offset).min(CHUNK_LEN);
+            self.bytes.resize(size, 0);
+            let at = u64::try_from(offset).map_err(io::Error::other)?;
+            self.file.read_exact_at(at, &mut self.bytes)?;
+            self.start = offset;
+        }
+        Ok(self
+            .bytes
+            .get(offset.saturating_sub(self.start)..)
+            .unwrap_or_default())
+    }
+}
+
+pub fn scan<E: From<io::Error>>(
+    file: &impl DiskFile,
+    wal_id: &[u8; WAL_ID_LEN],
+    visit: impl FnMut(Found) -> Result<(), E>,
+) -> Result<(), E> {
+    let len = usize::try_from(file.len()?)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    let source = Chunked {
+        file,
+        len,
+        start: 0,
+        bytes: Vec::new(),
+    };
+    walk(source, wal_id, visit)
+}
+
 pub fn read(file: &impl DiskFile, wal_id: &[u8; WAL_ID_LEN]) -> io::Result<JournalRead> {
-    let len = file.len()?;
-    let size =
-        usize::try_from(len).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-    let mut bytes = vec![0; size];
-    file.read_exact_at(0, &mut bytes)?;
-    Ok(read_bytes(&bytes, wal_id))
+    let mut read = JournalRead::default();
+    scan(file, wal_id, |found| {
+        read.add(found);
+        Ok::<(), io::Error>(())
+    })?;
+    Ok(read)
 }
 
 pub fn read_bytes(bytes: &[u8], wal_id: &[u8; WAL_ID_LEN]) -> JournalRead {
-    let mut records = Vec::new();
+    let mut read = JournalRead::default();
+    let Ok(()) = walk(bytes, wal_id, |found| {
+        read.add(found);
+        Ok::<(), Infallible>(())
+    });
+    read
+}
+
+fn walk<S: Source, E: From<S::Error>>(
+    mut source: S,
+    wal_id: &[u8; WAL_ID_LEN],
+    mut visit: impl FnMut(Found) -> Result<(), E>,
+) -> Result<(), E> {
     let mut offset = 0_usize;
     let mut previous_lsn: Option<u64> = None;
     let mut damaged = None;
 
-    while offset < bytes.len() {
+    while offset < source.len() {
         let offset_u64 = u64::try_from(offset).unwrap_or(u64::MAX);
-        let rest = bytes.get(offset..).unwrap_or_default();
-        match decode_record(rest, offset_u64, wal_id) {
+        match decode_record(source.window(offset)?, offset_u64, wal_id) {
             Ok((record, consumed)) => {
                 if let Some(previous) = previous_lsn {
                     let Some(expected) = previous.checked_add(1) else {
@@ -287,7 +382,7 @@ pub fn read_bytes(bytes: &[u8], wal_id: &[u8; WAL_ID_LEN]) -> JournalRead {
                     }
                 }
                 previous_lsn = Some(record.lsn);
-                records.push(record);
+                visit(Found::Next(record))?;
                 offset = offset.saturating_add(consumed);
             }
             Err(error) => {
@@ -300,35 +395,27 @@ pub fn read_bytes(bytes: &[u8], wal_id: &[u8; WAL_ID_LEN]) -> JournalRead {
         }
     }
 
-    let mut after_damage = Vec::new();
-    if let Some(corruption) = &damaged {
-        let damage_at = usize::try_from(corruption.offset).unwrap_or(bytes.len());
-        let mut position = damage_at.saturating_add(1);
-        let mut last_lsn = previous_lsn;
-        while let Some(rest) = bytes.get(position..) {
-            if rest.is_empty() {
-                break;
+    let Some(corruption) = damaged else {
+        return Ok(());
+    };
+    let mut position = offset.saturating_add(1);
+    let mut last_lsn = previous_lsn;
+    visit(Found::Damage(corruption))?;
+    while position < source.len() {
+        let position_u64 = u64::try_from(position).unwrap_or(u64::MAX);
+        match decode_record(source.window(position)?, position_u64, wal_id) {
+            Ok((record, consumed)) if last_lsn.is_none_or(|seen| record.lsn > seen) => {
+                last_lsn = Some(record.lsn);
+                visit(Found::AfterDamage(FoundRecord {
+                    offset: position_u64,
+                    record,
+                }))?;
+                position = position.saturating_add(consumed);
             }
-            let position_u64 = u64::try_from(position).unwrap_or(u64::MAX);
-            match decode_record(rest, position_u64, wal_id) {
-                Ok((record, consumed)) if last_lsn.is_none_or(|seen| record.lsn > seen) => {
-                    last_lsn = Some(record.lsn);
-                    after_damage.push(FoundRecord {
-                        offset: position_u64,
-                        record,
-                    });
-                    position = position.saturating_add(consumed);
-                }
-                _ => position = position.saturating_add(1),
-            }
+            _ => position = position.saturating_add(1),
         }
     }
-
-    JournalRead {
-        records,
-        damaged,
-        after_damage,
-    }
+    Ok(())
 }
 
 pub fn decode_record(

@@ -1,6 +1,10 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 #[cfg(not(unix))]
 compile_error!("RealFs wspiera obecnie wyłącznie systemy Unix (Linux, macOS).");
@@ -50,6 +54,8 @@ pub trait DiskFile {
     fn write_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()>;
 
     fn sync(&mut self) -> io::Result<()>;
+
+    fn sync_soon(&mut self) -> io::Result<()>;
 
     fn set_len(&mut self, len: u64) -> io::Result<()>;
 
@@ -106,20 +112,102 @@ impl Disk for RealFs {
             }
             return Err(err);
         }
-        Ok(RealFile { file })
+        Ok(RealFile::new(file))
     }
 
     fn open(&self, name: &str) -> io::Result<Self::File> {
         let path = self.resolve_path(name)?;
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         sync_dir(&self.dir)?;
-        Ok(RealFile { file })
+        Ok(RealFile::new(file))
     }
 }
 
 #[derive(Debug)]
 pub struct RealFile {
     file: File,
+    flusher: Option<Flusher>,
+}
+
+impl RealFile {
+    fn new(file: File) -> Self {
+        Self {
+            file,
+            flusher: None,
+        }
+    }
+}
+
+const SYNC_DELAY: Duration = Duration::from_millis(500);
+
+#[derive(Debug)]
+struct Flusher {
+    requests: Option<mpsc::Sender<()>>,
+    failure: Arc<Mutex<Option<io::Error>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Flusher {
+    fn start(
+        delay: Duration,
+        sync: impl Fn() -> io::Result<()> + Send + 'static,
+    ) -> io::Result<Self> {
+        let (requests, received) = mpsc::channel::<()>();
+        let failure = Arc::new(Mutex::new(None));
+        let report = Arc::clone(&failure);
+        let thread = thread::Builder::new()
+            .name("crashdb-sync".to_owned())
+            .spawn(move || {
+                while received.recv().is_ok() {
+                    let asked = Instant::now();
+                    while let Some(left) = delay.checked_sub(asked.elapsed()) {
+                        if received.recv_timeout(left) == Err(RecvTimeoutError::Disconnected) {
+                            break;
+                        }
+                    }
+                    if let Err(err) = sync()
+                        && let Ok(mut slot) = report.lock()
+                    {
+                        *slot = Some(err);
+                    }
+                }
+            })?;
+        Ok(Self {
+            requests: Some(requests),
+            failure,
+            thread: Some(thread),
+        })
+    }
+
+    fn check(&self) -> io::Result<()> {
+        let mut failure = self
+            .failure
+            .lock()
+            .map_err(|err| io::Error::other(err.to_string()))?;
+        failure.take().map_or(Ok(()), Err)
+    }
+
+    fn request(&self) -> io::Result<()> {
+        self.check()?;
+        self.requests
+            .as_ref()
+            .ok_or_else(stopped)?
+            .send(())
+            .map_err(|_closed| stopped())
+    }
+}
+
+fn stopped() -> io::Error {
+    io::Error::other("the background sync thread stopped")
+}
+
+impl Drop for Flusher {
+    fn drop(&mut self) {
+        self.requests = None;
+        if let Some(thread) = self.thread.take() {
+            drop(thread.join());
+        }
+    }
 }
 
 impl DiskFile for RealFile {
@@ -134,7 +222,20 @@ impl DiskFile for RealFile {
     }
 
     fn sync(&mut self) -> io::Result<()> {
+        if let Some(flusher) = &self.flusher {
+            flusher.check()?;
+        }
         sync_file(&self.file)
+    }
+
+    fn sync_soon(&mut self) -> io::Result<()> {
+        let flusher = if let Some(flusher) = self.flusher.take() {
+            flusher
+        } else {
+            let file = self.file.try_clone()?;
+            Flusher::start(SYNC_DELAY, move || sync_file(&file))?
+        };
+        self.flusher.insert(flusher).request()
     }
 
     fn set_len(&mut self, len: u64) -> io::Result<()> {
@@ -241,6 +342,70 @@ mod tests {
         fn drop(&mut self) {
             drop(fs::remove_dir_all(&self.path));
         }
+    }
+
+    fn counting(delay: Duration, fail: bool) -> (Flusher, Arc<AtomicU64>, mpsc::Receiver<()>) {
+        let count = Arc::new(AtomicU64::new(0));
+        let (done, synced) = mpsc::channel();
+        let counter = Arc::clone(&count);
+        let flusher = Flusher::start(delay, move || {
+            let _before = counter.fetch_add(1, Ordering::SeqCst);
+            done.send(()).map_err(io::Error::other)?;
+            if fail {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            Ok(())
+        })
+        .unwrap();
+        (flusher, count, synced)
+    }
+
+    #[test]
+    fn a_requested_sync_runs_in_the_background_after_the_delay() {
+        let delay = Duration::from_millis(50);
+        let (flusher, count, synced) = counting(delay, false);
+        let asked = Instant::now();
+        flusher.request().unwrap();
+        synced.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(asked.elapsed() >= delay);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn closing_runs_a_waiting_sync_at_once() {
+        let (flusher, count, _synced) = counting(Duration::from_secs(3600), false);
+        flusher.request().unwrap();
+        flusher.request().unwrap();
+        drop(flusher);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_failed_background_sync_is_reported_by_the_next_call() {
+        let (flusher, _count, synced) = counting(Duration::ZERO, true);
+        flusher.request().unwrap();
+        synced.recv_timeout(Duration::from_secs(10)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let err = loop {
+            if let Err(err) = flusher.check() {
+                break err;
+            }
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        };
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn a_real_file_syncs_soon_on_a_helper_thread() {
+        let dir = TempDir::new("soon");
+        let mut file = RealFs::new(&dir.path).unwrap().create("data.mark").unwrap();
+        assert!(file.flusher.is_none());
+        file.write_at(0, b"mark").unwrap();
+        file.sync_soon().unwrap();
+        file.sync_soon().unwrap();
+        assert!(file.flusher.is_some());
+        file.sync().unwrap();
     }
 
     #[test]
@@ -413,6 +578,10 @@ mod tests {
         }
 
         fn sync(&mut self) -> io::Result<()> {
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
+
+        fn sync_soon(&mut self) -> io::Result<()> {
             Err(io::Error::from(io::ErrorKind::Unsupported))
         }
 

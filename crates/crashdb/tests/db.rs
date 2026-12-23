@@ -360,6 +360,29 @@ fn a_journal_that_the_engine_could_not_have_written_is_refused() {
     assert_eq!(value(&mut db, "k").unwrap(), None);
 }
 
+#[test]
+fn a_journal_with_more_changes_than_a_transaction_may_have_is_refused() {
+    let mut records = vec![(
+        1,
+        1,
+        RecordBody::Begin {
+            goal: String::new(),
+            confirmed_through: 0,
+        },
+    )];
+    for i in 0..=u64::try_from(MAX_TX_CHANGES).unwrap() {
+        records.push((
+            i.saturating_add(2),
+            1,
+            RecordBody::Delete { key: b"k".to_vec() },
+        ));
+    }
+    assert!(matches!(
+        open_with_journal(&records).unwrap(),
+        Err(DbError::InconsistentJournal { lsn: 1002 })
+    ));
+}
+
 #[derive(Default)]
 struct Client {
     confirmed: Model,

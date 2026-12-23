@@ -8,6 +8,8 @@ pub const MAX_FILE_LEN: usize = 64 * 1024 * 1024;
 
 const SECTOR_SIZE: usize = 512;
 
+const BACKGROUND_SYNC_WAIT: usize = 8;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
     Crash,
@@ -165,16 +167,19 @@ pub struct SimFile {
 
 impl Drop for SimFile {
     fn drop(&mut self) {
-        let Some(token) = self.lock_token else {
-            return;
-        };
         let Ok(mut state) = self.disk.state.lock() else {
             return;
         };
-        if let Some(file) = state.files.get_mut(&self.name)
-            && file.lock_token == Some(token)
-        {
-            file.lock_token = None;
+        if self.disk.is_dead(&state) {
+            return;
+        }
+        if let Some(file) = state.files.get_mut(&self.name) {
+            if file.sync_due.is_some() {
+                file.flush();
+            }
+            if self.lock_token.is_some() && file.lock_token == self.lock_token {
+                file.lock_token = None;
+            }
         }
     }
 }
@@ -226,8 +231,31 @@ impl DiskFile for SimFile {
             file.settle(rng);
             return Err(state.fail(fault));
         }
-        for change in file.pending.drain(..) {
-            change.apply(&mut file.durable);
+        file.check_background_sync()?;
+        file.flush();
+        Ok(())
+    }
+
+    fn sync_soon(&mut self) -> io::Result<()> {
+        let mut state = self.disk.lock_running()?;
+        let fault = state.next_operation();
+        if let Some(Fault::Crash) = fault {
+            return Err(state.fail(Fault::Crash));
+        }
+        let State {
+            files,
+            rng,
+            operations,
+            ..
+        } = &mut *state;
+        let file = find(files, &self.name)?;
+        file.check_background_sync()?;
+        if let Some(Fault::Error(kind)) = fault {
+            file.settle(rng);
+            file.sync_failed = Some(kind);
+        } else if file.sync_due.is_none() {
+            let wait = u64::try_from(rng.up_to(BACKGROUND_SYNC_WAIT)).unwrap_or(0);
+            file.sync_due = Some(operations.saturating_add(wait).saturating_add(1));
         }
         Ok(())
     }
@@ -281,6 +309,11 @@ struct State {
 impl State {
     fn next_operation(&mut self) -> Option<Fault> {
         self.operations = self.operations.saturating_add(1);
+        for file in self.files.values_mut() {
+            if file.sync_due.is_some_and(|due| due < self.operations) {
+                file.flush();
+            }
+        }
         self.faults.remove(&self.operations)
     }
 
@@ -310,6 +343,8 @@ impl State {
             file.settle(&mut self.rng);
             file.current.clone_from(&file.durable);
             file.lock_token = None;
+            file.sync_due = None;
+            file.sync_failed = None;
         }
         for name in std::mem::take(&mut self.ghosts) {
             if self.rng.coin() {
@@ -325,9 +360,25 @@ struct FileState {
     durable: Vec<u8>,
     pending: Vec<Change>,
     lock_token: Option<u64>,
+    sync_due: Option<u64>,
+    sync_failed: Option<ErrorKind>,
 }
 
 impl FileState {
+    fn flush(&mut self) {
+        for change in self.pending.drain(..) {
+            change.apply(&mut self.durable);
+        }
+        self.sync_due = None;
+    }
+
+    fn check_background_sync(&mut self) -> io::Result<()> {
+        match self.sync_failed.take() {
+            Some(kind) => Err(io::Error::new(kind, "simulated background sync failure")),
+            None => Ok(()),
+        }
+    }
+
     fn settle(&mut self, rng: &mut Rng) {
         let pending = std::mem::take(&mut self.pending);
         match rng.up_to(3) {
