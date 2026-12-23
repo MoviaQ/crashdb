@@ -1,6 +1,6 @@
 # 0017: When to checkpoint and how the journal file lives
 
-Date: 2026-12-23 · Status: proposed
+Date: 2026-12-23 · Status: accepted
 
 ## Context
 
