@@ -68,6 +68,7 @@ impl SimDisk {
                 faults: BTreeMap::new(),
                 operations: 0,
                 session: 0,
+                next_lock_token: 1,
                 crashed: false,
             })),
             session: 0,
@@ -174,6 +175,7 @@ impl SimDisk {
         SimFile {
             disk: self.clone(),
             name: name.to_owned(),
+            lock_token: None,
         }
     }
 }
@@ -214,6 +216,23 @@ impl Disk for SimDisk {
 pub struct SimFile {
     disk: SimDisk,
     name: String,
+    lock_token: Option<u64>,
+}
+
+impl Drop for SimFile {
+    fn drop(&mut self) {
+        let Some(token) = self.lock_token else {
+            return;
+        };
+        let Ok(mut state) = self.disk.state.lock() else {
+            return;
+        };
+        if let Some(file) = state.files.get_mut(&self.name)
+            && file.lock_token == Some(token)
+        {
+            file.lock_token = None;
+        }
+    }
 }
 
 impl SimFile {
@@ -279,6 +298,28 @@ impl DiskFile for SimFile {
         let file = find(&mut state.files, &self.name)?;
         u64::try_from(file.current.len()).map_err(io::Error::other)
     }
+
+    fn try_lock(&mut self) -> io::Result<bool> {
+        let mut state = self.disk.lock_running()?;
+        state.pass_operation()?;
+        let State {
+            files,
+            next_lock_token,
+            ..
+        } = &mut *state;
+        let file = find(files, &self.name)?;
+        if self.lock_token.is_some() {
+            return Ok(true);
+        }
+        if file.lock_token.is_some() {
+            return Ok(false);
+        }
+        let token = *next_lock_token;
+        *next_lock_token = next_lock_token.wrapping_add(1);
+        file.lock_token = Some(token);
+        self.lock_token = Some(token);
+        Ok(true)
+    }
 }
 
 #[derive(Debug)]
@@ -291,6 +332,7 @@ struct State {
     operations: u64,
     /// Numer uruchomienia; uchwyty z wcześniejszych są martwe.
     session: u64,
+    next_lock_token: u64,
     crashed: bool,
 }
 
@@ -327,6 +369,7 @@ impl State {
         for file in self.files.values_mut() {
             file.settle(&mut self.rng);
             file.current.clone_from(&file.durable);
+            file.lock_token = None;
         }
         for name in std::mem::take(&mut self.ghosts) {
             if self.rng.coin() {
@@ -344,6 +387,8 @@ struct FileState {
     durable: Vec<u8>,
     /// Zmiany od ostatniego `sync`, w kolejności wykonania.
     pending: Vec<Change>,
+    /// Identyfikator uchwytu trzymającego wyłączną blokadę pliku.
+    lock_token: Option<u64>,
 }
 
 impl FileState {
