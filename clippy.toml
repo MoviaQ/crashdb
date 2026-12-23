@@ -1,4 +1,3 @@
-# W testach wywrócenie programu jest sposobem zgłoszenia błędu.
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true

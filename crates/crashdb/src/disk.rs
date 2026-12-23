@@ -1,8 +1,3 @@
-//! Bramka dyskowa: jedyne miejsce w silniku, które dotyka plików.
-//!
-//! W działającej bazie za bramką stoi [`RealFs`]. W testach awarii
-//! zastępuje ją udawany dysk w pamięci, [`SimDisk`](crate::sim::SimDisk).
-
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -10,39 +5,17 @@ use std::path::{Component, Path, PathBuf};
 #[cfg(not(unix))]
 compile_error!("RealFs wspiera obecnie wyłącznie systemy Unix (Linux, macOS).");
 
-/// Dostęp do plików bazy danych.
 pub trait Disk {
-    /// Uchwyt pliku zwracany przez [`Self::create`] i [`Self::open`].
     type File: DiskFile;
 
-    /// Tworzy nowy plik w katalogu bazy i utrwala wpis w katalogu.
-    ///
-    /// Zwraca błąd, gdy plik już istnieje albo nazwa jest niepoprawna.
-    /// W razie nieudanej synchronizacji katalogu implementacja próbuje
-    /// usunąć nowo utworzony plik przed zwróceniem błędu.
     fn create(&self, name: &str) -> io::Result<Self::File>;
 
-    /// Otwiera istniejący plik do odczytu i zapisu i utrwala wpis w katalogu.
-    ///
-    /// Program mógł zginąć w trakcie [`Self::create`], zanim wpis był trwały.
     fn open(&self, name: &str) -> io::Result<Self::File>;
 }
 
-/// Uchwyt pojedynczego pliku za bramką dyskową.
-///
-/// Każda operacja odczytu i zapisu dostaje jawny offset w bajtach, dzięki
-/// czemu kod nie zależy od ukrytego kursora pliku.
 pub trait DiskFile {
-    /// Czyta bajty od pozycji `offset` do `buf`, zwracając liczbę przeczytanych bajtów.
-    ///
-    /// Może zwrócić mniej bajtów niż `buf.len()` także przed końcem pliku
-    /// (krótki odczyt). Zwraca `0`, gdy `offset` wypada na końcu pliku lub poza nim.
-    /// Aby przeczytać dokładnie `buf.len()` bajtów, użyj [`Self::read_exact_at`].
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize>;
 
-    /// Czyta dokładnie `buf.len()` bajtów od pozycji `offset`, ponawiając krótkie odczyty.
-    ///
-    /// Zwraca błąd `UnexpectedEof`, gdy plik skończy się przed wypełnieniem `buf`.
     fn read_exact_at(&self, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
         while !buf.is_empty() {
             match self.read_at(offset, buf) {
@@ -74,40 +47,27 @@ pub trait DiskFile {
         Ok(())
     }
 
-    /// Zapisuje wszystkie bajty z `buf` od pozycji `offset`.
     fn write_at(&mut self, offset: u64, buf: &[u8]) -> io::Result<()>;
 
-    /// Utrwala zapisane zmiany na nośniku (`F_FULLFSYNC` na macOS, `fsync` na innych).
     fn sync(&mut self) -> io::Result<()>;
 
-    /// Ustawia długość pliku na `len` bajtów (skraca lub uzupełnia zerami).
     fn set_len(&mut self, len: u64) -> io::Result<()>;
 
-    /// Zwraca bieżącą długość pliku w bajtach.
     fn len(&self) -> io::Result<u64>;
 
-    /// Zwraca `true`, gdy plik ma długość 0 bajtów.
     fn is_empty(&self) -> io::Result<bool> {
         Ok(self.len()? == 0)
     }
 
-    /// Zakłada wyłączną blokadę pliku do momentu zamknięcia uchwytu.
-    ///
-    /// Zwraca `Ok(true)`, gdy blokada została założona, `Ok(false)`, gdy trzyma
-    /// ją już inny uchwyt lub proces, albo błąd dysku.
     fn try_lock(&mut self) -> io::Result<bool>;
 }
 
-/// Implementacja [`Disk`] oparta na prawdziwym katalogu systemu plików.
 #[derive(Debug, Clone)]
 pub struct RealFs {
     dir: PathBuf,
 }
 
 impl RealFs {
-    /// Otwiera katalog bazy danych.
-    ///
-    /// Zwraca błąd, jeśli ścieżka nie istnieje albo nie jest katalogiem.
     pub fn new(dir: impl Into<PathBuf>) -> io::Result<Self> {
         let dir = dir.into();
         let meta = fs::metadata(&dir)?;
@@ -157,7 +117,6 @@ impl Disk for RealFs {
     }
 }
 
-/// Uchwyt prawdziwego pliku systemu operacyjnego.
 #[derive(Debug)]
 pub struct RealFile {
     file: File,
@@ -202,8 +161,6 @@ pub(crate) fn validate_file_name(name: &str) -> io::Result<&Path> {
             "file name must not be empty",
         ));
     }
-    // `Path::components()` pomija końcowe `/` i `/.`, a `Path` dopuszcza bajt NUL.
-    // Odrzucamy je jawnie, żeby bramka realna i symulowana zgadzały się co do nazw.
     if name.contains('/') || name.contains('\0') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -230,8 +187,6 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 fn sync_file(file: &File) -> io::Result<()> {
     use std::os::fd::AsRawFd;
 
-    // Stała `F_FULLFSYNC` z `<sys/fcntl.h>` na macOS.
-    // Wywołujemy ją bezpośrednio, bez cichego przejścia na zwykłe `fsync`.
     const F_FULLFSYNC: std::ffi::c_int = 51;
 
     #[expect(
@@ -309,7 +264,6 @@ mod tests {
         assert_eq!(n, 13);
         assert_eq!(&buf[..n], b"hello crashdb");
 
-        // Odczyt poza końcem pliku zwraca 0 bajtów.
         assert_eq!(reopened.read_at(100, &mut buf).unwrap(), 0);
     }
 

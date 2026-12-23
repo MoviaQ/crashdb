@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Te same sprawdzenia lokalnie i w CI. Bez argumentu: `kod` i `testy`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export RUSTFLAGS="-D warnings" RUSTDOCFLAGS="-D warnings"
@@ -24,18 +23,15 @@ testy() {
   krok cargo test --workspace --all-features --locked --no-fail-fast --release
 }
 
-# Wymaga cargo-deny i zizmor.
 otoczenie() {
   krok cargo deny --all-features --locked check
   krok zizmor --offline --strict-collection .github/workflows
 }
 
-# Wymaga cargo-llvm-cov.
 pokrycie() {
   krok cargo llvm-cov --workspace --all-features --locked --fail-under-lines 90
 }
 
-# Wymaga cargo-mutants. Psuje kod zmieniony względem BASE i sprawdza, czy testy to zauważą.
 mutanty() {
   local zmiany
   zmiany=$(mktemp)

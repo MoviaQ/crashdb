@@ -1,56 +1,19 @@
-//! Udawany dysk w pamięci: odcina prąd na wybranej operacji i powtarza to z ziarna.
-//!
-//! Podstawia się go za bramkę [`Disk`] w testach awarii. Każdy plik ma dwa
-//! obrazy: to, co widzi program, i to, co na pewno leży na nośniku. Zmiany między
-//! nimi czekają na `sync`. Awaria losuje ich los osobno dla każdego pliku.
-//!
-//! Zasady modelu:
-//!
-//! - Zmiana bez `sync` może zginąć, przetrwać w części albo w całości. Późniejsza
-//!   może przetrwać bez wcześniejszej, ale nakładające się zapisy nie zamieniają
-//!   się kolejnością.
-//! - Część zapisu to jego początek, dowolny zestaw sektorów albo sama nowa
-//!   długość pliku z zerami w środku.
-//! - Udany `sync` pliku i udane `create` są trwałe w każdej awarii.
-//! - Nieudany `sync` przesądza los zmian od razu. Następny udany `sync` ich nie
-//!   ratuje, choć program dalej widzi je w pliku. Tak zachowuje się Linux.
-//! - Nieudany zapis może zostawić swój początek, a nieudane `create` pusty plik,
-//!   który pojawi się dopiero po awarii.
-//!
-//! Poza modelem (zielony test nic o tym nie mówi):
-//!
-//! - dysk, który kłamie o wykonaniu `sync`, i krótkie odczyty;
-//! - ucięty zapis, który psuje utrwalone bajty obok siebie, np. w tym samym sektorze;
-//! - śmieci lub stare dane w miejscu utraconego zapisu (tu są poprzednie bajty
-//!   albo zera);
-//! - powrót starej treści w odczycie po nieudanym `sync`, jeszcze przed awarią;
-//! - plik widoczny od razu po nieudanym `create`.
-
 use crate::disk::{Disk, DiskFile, validate_file_name};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind, Read};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// Największy plik na udawanym dysku. Chroni pamięć testu przed błędną długością.
 pub const MAX_FILE_LEN: usize = 64 * 1024 * 1024;
 
 const SECTOR_SIZE: usize = 512;
 
-/// Usterka przypisana do numeru operacji przez [`SimDisk::inject`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
-    /// Prąd znika w trakcie operacji.
     Crash,
-    /// Operacja zwraca błąd podanego rodzaju, a dysk działa dalej.
     Error(ErrorKind),
 }
 
-/// Udawany dysk. Kopie wskazują na ten sam nośnik.
-///
-/// Po awarii operacje bramki przez tę wartość i jej pliki zwracają już tylko
-/// błędy. Dalszą pracę umożliwia nowy dysk z [`Self::restart`]. Sterowanie testem
-/// ([`Self::inject`], [`Self::operations`], [`Self::corrupt`]) działa przez każdą kopię.
 #[derive(Debug, Clone)]
 pub struct SimDisk {
     state: Arc<Mutex<State>>,
@@ -58,7 +21,6 @@ pub struct SimDisk {
 }
 
 impl SimDisk {
-    /// Tworzy pusty dysk. Ziarno i kolejność operacji wyznaczają każdy wynik.
     pub fn new(seed: u64) -> Self {
         Self {
             state: Arc::new(Mutex::new(State {
@@ -75,19 +37,10 @@ impl SimDisk {
         }
     }
 
-    /// Liczba wykonanych operacji bramki, także odczytów i operacji nieudanych.
-    ///
-    /// Restart jej nie zeruje. Niepoprawna nazwa lub rozmiar nie dochodzą do
-    /// dysku, więc się nie liczą.
     pub fn operations(&self) -> io::Result<u64> {
         Ok(self.lock()?.operations)
     }
 
-    /// Ustawia usterkę na operacji o danym numerze. Pierwsza operacja ma numer 1.
-    ///
-    /// Zwraca błąd, gdy ta operacja już była albo ma już usterkę. Usterka za
-    /// ostatnią operacją scenariusza nie zadziała, więc test powinien sprawdzić
-    /// [`Self::is_crashed`] albo [`Self::operations`].
     pub fn inject(&self, operation: u64, fault: Fault) -> io::Result<()> {
         let mut state = self.lock()?;
         if operation <= state.operations {
@@ -103,18 +56,15 @@ impl SimDisk {
         Ok(())
     }
 
-    /// Odcina prąd pomiędzy operacjami.
     pub fn crash(&self) -> io::Result<()> {
         self.lock_running()?.lose_power();
         Ok(())
     }
 
-    /// Czy ta wartość jest martwa po awarii.
     pub fn is_crashed(&self) -> io::Result<bool> {
         Ok(self.is_dead(&*self.lock()?))
     }
 
-    /// Włącza dysk po awarii. Stare wartości i pliki pozostają martwe.
     pub fn restart(&self) -> io::Result<Self> {
         let mut state = self.lock()?;
         if !state.crashed {
@@ -128,10 +78,6 @@ impl SimDisk {
         })
     }
 
-    /// Zmienia każdy bajt z zakresu w danych leżących już na nośniku.
-    ///
-    /// Odmawia, gdy zakres jest pusty lub wykracza poza plik albo gdy plik ma
-    /// zmiany, których na nośniku nie ma.
     pub fn corrupt(&self, name: &str, range: Range<u64>) -> io::Result<()> {
         let mut state = self.lock()?;
         let State { files, rng, .. } = &mut *state;
@@ -197,7 +143,6 @@ impl Disk for SimDisk {
             ));
         }
         let _none = state.files.insert(name.to_owned(), FileState::default());
-        // Utrwalenie katalogu utrwala też brak plików po nieudanych `create`.
         state.ghosts.clear();
         Ok(self.handle(name))
     }
@@ -211,7 +156,6 @@ impl Disk for SimDisk {
     }
 }
 
-/// Uchwyt pliku na udawanym dysku.
 #[derive(Debug)]
 pub struct SimFile {
     disk: SimDisk,
@@ -326,11 +270,9 @@ impl DiskFile for SimFile {
 struct State {
     rng: Rng,
     files: BTreeMap<String, FileState>,
-    /// Nazwy z nieudanych `create`: plik może się pojawić po awarii.
     ghosts: BTreeSet<String>,
     faults: BTreeMap<u64, Fault>,
     operations: u64,
-    /// Numer uruchomienia; uchwyty z wcześniejszych są martwe.
     session: u64,
     next_lock_token: u64,
     crashed: bool,
@@ -342,8 +284,6 @@ impl State {
         self.faults.remove(&self.operations)
     }
 
-    /// Odlicza operację, która sama niczego nie zmienia. Błąd nie zostawia więc śladu,
-    /// a awaria rozstrzyga tylko los wcześniejszych zmian.
     fn pass_operation(&mut self) -> io::Result<()> {
         match self.next_operation() {
             Some(fault) => Err(self.fail(fault)),
@@ -381,22 +321,15 @@ impl State {
 
 #[derive(Debug, Default)]
 struct FileState {
-    /// To, co widzi program.
     current: Vec<u8>,
-    /// To, co przetrwa każdą awarię.
     durable: Vec<u8>,
-    /// Zmiany od ostatniego `sync`, w kolejności wykonania.
     pending: Vec<Change>,
-    /// Identyfikator uchwytu trzymającego wyłączną blokadę pliku.
     lock_token: Option<u64>,
 }
 
 impl FileState {
-    /// Losuje, które oczekujące zmiany trafiły na nośnik.
     fn settle(&mut self, rng: &mut Rng) {
         let pending = std::mem::take(&mut self.pending);
-        // Przy niezależnym losie każdej zmiany skrajne wyniki prawie by się nie
-        // zdarzały, więc mają osobne przypadki.
         match rng.up_to(3) {
             0 => {}
             1 => {
@@ -447,7 +380,6 @@ impl Change {
                 write_into(image, *offset, beginning);
             }
             Self::Write { offset, data } => {
-                // Zapis może zacząć się w środku sektora; dalej idą już całe sektory.
                 let to_boundary = offset
                     .next_multiple_of(SECTOR_SIZE)
                     .saturating_sub(*offset)
@@ -472,12 +404,10 @@ impl Change {
         }
     }
 
-    /// Zapis zera bajtów niczego nie zmienia, nawet długości pliku.
     fn is_empty_write(&self) -> bool {
         matches!(self, Self::Write { data, .. } if data.is_empty())
     }
 
-    /// Co zostaje, gdy operacja zwróci błąd: początek zapisu, a z `set_len` nic.
     fn done_before_error(self, rng: &mut Rng) -> Option<Self> {
         match self {
             Self::Write { offset, mut data } => {
@@ -489,7 +419,6 @@ impl Change {
     }
 }
 
-/// Zapisuje bajty od `offset` i w razie potrzeby wydłuża obraz zerami.
 fn write_into(image: &mut Vec<u8>, offset: usize, bytes: &[u8]) {
     if bytes.is_empty() {
         return;
@@ -501,7 +430,6 @@ fn write_into(image: &mut Vec<u8>, offset: usize, bytes: &[u8]) {
     }
 }
 
-/// `SplitMix64`: ten sam ciąg na każdym systemie, bez zewnętrznej biblioteki.
 #[derive(Debug)]
 struct Rng(u64);
 
@@ -514,7 +442,6 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    /// Liczba od 0 do `max` włącznie.
     #[expect(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
@@ -523,7 +450,6 @@ impl Rng {
     fn up_to(&mut self, max: usize) -> usize {
         const { assert!(usize::BITS <= u64::BITS) };
         let drawn = self.next_u64();
-        // Gdy `max + 1` nie mieści się w u64, dobra jest każda wylosowana liczba.
         let choices = (max as u64).checked_add(1);
         choices
             .and_then(|choices| drawn.checked_rem(choices))
@@ -544,7 +470,6 @@ fn find<'a>(
         .ok_or_else(|| io::Error::new(ErrorKind::NotFound, format!("no such file: {name:?}")))
 }
 
-/// Początek zapisu `len` bajtów, o ile jego koniec mieści się w [`MAX_FILE_LEN`].
 fn checked_offset(offset: u64, len: usize) -> io::Result<usize> {
     usize::try_from(offset)
         .ok()
@@ -556,7 +481,6 @@ fn checked_offset(offset: u64, len: usize) -> io::Result<usize> {
         .ok_or_else(|| too_large(&format!("{len} bytes at offset {offset} exceed")))
 }
 
-/// Długość pliku, o ile mieści się w [`MAX_FILE_LEN`].
 fn checked_len(len: u64) -> io::Result<usize> {
     usize::try_from(len)
         .ok()
@@ -633,7 +557,6 @@ mod tests {
         assert_eq!(drawn, BTreeSet::from([0, 1, 2, 3]));
         assert_eq!(rng.up_to(0), 0);
 
-        // Z tego ziarna generator losuje największą liczbę u64.
         assert_eq!(Rng(3_558_559_446_808_474_027).up_to(usize::MAX), usize::MAX);
     }
 }

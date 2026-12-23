@@ -1,5 +1,3 @@
-//! Plik danych (CD-006): checkpoint, ponowne otwarcie i awarie na udawanym dysku.
-
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::{self, ErrorKind};
@@ -27,7 +25,6 @@ fn create(disk: &SimDisk) -> Result<Store<SimFile>, StoreError> {
     Store::create(disk, Settings::default(), log(0))
 }
 
-/// Cała zawartość bazy. Limit chroni test przed skanem, który się nie kończy.
 fn contents<F: DiskFile>(store: &mut Store<F>) -> TestResult<Model> {
     store.check()?;
     let mut all = Model::new();
@@ -42,7 +39,6 @@ fn contents<F: DiskFile>(store: &mut Store<F>) -> TestResult<Model> {
     Ok(all)
 }
 
-/// Zmienia około `count` kluczy z 200 i zapisuje to samo w modelu.
 fn change<F: DiskFile>(
     store: &mut Store<F>,
     model: &mut Model,
@@ -59,7 +55,6 @@ fn change<F: DiskFile>(
     Ok(())
 }
 
-/// Dopisuje `added` wpisów na końcu i usuwa najstarsze, aż zostanie `kept`.
 fn append_and_trim<F: DiskFile>(
     store: &mut Store<F>,
     model: &mut Model,
@@ -82,11 +77,6 @@ fn append_and_trim<F: DiskFile>(
     Ok(())
 }
 
-/// Kolejne numery operacji scenariusza, na których ma się zdarzyć usterka.
-///
-/// Zaczyna od 0, czyli przebiegu bez usterki. Test mierzy w nim liczbę operacji i
-/// podaje ją w [`Self::measured`]. Usterka za końcem scenariusza trafiłaby w dalszą
-/// część testu.
 struct Steps {
     next: u64,
     last: u64,
@@ -113,7 +103,6 @@ impl Iterator for Steps {
     }
 }
 
-/// Wykonuje `action` z usterką na jej operacji `step`, a dla 0 bez usterki.
 fn run_step<T>(
     disk: &SimDisk,
     steps: &mut Steps,
@@ -139,7 +128,6 @@ fn restarted(disk: &SimDisk) -> io::Result<SimDisk> {
     disk.restart()
 }
 
-/// Baza po dwóch checkpointach, więc z wolnymi stronami i dwoma superblockami w użyciu.
 fn prepared(seed: u64) -> TestResult<(SimDisk, Store<SimFile>, Model)> {
     prepared_with_cache(seed, crashdb::store::DEFAULT_CACHE_FRAMES)
 }
@@ -200,8 +188,6 @@ fn checkpoint_without_changes_writes_only_the_superblock() {
     assert_eq!(contents(&mut Store::open(&disk).unwrap()).unwrap(), model);
 }
 
-/// Usterka na każdej operacji checkpointu, dla wielu ziaren. Zwraca liczbę
-/// przypadków, w których po awarii obowiązuje stara i nowa wersja.
 fn fault_during_checkpoint(fault: Fault) -> TestResult<(u32, u32)> {
     let (mut kept_old, mut kept_new) = (0_u32, 0_u32);
     for seed in 0..40 {
@@ -213,7 +199,6 @@ fn fault_during_checkpoint(fault: Fault) -> TestResult<(u32, u32)> {
             let result = run_step(&disk, &mut steps, step, fault, || store.checkpoint(log(3)))?;
             let finished = result.is_ok();
             assert_eq!(finished, step == 0, "ziarno {seed}, operacja {step}");
-            // Program, który przeżył błąd, dalej widzi wszystkie zmiany.
             assert_eq!(contents(&mut store)?, new);
 
             let disk = restarted(&disk)?;
@@ -230,7 +215,6 @@ fn fault_during_checkpoint(fault: Fault) -> TestResult<(u32, u32)> {
                 kept_old = kept_old.saturating_add(1);
             }
 
-            // Baza po awarii działa dalej.
             let mut model = found;
             change(&mut store, &mut model, 4, 60)?;
             store.checkpoint(log(4))?;
@@ -243,7 +227,6 @@ fn fault_during_checkpoint(fault: Fault) -> TestResult<(u32, u32)> {
 #[test]
 fn crash_during_a_checkpoint_leaves_the_whole_old_or_new_version() {
     let (old, new) = fault_during_checkpoint(Fault::Crash).unwrap();
-    // Nowych jest więcej niż 40 zakończonych, więc przetrwał też przerwany zapis.
     assert!(old > 40 && new > 40, "stare: {old}, nowe: {new}");
 }
 
@@ -253,8 +236,6 @@ fn disk_error_during_a_checkpoint_leaves_the_whole_old_or_new_version() {
     assert!(old > 40 && new > 40, "stare: {old}, nowe: {new}");
 }
 
-/// Awaria na każdej operacji checkpointu przy bardzo małym cache. Po starcie
-/// obowiązuje cała stara albo cała nowa wersja.
 fn tiny_cache_fault_during_checkpoint(fault: Fault, cache_frames: usize) -> TestResult<u32> {
     let mut tried = 0_u32;
     for seed in 0..10 {
@@ -270,8 +251,6 @@ fn tiny_cache_fault_during_checkpoint(fault: Fault, cache_frames: usize) -> Test
                 step == 0,
                 "ramki {cache_frames}, ziarno {seed}, operacja {step}"
             );
-            // Po prawdziwej awarii procesu nie ma, więc stan w pamięci sprawdzamy
-            // tylko wtedy, gdy dysk żyje albo checkpoint się udał.
             if finished || !matches!(fault, Fault::Crash) {
                 assert_eq!(contents(&mut store)?, new);
             }
@@ -303,7 +282,6 @@ fn tiny_cache_crash_during_a_checkpoint_leaves_the_whole_old_or_new_version() {
     );
 }
 
-/// Błąd dysku na każdej operacji checkpointu, a potem druga próba bez zamykania bazy.
 fn retry_after_an_error(seed: u64) -> TestResult<(u32, u32)> {
     let (mut retried, mut refused) = (0_u32, 0_u32);
     let mut steps = Steps::new();
@@ -331,18 +309,14 @@ fn failed_checkpoint_can_be_repeated_unless_the_superblock_is_in_doubt() {
     for seed in 0..40 {
         let (retried, refused) = retry_after_an_error(seed).unwrap();
         assert!(retried > 2);
-        // Zapis superblocku i jego `sync`.
         assert_eq!(refused, 2);
     }
 }
 
-/// Po błędzie zapisu superblocku program otwiera bazę ponownie i pracuje dalej.
-/// Prąd znika na każdej kolejnej operacji.
 fn reopen_after_doubt(seed: u64, superblock_step: u64) -> TestResult {
     let mut steps = Steps::new();
     while let Some(step) = steps.next() {
         let (disk, mut store, mut model) = prepared(seed)?;
-        // Jedna zmiana: dwie strony (liść i główna) i ich `sync`, potem superblock.
         change(&mut store, &mut model, 3, 1)?;
         let first = disk.operations()?;
         let fault = Fault::Error(ErrorKind::Other);
@@ -400,7 +374,6 @@ fn crash_during_opening_changes_nothing() {
     }
 }
 
-/// Usterka na każdej operacji tworzenia bazy. Potem baza jest pusta albo jej nie ma.
 fn fault_during_creation(fault: Fault, crash: bool) -> TestResult<(u32, u32)> {
     let (mut absent, mut empty) = (0_u32, 0_u32);
     for seed in 0..100 {
@@ -429,7 +402,6 @@ fn fault_during_creation(fault: Fault, crash: bool) -> TestResult<(u32, u32)> {
                 Err(err) => return Err(format!("ziarno {seed}, operacja {step}: {err}").into()),
             };
             assert_eq!(contents(&mut opened?)?, Model::new());
-            // Dokończona baza istnieje także po awarii i nie da się jej utworzyć drugi raz.
             let disk = restarted(&disk)?;
             assert_eq!(Store::open(&disk)?.superblock().generation, 2);
             assert!(matches!(create(&disk), Err(StoreError::AlreadyExists)));
@@ -447,7 +419,6 @@ fn interrupted_creation_leaves_an_empty_database_or_none() {
     }
 }
 
-/// Przerywa tworzenie bazy, potem przerywa jego dokończenie i kończy za trzecim razem.
 fn interrupt_creation_twice(seed: u64, first_step: u64, fault: Fault) -> TestResult<bool> {
     let mut steps = Steps::new();
     while let Some(step) = steps.next() {
@@ -457,7 +428,6 @@ fn interrupt_creation_twice(seed: u64, first_step: u64, fault: Fault) -> TestRes
             return Ok(false);
         }
         let disk = restarted(&disk)?;
-        // Nowa próba ma inne ustawienia niż przerwana.
         let settings = Settings {
             require_goal: false,
             history_len: u64::MAX,
@@ -511,12 +481,10 @@ fn half_written_second_superblock_means_unfinished_creation() {
     assert!(matches!(Store::open(&disk), Err(StoreError::Unfinished)));
     assert_eq!(create(&disk).unwrap().superblock().generation, 2);
 
-    // Tu superblock był zapisany cały, a potem się zepsuł. Baza istniała.
     let mut damaged = second.encode();
     damaged[40] ^= 0xFF;
     let disk = file_with(&damaged);
     assert!(matches!(create(&disk), Err(StoreError::AlreadyExists)));
-    // Samo otwarcie nie dopisuje drugiego superblocku.
     assert_eq!(Store::open(&disk).unwrap().superblock().generation, 1);
     let mut slot_b = [0; 4096];
     let file = disk.open(DATA_FILE).unwrap();
@@ -542,7 +510,6 @@ fn repeated_changes_do_not_grow_the_file_forever() {
     assert_eq!(contents(&mut Store::open(&disk).unwrap()).unwrap(), model);
 }
 
-/// Psuje po kolei każde miejsce w pliku. Baza odmawia startu albo oddaje pełną wersję.
 #[test]
 fn damaged_page_is_refused_and_a_free_one_does_not_matter() {
     let (mut refused, mut opened) = (0, 0);
@@ -560,8 +527,6 @@ fn damaged_page_is_refused_and_a_free_one_does_not_matter() {
                 assert_eq!(contents(&mut store).unwrap(), model);
                 opened += 1;
             }
-            // Generacja 4 leży w miejscu 1. Bez niej obowiązuje poprzednia, o ile jej
-            // stron nikt nie nadpisał; utratę wykryje znacznik (CD-012).
             Ok(store) if place == 0 => assert_eq!(*store.superblock(), superblock),
             Ok(store) => assert_eq!(store.superblock().generation, 3),
             Err(StoreError::DamagedPage { page_id, cause }) => {
@@ -601,12 +566,9 @@ fn old_version_overwritten_by_a_newer_checkpoint_is_refused() {
                 store.checkpoint(log(3))
             });
             drop(result);
-            // Prąd znika na `sync` stron generacji 5; dalej są zapis superblocku i `sync`.
             if step + 2 != steps.last {
                 continue;
             }
-            // Ginie superblock generacji 4. Miejsca wolne w niej, a używane w
-            // generacji 3, mogły już zostać nadpisane.
             let disk = restarted(&disk).unwrap();
             disk.corrupt(DATA_FILE, PAGE..2 * PAGE).unwrap();
             match Store::open(&disk) {
@@ -625,7 +587,6 @@ fn old_version_overwritten_by_a_newer_checkpoint_is_refused() {
     assert!(refused > 0);
 }
 
-/// Podmienia bajty w pliku i zwraca komunikat błędu z otwarcia.
 fn open_after(edit: impl FnOnce(&mut SimFile, Superblock) -> TestResult) -> TestResult<String> {
     let (disk, store, _) = prepared(1)?;
     let superblock = *store.superblock();
@@ -693,7 +654,6 @@ fn inconsistent_files_are_refused_with_an_explanation() {
     });
     assert!(wrong_page.unwrap().starts_with("w miejscu strony "));
 
-    // Suma kontrolna się zgadza, ale strona obiecuje wpis, którego nie ma.
     let wrong_layout = open_after(|file, superblock| {
         let root = superblock.root_page_id;
         let page = Page::new(PageType::Leaf, root, 1, 1);
@@ -754,7 +714,6 @@ fn foreign_or_used_file_is_never_overwritten_by_create() {
         file.read_exact_at(0, &mut left).unwrap();
         assert_eq!(left, data);
     }
-    // Ślad po własnym przerwanym tworzeniu nie jest cudzym plikiem.
     let own_page = Page::new(PageType::Leaf, 2, 0, 1).encode().to_vec();
     let mut other_caller = Superblock::new(1, 2, 3, 9, 99, Settings::default(), [7; 16]);
     other_caller.settings.require_goal = false;
@@ -788,7 +747,6 @@ fn errors_keep_their_cause() {
     let damaged = StoreError::DamagedPage { page_id: 2, cause };
     assert!(damaged.source().is_some_and(<dyn Error>::is::<FormatError>));
 
-    // Błąd tworzenia pliku nie może udawać, że plik już jest.
     let disk = SimDisk::new(1);
     let full = Fault::Error(ErrorKind::StorageFull);
     disk.inject(1, full).unwrap();
@@ -829,7 +787,6 @@ fn one_hundred_thousand_keys_survive_reopening_a_real_file() {
     let mut store = Store::create(&disk, Settings::default(), log(0)).unwrap();
     let mut model = Model::new();
     for i in 0..COUNT {
-        // Mnożenie przez liczbę nieparzystą daje różne klucze w losowej kolejności.
         let key = i.wrapping_mul(2_654_435_761).to_be_bytes().to_vec();
         let value = i.to_le_bytes().repeat(5);
         store.insert(&key, &value).unwrap();
@@ -880,7 +837,6 @@ fn crash_during_a_checkpoint_with_deletes_leaves_the_old_or_new_version() {
             append_and_trim(&mut store, &mut old, &mut next, 100, 100).unwrap();
             store.checkpoint(log(1)).unwrap();
             let mut new = old.clone();
-            // Znikają całe liście, a na końcu dochodzą nowe.
             append_and_trim(&mut store, &mut new, &mut next, 30, 40).unwrap();
             let result = run_step(&disk, &mut steps, step, Fault::Crash, || {
                 store.checkpoint(log(2))

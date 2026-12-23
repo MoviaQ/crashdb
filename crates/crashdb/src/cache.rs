@@ -1,22 +1,12 @@
-//! Cache stron o stałej liczbie ramek.
-//!
-//! Ramka trzyma stronę i informację, czy jest brudna. Strona w użyciu (ktoś
-//! trzyma [`Arc`] zwrócony przez [`PageCache::get`]) nie jest wypychana.
-//! Wypychanie brudnej strony najpierw ją zapisuje; gdy zapis się nie uda,
-//! ramka zostaje w cache, żeby zmiany nie zginęły.
-
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use crate::format::Page;
 
-/// Błąd operacji na cache stron.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CacheError<E> {
-    /// Wszystkie ramki są w użyciu, więc nie ma czego wypchnąć.
     AllInUse,
-    /// Zapis wypychanej brudnej strony się nie udał.
     Write(E),
 }
 
@@ -27,7 +17,6 @@ struct Frame {
     last_used: u64,
 }
 
-/// Cache stron o stałej liczbie ramek i polityce LRU (najdawniej użyta wypada).
 #[derive(Debug)]
 pub(crate) struct PageCache {
     frames: Vec<Option<Frame>>,
@@ -36,7 +25,6 @@ pub(crate) struct PageCache {
 }
 
 impl PageCache {
-    /// Tworzy pusty cache z podaną liczbą ramek.
     pub(crate) fn new(capacity: NonZeroUsize) -> Self {
         let frames = (0..capacity.get()).map(|_| None).collect();
         Self {
@@ -46,21 +34,16 @@ impl PageCache {
         }
     }
 
-    /// Liczba stron obecnie trzymanych w cache.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.index.len()
     }
 
-    /// Czy strona o podanym numerze jest w cache.
     #[cfg(test)]
     pub(crate) fn contains(&self, page_id: u64) -> bool {
         self.index.contains_key(&page_id)
     }
 
-    /// Zwraca stronę i oznacza ją jako używaną teraz.
-    ///
-    /// Dopóki ktoś trzyma zwrócony [`Arc`], ramka nie zostanie wypchnięta.
     pub(crate) fn get(&mut self, page_id: u64) -> Option<Arc<Page>> {
         let slot = *self.index.get(&page_id)?;
         let tick = self.tick.saturating_add(1);
@@ -70,11 +53,6 @@ impl PageCache {
         Some(Arc::clone(&frame.page))
     }
 
-    /// Wkłada stronę do cache, zastępując poprzednią o tym samym numerze.
-    ///
-    /// Gdy brakuje wolnej ramki, wypycha najdawniej używaną stronę, której
-    /// nikt nie trzyma. Brudną stronę najpierw zapisuje przez `write`; błąd
-    /// zapisu zostawia ją w cache i wraca do wywołującego.
     pub(crate) fn put<E>(
         &mut self,
         page: Page,
@@ -110,9 +88,6 @@ impl PageCache {
         Ok(())
     }
 
-    /// Zapisuje wszystkie brudne strony przez `write` i oznacza je jako czyste.
-    ///
-    /// Po błędzie zapisu strona, której się nie udało zapisać, zostaje brudna.
     pub(crate) fn flush_dirty<E>(
         &mut self,
         mut write: impl FnMut(&Page) -> Result<(), E>,
@@ -126,13 +101,11 @@ impl PageCache {
         Ok(())
     }
 
-    /// Usuwa stronę z cache, nie zapisując jej. Zwraca ją, jeśli była w cache.
     pub(crate) fn remove(&mut self, page_id: u64) -> Option<Arc<Page>> {
         let slot = self.index.remove(&page_id)?;
         self.frames.get_mut(slot)?.take().map(|frame| frame.page)
     }
 
-    /// Zostawia w cache tylko strony, dla których `keep` zwraca `true`.
     pub(crate) fn retain(&mut self, keep: impl Fn(u64) -> bool) {
         let Self { frames, index, .. } = self;
         index.retain(|page_id, slot| {
@@ -146,7 +119,6 @@ impl PageCache {
         });
     }
 
-    /// Wypycha najdawniej używaną stronę, której nikt nie trzyma.
     fn evict_one<E>(
         &mut self,
         write: &mut impl FnMut(&Page) -> Result<(), E>,
@@ -229,7 +201,6 @@ mod tests {
     #[test]
     fn eviction_tie_uses_frame_order() {
         let mut cache = cache(2);
-        // Po wyczerpaniu licznika czasu wszystkie ramki mają ten sam znacznik.
         cache.tick = u64::MAX.saturating_sub(1);
         let mut write = |_: &Page| Ok::<(), ()>(());
         cache.put(page(1), false, &mut write).unwrap();
@@ -330,7 +301,6 @@ mod tests {
             .unwrap();
         assert_eq!(writes.len(), 0);
 
-        // Po udanym flushu strona jest czysta, więc wypchnięcie jej nic nie zapisuje.
         let mut evicted = Vec::new();
         let mut write = |p: &Page| {
             evicted.push(p.page_id);

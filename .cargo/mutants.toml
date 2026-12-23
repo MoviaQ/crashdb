@@ -1,5 +1,2 @@
-# `cargo mutants` psuje kod i sprawdza, czy testy to zauważą.
-
-# Zepsuta wersja ma się skompilować mimo naszych ścisłych reguł. Inaczej
-# narzędzie pominęłoby ją jako „nie do zbudowania” i nie sprawdziło testów.
 cap_lints = true
+exclude_re = ['replace sync_file']

@@ -1,5 +1,3 @@
-"""Testy `check_repo.py` na małych, tymczasowych repozytoriach."""
-
 import subprocess
 import tempfile
 import unittest

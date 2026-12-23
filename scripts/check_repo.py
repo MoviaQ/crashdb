@@ -1,5 +1,3 @@
-"""Sprawdza spójność repozytorium, której nie widzi kompilator."""
-
 import re
 import subprocess
 import sys
@@ -13,7 +11,6 @@ IGNORE = re.compile(r"#\s*\[\s*(?:cfg_attr\s*\([^\]]*?,\s*)?ignore\s*[\]=,)]")
 
 
 def tracked(root: Path, pattern: str) -> list[Path]:
-    """Pliki z gita, także nowe i jeszcze niedodane."""
     out = subprocess.run(
         ["git", "ls-files", "-z", "-co", "--exclude-standard", "--", pattern],
         cwd=root, check=True, capture_output=True, text=True,
@@ -22,12 +19,10 @@ def tracked(root: Path, pattern: str) -> list[Path]:
 
 
 def prose(path: Path) -> str:
-    """Markdown bez bloków kodu."""
     return re.sub(r"^(```|~~~).*?^\1", "", path.read_text(), flags=re.M | re.S)
 
 
 def anchors(path: Path) -> set[str]:
-    """Kotwice nagłówków tak, jak tworzy je GitHub."""
     seen: Counter[str] = Counter()
     result = set()
     for heading in re.findall(r"^#+ +(.*?)\s*$", prose(path), re.M):
@@ -55,19 +50,16 @@ def check_links(root: Path) -> list[str]:
 
 
 def check_board(root: Path) -> list[str]:
-    """Każda karta ma dokładnie jedno miejsce na tablicy."""
     rows = re.findall(r"^\s*\|[^|\n]*?\b(CD-\d+)\b[^|\n]*\|", (root / "KANBAN.md").read_text(), re.M)
     cards = re.findall(r"^##\s+(CD-\d+)\b", (root / "docs/tasks.md").read_text(), re.M)
     errors = [f"KANBAN.md: {i} występuje {n} razy" for i, n in Counter(rows).items() if n > 1]
     errors += [f"docs/tasks.md: karta {i} powtórzona" for i, n in Counter(cards).items() if n > 1]
     errors += [f"KANBAN.md: brak zadania {i}, które ma kartę" for i in sorted(set(cards) - set(rows))]
-    # CD-000 to zamknięty etap planowania, bez karty.
     errors += [f"docs/tasks.md: brak karty {i}" for i in sorted(set(rows) - set(cards) - {"CD-000"})]
     return errors
 
 
 def check_crates(root: Path) -> list[str]:
-    """Pakiet bez wspólnych reguł omijałby cały clippy."""
     errors = []
     for manifest in tracked(root, "*Cargo.toml"):
         data = tomllib.loads(manifest.read_text())

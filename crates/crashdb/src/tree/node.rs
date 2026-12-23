@@ -1,25 +1,3 @@
-//! Układ wpisów w treści strony drzewa (decyzja 0013).
-//!
-//! Pozycje są liczone od początku treści strony (`PAGE_BODY_SIZE` = 4060 B),
-//! liczby są w kolejności little-endian, a `n` to `entry_count` z nagłówka
-//! strony. Kolejno leżą:
-//!
-//! - długość wspólnego początku kluczy (`u8`) i sam wspólny początek
-//! - `n` opisów wpisów: pozycja końca wpisu (`u16`), a w liściu także długość
-//!   reszty klucza (`u8`)
-//! - `n` wpisów w kolejności kluczy: reszta klucza i dane
-//! - zera do końca strony
-//!
-//! Wpis zaczyna się tam, gdzie kończy się poprzedni, a pierwszy zaraz za opisami.
-//! Klucze na stronie rosną ściśle, w porządku bajtów. Wspólny początek jest
-//! najdłuższy możliwy, więc te same wpisy dają zawsze te same bajty.
-//!
-//! - W liściu dane to wartość.
-//! - Na stronie wewnętrznej dane to numer strony potomka (`u64`), a klucz to
-//!   dolna granica kluczy w tym potomku. Pierwszy klucz nie jest zapisywany i nie
-//!   liczy się do wspólnego początku, bo dolną granicę pierwszego potomka zna już
-//!   strona wyżej.
-
 use std::cmp::Ordering;
 use std::num::NonZeroUsize;
 use std::ops::Range;
@@ -27,20 +5,14 @@ use std::ops::Range;
 use super::TreeError;
 use crate::format::{PAGE_BODY_SIZE, Page, PageType};
 
-/// Rozmiar numeru potomka na stronie wewnętrznej.
 const CHILD_ID_SIZE: usize = 8;
 
-/// Klucz i dane wpisu. Klucz jest kopią, bo na stronie leży w dwóch kawałkach.
 pub(crate) type Entry<'a> = (Vec<u8>, &'a [u8]);
 
-/// Rozmiar opisu wpisu w liściu.
 const LEAF_SLOT_SIZE: usize = 3;
 
-/// Rozmiar opisu wpisu na stronie wewnętrznej.
 const INTERNAL_SLOT_SIZE: usize = 2;
 
-/// Więcej wpisów nie zmieści się na żadnej stronie. Wpis strony wewnętrznej ma
-/// zawsze numer potomka, więc jest większy od najmniejszego wpisu liścia.
 const MAX_ENTRIES: usize = PAGE_BODY_SIZE / LEAF_SLOT_SIZE;
 
 fn slot_size(page_type: PageType) -> usize {
@@ -50,7 +22,6 @@ fn slot_size(page_type: PageType) -> usize {
     }
 }
 
-/// Odczyt wpisów ze strony. Zepsuta strona daje błąd, nigdy nie wywraca programu.
 #[derive(Clone, Copy)]
 pub(crate) struct Node<'a> {
     page: &'a Page,
@@ -86,7 +57,6 @@ impl<'a> Node<'a> {
         (0..self.len()?).map(|index| self.entry(index)).collect()
     }
 
-    /// Numer strony potomka na stronie wewnętrznej.
     pub(crate) fn child(self, index: usize) -> Result<u64, TreeError> {
         let (_, data) = self.cell(index)?;
         match data.as_array() {
@@ -95,10 +65,6 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// Liczba początkowych wpisów, których porównanie z `key` spełnia warunek
-    /// (wyszukiwanie binarne; warunek to `is_lt` albo `is_le`).
-    ///
-    /// Pierwszy wpis strony wewnętrznej nie ma klucza i liczy się zawsze.
     pub(crate) fn count_while(
         self,
         key: &[u8],
@@ -108,8 +74,6 @@ impl<'a> Node<'a> {
         let mut unknown = usize::from(self.has_unstored_key(0)).min(len)..len;
         let prefix = self.prefix()?;
         let Some(wanted) = key.strip_prefix(prefix) else {
-            // Klucz różni się już we wspólnym początku, więc leży przed
-            // wszystkimi wpisami albo za nimi.
             let all = matches(prefix.cmp(key));
             return Ok(if all { len } else { unknown.start });
         };
@@ -123,8 +87,6 @@ impl<'a> Node<'a> {
         Ok(unknown.start)
     }
 
-    /// Porównuje stronę ze zbudowaną drugi raz z tych samych wpisów. Typ i liczba
-    /// wpisów są wtedy takie same, a generacja nie zależy od wpisów.
     pub(crate) fn matches_rebuilt(self, rebuilt: &Page) -> bool {
         self.page.page_id == rebuilt.page_id && self.page.body == rebuilt.body
     }
@@ -147,7 +109,6 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// Reszta klucza i dane wpisu.
     fn cell(self, index: usize) -> Result<(&'a [u8], &'a [u8]), TreeError> {
         self.read_cell(index)
             .ok_or_else(|| self.corrupt("wpis wykracza poza stronę"))
@@ -183,19 +144,16 @@ impl<'a> Node<'a> {
     }
 }
 
-/// Wspólny początek dwóch kluczy.
 fn common_prefix<'k>(a: &'k [u8], b: &[u8]) -> &'k [u8] {
     let len = a.iter().zip(b).take_while(|(a, b)| a == b).count();
     a.split_at(len).0
 }
 
-/// Najkrótszy klucz większy od `left` i nie większy od `right`, gdy `left < right`.
 pub(crate) fn shortest_separator(left: &[u8], right: &[u8]) -> Vec<u8> {
     let len = common_prefix(left, right).len().saturating_add(1);
     right.iter().take(len).copied().collect()
 }
 
-/// Wspólny początek wszystkich kluczy. Są posortowane, więc wystarczą skrajne.
 fn shared_prefix<'e>(entries: &'e [Entry<'_>]) -> &'e [u8] {
     match entries {
         [] => &[],
@@ -204,14 +162,10 @@ fn shared_prefix<'e>(entries: &'e [Entry<'_>]) -> &'e [u8] {
     }
 }
 
-/// Układ wpisów na stronie. Z niego wynika i rozmiar, i zapis strony, więc
-/// decyzja o podziale nie może się rozjechać z tym, co trafi na stronę.
 struct Layout<'e, 'a> {
-    /// Wpisy bez zapisanego klucza: na stronie wewnętrznej pierwszy.
     unstored: &'e [Entry<'a>],
     stored: &'e [Entry<'a>],
     prefix: &'e [u8],
-    /// Pozycja pierwszego wpisu, zaraz za opisami.
     cells_start: usize,
 }
 
@@ -231,8 +185,6 @@ impl<'e, 'a> Layout<'e, 'a> {
         }
     }
 
-    /// Reszta klucza i dane każdego wpisu. `None` oznacza klucz bez wspólnego
-    /// początku, czyli złą kolejność kluczy.
     fn cells(&self) -> impl Iterator<Item = Option<(&'e [u8], &'a [u8])>> {
         let prefix = self.prefix;
         let unstored = self.unstored.iter().map(|(_, data)| Some((&[][..], *data)));
@@ -244,9 +196,6 @@ impl<'e, 'a> Layout<'e, 'a> {
     }
 }
 
-/// Miejsce, które wpisy zajmą w treści strony.
-///
-/// Wpis, którego nie da się zapisać, nie liczy się tutaj; odrzuci go `build`.
 pub(crate) fn encoded_size(page_type: PageType, entries: &[Entry<'_>]) -> usize {
     let layout = Layout::new(page_type, entries);
     let cells = layout.cells().flatten();
@@ -255,9 +204,6 @@ pub(crate) fn encoded_size(page_type: PageType, entries: &[Entry<'_>]) -> usize 
     })
 }
 
-/// Buduje stronę z wpisów podanych w kolejności kluczy.
-///
-/// Na stronie wewnętrznej klucz pierwszego wpisu jest pomijany.
 pub(crate) fn build(
     page_type: PageType,
     page_id: u64,
@@ -297,8 +243,6 @@ fn write_entries(page: &mut Page, entries: &[Entry<'_>]) -> Option<()> {
     Some(())
 }
 
-/// Najmniejsza liczba wpisów po podziale: strona wewnętrzna dostaje co najmniej
-/// 2 potomków, a liść 1 wpis. Zero zapętliłoby dzielenie.
 fn min_entries(page_type: PageType) -> NonZeroUsize {
     match page_type {
         PageType::Leaf => NonZeroUsize::MIN,
@@ -310,13 +254,6 @@ fn fits(page_type: PageType, entries: &[Entry<'_>]) -> bool {
     encoded_size(page_type, entries) <= PAGE_BODY_SIZE
 }
 
-/// Rozkłada wpisy na tyle stron, ile trzeba (decyzja 0013).
-///
-/// `appended` to liczba końcowych wpisów, jeśli wszystkie zmiany są na końcu, a w
-/// przeciwnym razie 0. Gdy zajmują co najmniej pół strony, strony są zapełniane po
-/// kolei do końca. W pozostałych przypadkach wpisy są dzielone na pół.
-///
-/// Zwraca `None`, gdy jakiś wpis nie mieści się na żadnej stronie.
 pub(crate) fn divide<'e, 'a>(
     page_type: PageType,
     entries: &'e [Entry<'a>],
@@ -342,7 +279,6 @@ pub(crate) fn divide<'e, 'a>(
     Some(parts)
 }
 
-/// Zapełnia strony po kolei. Ostatnia dostaje resztę.
 fn fill<'e, 'a>(page_type: PageType, mut entries: &'e [Entry<'a>]) -> Option<Vec<&'e [Entry<'a>]>> {
     let min_len = min_entries(page_type).get();
     let mut parts = Vec::new();
@@ -366,8 +302,6 @@ fn fill<'e, 'a>(page_type: PageType, mut entries: &'e [Entry<'a>]) -> Option<Vec
     Some(parts)
 }
 
-/// Pierwsza liczba z zakresu, która spełnia warunek, albo koniec zakresu
-/// (wyszukiwanie binarne; za spełniającą warunek wszystkie też go spełniają).
 fn first_where(mut unknown: Range<usize>, matches: impl Fn(usize) -> bool) -> usize {
     while let Some(middle) = unknown.clone().nth(unknown.len() / 2) {
         if matches(middle) {
@@ -379,12 +313,6 @@ fn first_where(mut unknown: Range<usize>, matches: impl Fn(usize) -> bool) -> us
     unknown.start
 }
 
-/// Dzieli wpisy przepełnionej strony na dwie części o zbliżonym rozmiarze.
-///
-/// Wybiera podział, przy którym większa część jest najmniejsza. Po dodaniu jednego
-/// wpisu do pełnej strony obie części zawsze się mieszczą (decyzja 0013).
-///
-/// Zwraca `None`, gdy wpisów jest za mało na dwie strony.
 fn split_in_half<'e, 'a>(
     page_type: PageType,
     entries: &'e [Entry<'a>],
@@ -401,8 +329,6 @@ fn split_in_half<'e, 'a>(
             encoded_size(page_type, right),
         )
     };
-    // Z każdym wpisem lewa część rośnie, a prawa maleje. Najlepszy podział leży
-    // więc tam, gdzie się zrównują, albo tuż przed tym miejscem.
     let balanced = first_where(min_len..last, |left_len| {
         let (left, right) = sizes(left_len);
         left >= right
@@ -433,7 +359,6 @@ pub(crate) mod tests {
         TreeError::CorruptPage { page_id, reason }
     }
 
-    /// Buduje stronę, porównuje jej początek z oczekiwanymi bajtami i odczytuje.
     fn assert_layout(page_type: PageType, entries: &[Entry<'_>], expected: &[u8]) {
         let page = build(page_type, 7, entries).unwrap();
         assert_eq!(page.page_id, 7);
@@ -490,7 +415,6 @@ pub(crate) mod tests {
 
     #[test]
     fn keys_out_of_order_are_not_written() {
-        // Skrajne klucze mają wspólny początek, którego środkowy nie ma.
         let entries = owned(&[(b"ab", b""), (b"x", b""), (b"ac", b"")]);
         assert_eq!(
             build(PageType::Leaf, 1, &entries).unwrap_err(),
@@ -521,7 +445,6 @@ pub(crate) mod tests {
             b"", b"a", b"ko", b"kot", b"kot/", b"kot/a", b"kot/aa", b"kot/b", b"z",
         ];
         for page_type in [PageType::Leaf, PageType::Internal] {
-            // Pierwszy wpis strony wewnętrznej nie ma klucza.
             let skipped = usize::from(page_type == PageType::Internal);
             let mut entries = owned(&[(b"", CHILD)]);
             entries.truncate(skipped);
@@ -606,12 +529,10 @@ pub(crate) mod tests {
 
     #[test]
     fn appended_entries_fill_pages_to_the_end() {
-        // 3 B opisu, 1 B klucza i 1001 B wartości: na stronie mieszczą się 4 wpisy.
         let keys: Vec<_> = (0..10).map(|i| vec![i]).collect();
         let entries: Vec<Entry<'_>> = keys.iter().map(|k| (k.clone(), &[0; 1001][..])).collect();
         assert_eq!(part_lens(PageType::Leaf, &entries, 10), [4, 4, 2]);
         assert_eq!(part_lens(PageType::Leaf, &entries, 3), [4, 4, 2]);
-        // Dwa dopisane wpisy zajmują mniej niż pół strony.
         assert_eq!(part_lens(PageType::Leaf, &entries, 2), [2, 3, 2, 3]);
         assert_eq!(part_lens(PageType::Leaf, &entries, 0), [2, 3, 2, 3]);
         assert_eq!(part_lens(PageType::Leaf, &entries[..4], 0), [4]);
@@ -620,7 +541,6 @@ pub(crate) mod tests {
     #[test]
     fn appending_exactly_half_a_page_fills_pages() {
         let half = PAGE_BODY_SIZE / 2;
-        // Dopisany wpis to 1 B długości początku, 3 B opisu, 1 B klucza i wartość.
         for (value_len, expected) in [(half - 5, [7, 1]), (half - 6, [5, 3])] {
             let value = vec![0; value_len];
             let small = [0; 505];
@@ -634,7 +554,6 @@ pub(crate) mod tests {
     fn filling_never_leaves_an_internal_page_with_one_child() {
         let keys: Vec<_> = (0..200_u8).map(|i| vec![i; MAX_KEY_LEN]).collect();
         let entries: Vec<Entry<'_>> = keys.iter().map(|key| (key.clone(), CHILD)).collect();
-        // Pierwszy wpis nie ma klucza: 1 + 10 + 29 * 138 = 4013 B.
         assert_eq!(part_lens(PageType::Internal, &entries[..60], 60), [30, 30]);
         assert_eq!(
             part_lens(PageType::Internal, &entries[..61], 61),
@@ -667,7 +586,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Dodaje wpis do pełnej strony i sprawdza, że obie części się mieszczą.
     fn assert_splits(page_type: PageType, full: &[Entry<'_>], new: Entry<'_>) {
         assert!(encoded_size(page_type, full) <= PAGE_BODY_SIZE);
         let mut entries = full.to_vec();
@@ -743,7 +661,6 @@ pub(crate) mod tests {
         page.body[1..3].copy_from_slice(&u16::MAX.to_le_bytes());
         assert_eq!(Node::new(&page).entry(0).unwrap_err(), outside);
 
-        // Koniec wpisu przed jego początkiem i reszta klucza dłuższa niż wpis.
         page.body[1..4].copy_from_slice(&[3, 0, 0]);
         assert_eq!(Node::new(&page).entry(0).unwrap_err(), outside);
         page.body[1..4].copy_from_slice(&[5, 0, 2]);
