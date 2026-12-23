@@ -21,20 +21,37 @@ fn cleanup(dir: &std::path::Path) {
     drop(std::fs::remove_dir_all(dir));
 }
 
-#[expect(clippy::unwrap_used, reason = "test helper: scan must succeed")]
+#[expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test helper: scan must succeed"
+)]
 fn scan_prefix(dir: &std::path::Path, prefix: &str) -> BTreeMap<String, String> {
     let request = format!(r#"{{"scan":{{"from":"{prefix}"}}}}"#);
     let output = cli().arg(dir).arg(&request).output().unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
     let value: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        value.get("ok").and_then(Value::as_bool),
+        Some(true),
+        "scan returned ok=false: {stdout}"
+    );
+    let items = value
+        .get("items")
+        .and_then(Value::as_array)
+        .expect("scan response missing items array");
     let mut map = BTreeMap::new();
-    if let Some(items) = value.get("items").and_then(Value::as_array) {
-        for item in items {
-            let key = item.get("key").and_then(Value::as_str).unwrap_or("");
-            let val = item.get("value").and_then(Value::as_str).unwrap_or("");
-            drop(map.insert(key.to_owned(), val.to_owned()));
-        }
+    for item in items {
+        let key = item
+            .get("key")
+            .and_then(Value::as_str)
+            .expect("item missing key");
+        let val = item
+            .get("value")
+            .and_then(Value::as_str)
+            .expect("item missing value");
+        drop(map.insert(key.to_owned(), val.to_owned()));
     }
     map
 }
@@ -42,7 +59,7 @@ fn scan_prefix(dir: &std::path::Path, prefix: &str) -> BTreeMap<String, String> 
 fn make_large_transaction(iter: u64, changes: usize) -> String {
     let mut parts = Vec::new();
     for j in 0..changes {
-        let key = format!("tx{iter}/key{j:03}");
+        let key = format!("tx{iter:03}/key{j:03}");
         let value = "x".repeat(500);
         parts.push(format!(r#"{{"put":"{key}","value":"{value}"}}"#));
     }
@@ -62,6 +79,7 @@ fn kill_during_write_never_leaves_partial_state() {
     let changes_per_tx = 20;
     let mut fully_present = 0;
     let mut fully_absent = 0;
+    let mut actual_kills = 0;
 
     for i in 0..15_u64 {
         let request = make_large_transaction(i, changes_per_tx);
@@ -75,17 +93,19 @@ fn kill_during_write_never_leaves_partial_state() {
             .spawn()
             .unwrap();
 
-        let delay = Duration::from_millis(5 + (i % 30));
+        let delay = Duration::from_millis(20 + (i % 40));
         std::thread::sleep(delay);
 
         let alive_before_kill = child.try_wait().unwrap().is_none();
         if alive_before_kill {
-            drop(child.kill());
+            let kill_result = child.kill();
+            assert!(kill_result.is_ok(), "kill failed at iteration {i}");
+            actual_kills += 1;
         }
         drop(child.wait());
         let elapsed = start.elapsed();
 
-        let prefix = format!("tx{i}/");
+        let prefix = format!("tx{i:03}/");
         let state = scan_prefix(&dir, &prefix);
         let tx_keys_present = state.len();
 
@@ -113,8 +133,11 @@ fn kill_during_write_never_leaves_partial_state() {
     }
 
     eprintln!(
-        "Kill test: 15 kills, {fully_present} fully present, {fully_absent} fully absent, 0 partial states"
+        "Kill test: {actual_kills} actual kills, {fully_present} fully present, {fully_absent} fully absent, 0 partial states"
     );
+    assert!(actual_kills > 0, "No process was ever killed alive");
+    assert!(fully_present > 0, "No transaction was ever fully present");
+    assert!(fully_absent > 0, "No transaction was ever fully absent");
 
     cleanup(&dir);
 }
@@ -126,6 +149,7 @@ fn confirmed_transactions_survive_kills() {
     assert!(output.status.success());
 
     let mut model: BTreeMap<String, String> = BTreeMap::new();
+    let mut actual_kills = 0;
 
     for i in 0..10_u64 {
         let key = format!("confirmed/{i:03}");
@@ -148,10 +172,12 @@ fn confirmed_transactions_survive_kills() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        std::thread::sleep(Duration::from_millis(10 + (i % 20)));
+        std::thread::sleep(Duration::from_millis(25 + (i % 30)));
         let alive = child.try_wait().unwrap().is_none();
         if alive {
-            drop(child.kill());
+            let kill_result = child.kill();
+            assert!(kill_result.is_ok(), "kill failed at iteration {i}");
+            actual_kills += 1;
         }
         drop(child.wait());
 
@@ -165,7 +191,10 @@ fn confirmed_transactions_survive_kills() {
         }
     }
 
-    eprintln!("Confirmed transactions survive kills: 10/10");
+    eprintln!(
+        "Confirmed transactions survive kills: {actual_kills} actual kills, 10/10 model entries verified"
+    );
+    assert!(actual_kills > 0, "No write process was ever killed alive");
 
     cleanup(&dir);
 }
