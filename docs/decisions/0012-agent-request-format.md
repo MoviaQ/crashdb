@@ -19,9 +19,9 @@ a request looks like, or which language names and messages use.
 ### Language
 
 The project is international, so everything in it is in English: names, keys,
-messages, code comments and documentation. History keys are `_history/…`
-(replaces `_historia/…` in decision 0006). Existing Polish text is translated in
-CD-030.
+messages, code comments and documentation. The internal working board
+`KANBAN.md` stays in Polish. History keys are `_history/…` (replaces
+`_historia/…` in decision 0006). Existing Polish text is translated in CD-030.
 
 ### Requests
 

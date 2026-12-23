@@ -26,7 +26,7 @@ fn rec(lsn: u64, tx_id: u64, body: RecordBody) -> Record {
 
 #[expect(
     clippy::unwrap_used,
-    reason = "pomocnik testów; rekordy w testach mieszczą się w limitach"
+    reason = "test helper; records in tests fit within limits"
 )]
 fn encode_at(record: &Record, offset: usize) -> Vec<u8> {
     record
@@ -170,7 +170,7 @@ fn every_error_variant_has_an_explanation() {
     ];
     for error in errors {
         let message = error.to_string();
-        assert!(!message.is_empty(), "brak komunikatu dla {error:?}");
+        assert!(!message.is_empty(), "missing message for {error:?}");
     }
 }
 
@@ -178,7 +178,7 @@ fn every_error_variant_has_an_explanation() {
 fn all_record_types_round_trip() {
     let bodies = [
         RecordBody::Begin {
-            goal: "obniżka świąteczna".to_owned(),
+            goal: "holiday discount".to_owned(),
             confirmed_through: 41,
         },
         RecordBody::Begin {
@@ -186,15 +186,15 @@ fn all_record_types_round_trip() {
             confirmed_through: 0,
         },
         RecordBody::Put {
-            key: b"klient/1".to_vec(),
-            value: b"{\"cena\":69}".to_vec(),
+            key: b"client/1".to_vec(),
+            value: b"{\"price\":69}".to_vec(),
         },
         RecordBody::Put {
             key: Vec::new(),
             value: Vec::new(),
         },
         RecordBody::Delete {
-            key: b"klient/1".to_vec(),
+            key: b"client/1".to_vec(),
         },
         RecordBody::Commit {
             commit_time: 1_700_000_000,
@@ -349,7 +349,7 @@ fn every_single_bit_flip_is_detected() {
             1,
             1,
             RecordBody::Begin {
-                goal: "cel".to_owned(),
+                goal: "goal".to_owned(),
                 confirmed_through: 5,
             },
         ),
@@ -357,7 +357,7 @@ fn every_single_bit_flip_is_detected() {
             2,
             1,
             RecordBody::Put {
-                key: b"klucz".to_vec(),
+                key: b"key".to_vec(),
                 value: vec![7; 20],
             },
         ),
@@ -365,7 +365,7 @@ fn every_single_bit_flip_is_detected() {
             3,
             1,
             RecordBody::Delete {
-                key: b"klucz".to_vec(),
+                key: b"key".to_vec(),
             },
         ),
         rec(
@@ -383,12 +383,12 @@ fn every_single_bit_flip_is_detected() {
             for bit in 0..8_u8 {
                 let mut damaged = encoded.clone();
                 damaged[position] ^= 1 << bit;
-                let _error = decode_record(&damaged, 100, &wal_id())
-                    .expect_err("flip bitu musi zostać wykryty");
+                let _error =
+                    decode_record(&damaged, 100, &wal_id()).expect_err("bit flip must be detected");
             }
         }
         let _wrong_offset = decode_record(&encoded, 101, &wal_id())
-            .expect_err("rekord z innej pozycji musi zostać odrzucony");
+            .expect_err("a record from another position must be rejected");
         let body_end = encoded.len().checked_sub(CHECKSUM_LEN).unwrap();
         assert_eq!(
             decode_record(&encoded, 100, &[0; WAL_ID_LEN]),
@@ -646,7 +646,7 @@ fn sample_journal() -> (Vec<Record>, Vec<u8>, Vec<usize>, Vec<usize>) {
             1,
             1,
             RecordBody::Begin {
-                goal: "pierwsza".to_owned(),
+                goal: "first".to_owned(),
                 confirmed_through: 0,
             },
         ),
@@ -654,8 +654,8 @@ fn sample_journal() -> (Vec<Record>, Vec<u8>, Vec<usize>, Vec<usize>) {
             2,
             1,
             RecordBody::Put {
-                key: b"klient/1".to_vec(),
-                value: b"cena=69".to_vec(),
+                key: b"client/1".to_vec(),
+                value: b"price=69".to_vec(),
             },
         ),
         rec(
@@ -670,7 +670,7 @@ fn sample_journal() -> (Vec<Record>, Vec<u8>, Vec<usize>, Vec<usize>) {
             4,
             2,
             RecordBody::Begin {
-                goal: "druga".to_owned(),
+                goal: "second".to_owned(),
                 confirmed_through: 42,
             },
         ),
@@ -678,7 +678,7 @@ fn sample_journal() -> (Vec<Record>, Vec<u8>, Vec<usize>, Vec<usize>) {
             5,
             2,
             RecordBody::Delete {
-                key: b"klient/1".to_vec(),
+                key: b"client/1".to_vec(),
             },
         ),
         rec(
@@ -719,20 +719,20 @@ fn truncating_at_every_byte_never_yields_a_false_record() {
         assert_eq!(
             read.records,
             records[..complete],
-            "cięcie {cut} dało zły zestaw rekordów"
+            "cut {cut} gave the wrong set of records"
         );
         assert!(
             read.after_damage.is_empty(),
-            "cięcie {cut} znalazło rekord za uszkodzeniem"
+            "cut {cut} found a record after damage"
         );
         if ends.contains(&cut) || cut == 0 {
-            assert_eq!(read.damaged, None, "cięcie {cut} powinno być czyste");
+            assert_eq!(read.damaged, None, "cut {cut} should be clean");
         } else {
             let damaged = read
                 .damaged
                 .as_ref()
-                .expect("cięcie w rekordzie to uszkodzenie");
-            assert_eq!(damaged.offset, off(starts[complete]), "cięcie {cut}");
+                .expect("cut inside a record is damage");
+            assert_eq!(damaged.offset, off(starts[complete]), "cut {cut}");
         }
     }
 }
@@ -846,7 +846,7 @@ fn old_lsn_after_damage_is_not_treated_as_recovered() {
         1,
         1,
         RecordBody::Begin {
-            goal: "podrobiony".to_owned(),
+            goal: "forged".to_owned(),
             confirmed_through: 777,
         },
     );
@@ -891,7 +891,7 @@ fn record_hidden_in_a_value_is_not_recognized() {
         99,
         99,
         RecordBody::Begin {
-            goal: "podrobiony".to_owned(),
+            goal: "forged".to_owned(),
             confirmed_through: 999,
         },
     );
@@ -902,7 +902,7 @@ fn record_hidden_in_a_value_is_not_recognized() {
             1,
             1,
             RecordBody::Begin {
-                goal: "prawdziwy".to_owned(),
+                goal: "real".to_owned(),
                 confirmed_through: 7,
             },
         ),
@@ -910,7 +910,7 @@ fn record_hidden_in_a_value_is_not_recognized() {
             2,
             1,
             RecordBody::Put {
-                key: b"klucz".to_vec(),
+                key: b"key".to_vec(),
                 value: hidden.clone(),
             },
         ),
@@ -942,13 +942,13 @@ fn record_hidden_in_a_value_is_not_recognized() {
     assert_eq!(read.after_damage[0].record, put);
     assert_eq!(read.max_confirmed_through(), 0);
 
-    let key = b"klucz".to_vec();
+    let key = b"key".to_vec();
     let value_offset = put_offset + off(HEADER_SIZE + 4 + key.len());
     let planted = rec(
         99,
         99,
         RecordBody::Begin {
-            goal: "podrobiony".to_owned(),
+            goal: "forged".to_owned(),
             confirmed_through: 999,
         },
     )
@@ -977,7 +977,7 @@ fn hidden_record_does_not_match_at_another_position() {
         50,
         50,
         RecordBody::Begin {
-            goal: "ukryty".to_owned(),
+            goal: "hidden".to_owned(),
             confirmed_through: 500,
         },
     );

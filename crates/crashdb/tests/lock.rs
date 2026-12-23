@@ -70,7 +70,7 @@ fn sim_store_rejects_second_open_and_create_without_io_writes() {
     let ops_before_open = disk.operations().unwrap();
     let open_err = Store::open(&disk).unwrap_err();
     assert!(matches!(open_err, StoreError::AlreadyOpen));
-    assert_eq!(open_err.to_string(), "baza jest już otwarta");
+    assert_eq!(open_err.to_string(), "the database is already open");
     assert_eq!(disk.operations().unwrap() - ops_before_open, 2);
 
     let ops_before_create = disk.operations().unwrap();
@@ -114,7 +114,7 @@ fn sim_store_releases_lock_after_crash_and_propagates_lock_error() {
         .inject(next_op, Fault::Error(ErrorKind::PermissionDenied))
         .unwrap();
     let Err(StoreError::Io(err)) = Store::open(&restarted) else {
-        panic!("oczekiwano błędu IO z try_lock");
+        panic!("expected an IO error from try_lock");
     };
     assert_eq!(err.kind(), ErrorKind::PermissionDenied);
 
@@ -123,7 +123,7 @@ fn sim_store_releases_lock_after_crash_and_propagates_lock_error() {
         .inject(2, Fault::Error(ErrorKind::PermissionDenied))
         .unwrap();
     let Err(StoreError::Io(err)) = Store::create(&fresh, Settings::default(), NO_LOG) else {
-        panic!("oczekiwano błędu IO z try_lock przy create");
+        panic!("expected an IO error from try_lock during create");
     };
     assert_eq!(err.kind(), ErrorKind::PermissionDenied);
 }

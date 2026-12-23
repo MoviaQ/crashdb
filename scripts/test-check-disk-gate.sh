@@ -57,7 +57,7 @@ use std::/*x*/fs as q;
 let _ = q::read("x");
 RS
 check fail "line-comment-between-tokens" <<'RS'
-use std:: // komentarz
+use std:: // comment
     fs as q;
 RS
 check fail "string-with-slashes-before-split-tokens" <<'RS'
@@ -97,7 +97,7 @@ let r = r#"//"#; let _ = std ::
 RS
 
 mkdir -p "$TMP/fail-file-name-with-space"
-printf 'use std::fs::File;\n' > "$TMP/fail-file-name-with-space/plik ze spacją.rs"
+printf 'use std::fs::File;\n' > "$TMP/fail-file-name-with-space/file with space.rs"
 ! sh "$GATE" "$TMP/fail-file-name-with-space" >/dev/null 2>&1 || { echo "FAIL (expected fail): file-name-with-space" >&2; exit 1; }
 
 printf '%s\n' 'use std::fs::File;' | check fail "direct-std-fs"
@@ -115,4 +115,4 @@ use std::{
 };
 RS
 
-echo "OK: wszystkie testy scripts/check-disk-gate.sh przeszły."
+echo "OK: all scripts/check-disk-gate.sh tests passed."

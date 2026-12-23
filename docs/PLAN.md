@@ -1,60 +1,81 @@
-# Plan MVP: baza danych, którą możesz zabić w połowie zapisu
+# MVP plan: a database you can kill in the middle of a write
 
-Szczegóły działania i gwarancje: [dokument projektu](PROJEKT.md).
+How it works and its guarantees: [project document](PROJEKT.md).
 
-## Wizja
+## Vision
 
-Zbudować od zera mały silnik bazy klucz–wartość z wizualizatorem wnętrza.
-Demo ma jedną obietnicę: **zatwierdzone dane przetrwają ubicie procesu w dowolnym momencie, a niedokończona transakcja zniknie bez uszkodzenia bazy.**
+Build from scratch a small key–value database engine with a visualizer for its
+internals. The demo makes one promise: **committed data survives killing the
+process at any moment, and an unfinished transaction disappears without damaging
+the database.**
 
-To nie jest klon PostgreSQL ani SQLite. To jest projekt systemowy pokazujący strony dyskowe, drzewo B+, dziennik WAL, transakcje, odzyskiwanie po awarii i testowanie poprawności.
+This is not a PostgreSQL or SQLite clone. It is a systems project showing disk
+pages, a B+ tree, a WAL journal, transactions, crash recovery and correctness
+testing.
 
-## Rekomendowany stack MVP
+## Recommended MVP stack
 
-- **Rdzeń: Rust** ([decyzja 0001](decisions/0001-rust-zamiast-go.md)) — surowy kompilator działa jak dodatkowy recenzent kodu pisanego przez AI.
-- **Wizualizator: statyczny odtwarzacz nagranych zdarzeń** ([decyzja 0003](decisions/0003-odtwarzacz-zdarzen-zamiast-wizualizatora-na-zywo.md)) — drzewo B+, strony, cache, WAL i oś czasu odzyskiwania; GitHub Pages. React + TypeScript czy czysty JavaScript: do ustalenia.
-- **Komunikacja: plik dziennika zdarzeń** — silnik zapisuje zdarzenia, strona je odtwarza. Bez serwera; wersja na żywo możliwa później.
-- **CI: GitHub Actions** — testy jednostkowe, testy własnościowe i testy awarii.
+- **Core: Rust** ([decision 0001](decisions/0001-rust-instead-of-go.md)) — a strict
+  compiler works like an extra reviewer of code written by AI.
+- **Visualizer: a static player of recorded events** ([decision 0003](decisions/0003-event-player-instead-of-live-visualizer.md)) —
+  B+ tree, pages, cache, WAL and a recovery timeline; GitHub Pages. React +
+  TypeScript or plain JavaScript: to be decided.
+- **Communication: an event journal file** — the engine writes events, the page
+  replays them. No server; a live version is possible later.
+- **CI: GitHub Actions** — unit tests, property tests and crash tests.
 
-## Zakres MVP
+## MVP scope
 
-### W zakresie
+### In scope
 
-- Klucze i wartości jako ciągi bajtów z limitem rozmiaru: klucz do 128 B, wartość do 1 KB, transakcja do 1000 zmian ([decyzja 0009](decisions/0009-limity-rozmiaru.md)).
-- Operacje: `Put`, `Get`, `Delete`, skanowanie zakresu kluczy.
-- Dla agentów ([decyzja 0004](decisions/0004-cel-i-warunek-w-mvp.md)): **cel** transakcji zapisany w WAL i **warunek** zapisu (compare-and-set). Historia celów w bazie: ostatnie 100 000 transakcji, tylko do odczytu ([decyzja 0006](decisions/0006-historia-celow-w-bazie.md)). Ustawienie bazy „wymagaj celu” ([decyzja 0007](decisions/0007-cel-w-begin-i-ustawienie-wymagaj-celu.md)).
-- Strony o stałym rozmiarze 4 KB.
-- Drzewo B+ zapisywane na stronach.
-- Cache stron o stałej liczbie ramek, z polityką LRU lub clock.
-- Wiele otwartych transakcji, zatwierdzanych po kolei; odczyty widzą ostatni zatwierdzony stan.
-- Zatwierdzanie grupowe: jeden `fsync` dla transakcji zatwierdzanych w tym samym czasie ([decyzja 0011](decisions/0011-cel-wydajnosci-i-zatwierdzanie-grupowe.md)).
-- Dziennik WAL z sumami kontrolnymi.
-- Checkpoint zapisujący brudne strony i skracający WAL.
-- Odzyskiwanie po ubiciu procesu.
-- Dziennik zdarzeń silnika (plik).
-- Odtwarzacz: drzewo, strony, cache, WAL, transakcje i odzyskiwanie krok po kroku, odtwarzane z nagranych scenariuszy awarii.
-- Nagranie terminala jako dodatek.
-- Benchmark z SQLite i LMDB. Cel: przy wielu agentach naraz szybsze zatwierdzanie małych transakcji niż SQLite, przy tej samej trwałości ([decyzja 0011](decisions/0011-cel-wydajnosci-i-zatwierdzanie-grupowe.md)).
+- Keys and values as byte strings with size limits: key up to 128 B, value up to
+  1 KB, transaction up to 1000 changes ([decision 0009](decisions/0009-size-limits.md)).
+- Operations: `Put`, `Get`, `Delete`, scanning a key range.
+- For agents ([decision 0004](decisions/0004-goal-and-condition-in-mvp.md)):
+  **goal** stored in the WAL and a write **condition** (compare-and-set). Goal
+  history in the database: the last 100 000 transactions, read-only only
+  ([decision 0006](decisions/0006-goal-history-in-the-database.md)). A database
+  setting "require goal" ([decision 0007](decisions/0007-goal-at-begin-and-require-goal-setting.md)).
+- Fixed-size pages of 4 KB.
+- A B+ tree stored on pages.
+- A page cache with a fixed number of frames, using an LRU or clock policy.
+- Multiple open transactions, committed in order; reads see the last committed state.
+- Group commit: one `fsync` for transactions committed at the same time
+  ([decision 0011](decisions/0011-performance-goal-and-group-commit.md)).
+- A WAL journal with checksums.
+- A checkpoint that writes dirty pages and shortens the WAL.
+- Recovery after killing the process.
+- An engine event journal (a file).
+- A player: tree, pages, cache, WAL, transactions and recovery step by step,
+  replayed from recorded crash scenarios.
+- A terminal recording as an extra.
+- A benchmark against SQLite and LMDB. Goal: with many agents at once, faster
+  commits of small transactions than SQLite, at the same durability
+  ([decision 0011](decisions/0011-performance-goal-and-group-commit.md)).
 
-### Poza zakresem MVP
+### Out of MVP scope
 
-- Budżet odpowiedzi i tryb podglądu z odnogami dla agentów (wersja 2, decyzja 0004).
-- Wartości „przed → po” we wpisach historii celów (wersja 2, decyzja 0006).
-- Wizualizator połączony na żywo z działającą bazą (decyzja 0003).
-- SQL i planowanie zapytań.
-- MVCC i równoległe wykonywanie zatwierdzeń.
-- Serwer sieciowy; „wielu agentów” to w MVP wiele wątków jednego programu.
-- Replikacja, Raft i rozproszenie.
-- Kompresja, szyfrowanie i duże wartości przekraczające stronę. Wyjątek: wspólny początek kluczy zapisany raz na stronę i skrócone klucze na stronach wewnętrznych ([decyzja 0013](decisions/0013-zamrozona-strona-i-poprawki.md)).
-- Łączenie częściowo pustych węzłów B+ po usunięciach. Wpis znika od razu, a pusty liść wraca do puli wolnych stron ([decyzja 0010](decisions/0010-ustalenia-z-dokumentu-projektu.md)).
+- Response budget and preview mode with branches for agents (version 2, decision 0004).
+- "Before → after" values in goal history entries (version 2, decision 0006).
+- A visualizer connected live to a running database (decision 0003).
+- SQL and query planning.
+- MVCC and concurrent commits.
+- A network server; "many agents" in the MVP means many threads of one program.
+- Replication, Raft and distribution.
+- Compression, encryption and large values exceeding a page. Exception: the shared
+  key prefix stored once per page and shortened keys on internal pages
+  ([decision 0013](decisions/0013-frozen-page-and-amendments.md)).
+- Merging partially empty B+ tree nodes after deletions. An entry disappears
+  immediately, and an empty leaf returns to the free page pool
+  ([decision 0010](decisions/0010-findings-from-the-project-document.md)).
 
-## Architektura
+## Architecture
 
 ```text
-Odtwarzacz (strona statyczna)
-      ▲  czyta plik dziennika zdarzeń
+Player (static page)
+      ▲  reads the event journal file
       │
-Silnik Rust + CLI
+Rust engine + CLI
       │
       ├── Transaction manager
       ├── B+ tree
@@ -62,49 +83,76 @@ Silnik Rust + CLI
       ├── WAL
       └── Page file + superblock
             │
-            └── Bramka dyskowa: prawdziwy plik albo udawany dysk w testach
+            └── Disk gate: a real file or a simulated disk in tests
 ```
 
-Pliki na dysku, format rekordów, checkpoint i start po awarii opisuje wyłącznie
-[dokument projektu](PROJEKT.md).
+On-disk files, record format, checkpoint and startup after a crash are described
+only in the [project document](PROJEKT.md).
 
-## Kierunek rozwoju: baza bezpieczna dla agentów AI
+## Development direction: a database safe for AI agents
 
-Status: pomysł przyjęty 2026-12-20. Cel i warunek wchodzą do MVP, budżet i tryb podglądu do wersji 2 ([decyzja 0004](decisions/0004-cel-i-warunek-w-mvp.md)).
+Status: idea accepted on 2026-12-20. Goal and condition enter the MVP; budget and
+preview mode enter version 2 ([decision 0004](decisions/0004-goal-and-condition-in-mvp.md)).
 
-**Idea.** Agent AI jest użytkownikiem bazy z innymi potrzebami niż człowiek: myli się i zgaduje klucze, ma ograniczone okno kontekstu, ponawia operacje po przerwie i wymaga nadzoru człowieka. Zamiast SQL agent wysyła **zapytanie z intencją**: format zaprojektowany od początku pod te potrzeby.
+**Idea.** An AI agent is a database user with different needs than a human: it
+makes mistakes and guesses keys, it has a limited context window, it retries
+operations after an interruption and it needs human supervision. Instead of SQL,
+the agent sends a **request with intent**: a format designed from the start for
+these needs.
 
-Każde zapytanie agenta niesie cztery elementy:
+Each agent request carries four elements:
 
-1. **Cel**: jedno zdanie „po co” (np. „przenoszę zamówienie 42 do zrealizowanych”). Zapisywany w historii razem ze zmianą, więc później widać nie tylko co się zmieniło, ale i dlaczego. Historia obejmuje ostatnie 100 000 transakcji i jest tylko do odczytu; cel to deklaracja agenta, nie dowód ([decyzja 0006](decisions/0006-historia-celow-w-bazie.md)).
-2. **Warunek**: „zmień tylko, jeśli obecna wartość to X” (compare-and-set). Gdy agent działa na nieaktualnej wiedzy, baza odmawia zamiast nadpisać.
-3. **Budżet**: limit rozmiaru odpowiedzi dopasowany do okna kontekstu agenta. Większe wyniki przychodzą porcjami.
-4. **Tryb podglądu**: zmiany trafiają najpierw na odnogę agenta (jak gałąź w gicie). Baza pokazuje różnicę „przed → po”, a człowiek lub reguła zatwierdza scalenie albo odrzuca całość.
+1. **Goal**: a single sentence "why" (for example "move order 42 to completed").
+   Stored in history together with the change, so later one sees not only what
+   changed but also why. History covers the last 100 000 transactions and is
+   read-only; the goal is an agent's declaration, not proof
+   ([decision 0006](decisions/0006-goal-history-in-the-database.md)).
+2. **Condition**: "change only if the current value is X" (compare-and-set). When
+   the agent acts on stale knowledge, the database refuses instead of overwriting.
+3. **Budget**: a limit on response size matched to the agent's context window.
+   Larger results arrive in chunks.
+4. **Preview mode**: changes first go to an agent branch (like a git branch). The
+   database shows the "before → after" difference, and a human or rule approves
+   merging or rejects the whole thing.
 
-Odpowiedzi bazy wyjaśniają błędy i podpowiadają, zamiast zwracać samo „nie znaleziono” (np. „klucza `zamowienie/042` nie ma; podobne: `zamowienia/042`”).
+Database answers explain errors and offer hints, instead of returning only "not
+found" (for example "there is no key `order/042`; similar: `orders/042`").
 
-**Powiązanie z resztą planu.** Odnogi i cofanie w czasie są tanie przy zapisie stron copy-on-write (stare wersje stron zostają na dysku), który przyjęła [decyzja 0005](decisions/0005-zapis-stron-copy-on-write.md).
+**Connection to the rest of the plan.** Branches and time travel are cheap with
+copy-on-write page writes (old page versions stay on disk), which
+[decision 0005](decisions/0005-copy-on-write-page-writes.md) adopted.
 
-**Uczciwie o nowości.** Pojedyncze elementy istnieją (odnogi baz: Dolt, Neon; warunkowy zapis: compare-and-set). Nowe jest złożenie ich w jeden format zaprojektowany dla agenta jako użytkownika.
+**Honest about novelty.** Individual elements exist (database branches: Dolt, Neon;
+conditional writes: compare-and-set). What is new is combining them into one
+format designed for an agent as a user.
 
-## Kamienie milowe
+## Milestones
 
-Zadania i ich status: [KANBAN.md](../KANBAN.md).
+Tasks and their status: [KANBAN.md](../KANBAN.md).
 
-0. **Specyfikacja i testy modelu** (3–5 h) — formaty, punkty awarii, model referencyjny na mapie. Gotowe, gdy wiadomo, które dane przetrwają każdą awarię.
-1. **Bramka dyskowa, udawany dysk, strony i drzewo B+** (16–26 h) — udawany dysk z awariami gotowy przed drzewem; 100 tys. losowych kluczy przetrwa zamknięcie i ponowne otwarcie, skanowanie zakresu poprawne; usuwanie wpisów i pustych liści działa.
-2. **Cache stron** (8–12 h) — przy małym cache'u widać wypieranie, wyniki poprawne.
-3. **WAL i transakcje** (10–16 h) — zatwierdzona transakcja przetrwa restart, wycofana lub niedokończona nie zmienia danych.
-4. **Ubijanie i odzyskiwanie** (8–14 h) — co najmniej 1 000 losowych scenariuszy awarii kończy się poprawnym stanem; celowo zepsuty silnik zostaje wykryty.
-5. **Benchmark i zatwierdzanie grupowe** (6–10 h + grupowanie) — najpierw pomiar, potem grupowanie, potem ponowny pomiar i te same testy awarii.
-6. **Wizualizator i opakowanie portfolio** (6–10 h + wizualizator) — jedna komenda, GIF, README, zielone CI.
+0. **Specification and model tests** (3–5 h) — formats, crash points, a reference
+   model on a map. Done when it is known which data survives every crash.
+1. **Disk gate, simulated disk, pages and B+ tree** (16–26 h) — a simulated disk
+   with crashes ready before the tree; 100 thousand random keys survive closing
+   and reopening, range scan is correct; deleting entries and empty leaves works.
+2. **Page cache** (8–12 h) — with a small cache, eviction is visible and results
+   are correct.
+3. **WAL and transactions** (10–16 h) — a committed transaction survives a restart,
+   an aborted or unfinished one does not change data.
+4. **Killing and recovery** (8–14 h) — at least 1 000 random crash scenarios end
+   in a correct state; a deliberately broken engine is detected.
+5. **Benchmark and group commit** (6–10 h + grouping) — measurement first, then
+   grouping, then measurement again and the same crash tests.
+6. **Visualizer and portfolio packaging** (6–10 h + visualizer) — one command, GIF,
+   README, green CI.
 
-Kolejność: silnik, testy i CLI do końca etapu 4; wizualizator po nich.
+Order: engine, tests and CLI until the end of stage 4; the visualizer after them.
 
-## Definicja ukończenia
+## Definition of done
 
-1. Demo działa jedną komendą.
-2. Można zapisać dane, ubić bazę podczas transakcji, uruchomić ją ponownie i zobaczyć poprawne odzyskiwanie.
-3. Testy własnościowe i testy awarii przechodzą w CI.
-4. README wyjaśnia architekturę, gwarancje, ograniczenia i wyniki benchmarku.
-5. Film lub GIF pokazuje główną obietnicę w mniej niż minutę.
+1. The demo works with one command.
+2. You can write data, kill the database during a transaction, start it again and
+   see correct recovery.
+3. Property tests and crash tests pass in CI.
+4. README explains the architecture, guarantees, limitations and benchmark results.
+5. A video or GIF shows the main promise in less than a minute.

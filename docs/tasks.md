@@ -1,443 +1,466 @@
-# crashdb — karty zadań
+# crashdb — task cards
 
-Wymagania dla wykonawcy, który nie zna wcześniejszych rozmów. Status i właściciel
-są tylko w [KANBAN.md](../KANBAN.md). Zasady działania bazy są w
-[dokumencie projektu](PROJEKT.md); karta ich nie powtarza, tylko wskazuje sekcję.
+Requirements for an implementer who does not know earlier conversations. Status
+and owner are only in [KANBAN.md](../KANBAN.md). Rules of how the database works
+are in the [project document](PROJEKT.md); a card does not repeat them, it only
+points to a section.
 
-## Wspólny sposób odbioru
+## Common acceptance
 
-1. Przejmij jedno zadanie w tablicy. Nie dodawaj funkcji z późniejszych kart.
-2. Testy powstają razem z kodem i obejmują też błędy, nie tylko udane przypadki.
-3. Formatowanie, linter i wszystkie testy przechodzą lokalnie i w CI.
-4. Silnik sięga po dysk tylko przez bramkę z CD-002.
-5. Wpisz dowód i ograniczenia w tablicy. Czego nie sprawdzono, to też wpisz.
-6. Gdy kod i dokument projektu się nie zgadzają, zatrzymaj się i zgłoś to.
+1. Take one task in the board. Do not add features from later cards.
+2. Tests are written together with code and cover error cases too, not only
+   successful ones.
+3. Formatting, linter and all tests pass locally and in CI.
+4. The engine reaches the disk only through the gate from CD-002.
+5. Write evidence and limitations in the board. Also write what was not checked.
+6. When code and the project document disagree, stop and report it.
 
 ---
 
 ## CD-001
 
-**Szkielet projektu w Ruście i CI** · 🟢 Łatwe
+**Rust project skeleton and CI** · 🟢 Easy
 
-**Po co:** od pierwszego dnia każda zmiana jest sprawdzana automatycznie.
+**Why:** from day one every change is checked automatically.
 
-**Wymagania:**
-- Projekt Rust: biblioteka z silnikiem i osobny mały program.
-- GitHub Actions: `cargo fmt --check`, `cargo clippy` z ostrzeżeniami jako błędami,
-  `cargo test`, na Linuksie i macOS.
-- `AGENTS.md` z zasadami pracy w repo i komendami sprawdzającymi.
+**Requirements:**
+- A Rust project: a library with the engine and a separate small program.
+- GitHub Actions: `cargo fmt --check`, `cargo clippy` with warnings as errors,
+  `cargo test`, on Linux and macOS.
+- `AGENTS.md` with working rules in the repo and checking commands.
 
-**Odbiór:** CI jest zielone, a celowo zepsuty test je zatrzymuje.
+**Acceptance:** CI is green, and a deliberately broken test stops it.
 
 ## CD-002
 
-**Bramka dyskowa i prawdziwy plik** · 🟡 Średnie · po CD-001
+**Disk gate and a real file** · 🟡 Medium · after CD-001
 
-**Po co:** jedno miejsce, przez które silnik dotyka dysku. Dzięki temu w testach
-można podstawić udawany dysk ([decyzja 0002](decisions/0002-symulowany-dysk-od-etapu-1.md)).
+**Why:** one place through which the engine touches the disk. Thanks to this,
+tests can substitute a simulated disk
+([decision 0002](decisions/0002-simulated-disk-from-stage-1.md)).
 
-**Wymagania:**
-- Operacje: odczyt, zapis, `fsync`, skrócenie pliku, rozmiar, utworzenie pliku.
-- Wersja na prawdziwym pliku. Na macOS trwały zapis przez `F_FULLFSYNC`.
-- Utworzenie pliku jest trwałe, razem z wpisem w katalogu.
-- Każdy błąd dysku wraca do wywołującego, nic nie jest połykane.
+**Requirements:**
+- Operations: read, write, `fsync`, truncate file, length, create file.
+- A version on a real file. On macOS durable write via `F_FULLFSYNC`.
+- Creating a file is durable, together with the directory entry.
+- Every disk error returns to the caller, nothing is swallowed.
 
-**Odbiór:** testy zapisu i odczytu na prawdziwym pliku; sprawdzenie w CI, że reszta
-silnika nie używa plików z pominięciem bramki.
+**Acceptance:** tests of writing and reading on a real file; a CI check that the
+rest of the engine does not use files bypassing the gate.
 
 ## CD-003
 
-**Udawany dysk** · 🔴 Trudne · po CD-002
+**Simulated disk** · 🔴 Hard · after CD-002
 
-**Po co:** pozwala odciąć prąd w dowolnym momencie i powtórzyć to co do bajta.
+**Why:** it lets us cut power at any moment and repeat it down to the byte.
 
-**Wymagania:**
-- Zapisy bez `fsync` mogą po awarii zginąć, zostać ucięte lub przetrwać w innej
-  kolejności. Dotyczy to też skrócenia i utworzenia pliku.
-- Zapisy po `fsync` zawsze przetrwają.
-- Awaria na wybranej operacji, także w trakcie zapisu i `fsync`.
-- Na żądanie: błąd operacji oraz uszkodzenie danych już zapisanych.
-- Wszystko wynika z jednego ziarna.
+**Requirements:**
+- Writes without `fsync` may after a crash disappear, be cut short or survive in
+  a different order. This includes truncating and creating a file too.
+- Writes after `fsync` always survive.
+- A crash at a chosen operation, also during a write and `fsync`.
+- On request: an operation error and corruption of already written data.
+- Everything follows from one seed.
 
-**Odbiór:** to samo ziarno daje ten sam wynik. Osobny test pokazuje każdy rodzaj
-awarii. Mały przykładowy program bez `fsync` zostaje przyłapany na utracie danych.
+**Acceptance:** the same seed gives the same result. A separate test shows every
+kind of crash. A small example program without `fsync` gets caught losing data.
 
 ## CD-004
 
-**Format strony i superblocku** · 🟡 Średnie · po CD-001
+**Page and superblock format** · 🟡 Medium · after CD-001
 
-**Po co:** ustala, jak dane wyglądają na dysku i jak poznać uszkodzenie.
+**Why:** it sets how data looks on disk and how to recognise damage.
 
-**Wymagania:** pola z [sekcji 3](PROJEKT.md#3-co-leży-na-dysku); wybór poprawnego
-superblocku z wyższą generacją; odmowa przy nieznanej wersji formatu.
+**Requirements:** fields from [section 3](PROJEKT.md#3-what-lies-on-disk);
+choosing the valid superblock with the higher generation; refusal on an unknown
+format version.
 
-**Odbiór:** zapis i odczyt dają to samo dla losowych danych. Zmiana dowolnego
-pojedynczego bitu zostaje wykryta. Losowe bajty nigdy nie wywracają programu.
+**Acceptance:** writing and reading give the same result for random data.
+Changing any single bit is detected. Random bytes never crash the program.
 
 ## CD-005
 
-**Drzewo B+: zapis, odczyt, skan** · 🔴 Trudne · po CD-004
+**B+ tree: insert, read, scan** · 🔴 Hard · after CD-004
 
-**Po co:** szybkie znajdowanie kluczy.
+**Why:** fast key lookup.
 
-**Wymagania:** wstawianie, nadpisywanie, odczyt, skan zakresu, podział pełnych
-stron; klucze i wartości o maksymalnych rozmiarach z [decyzji 0009](decisions/0009-limity-rozmiaru.md).
+**Requirements:** insert, overwrite, read, range scan, splitting full pages; keys
+and values at maximum sizes from [decision 0009](decisions/0009-size-limits.md).
 
-**Odbiór:** losowe operacje dają te same wyniki co zwykła mapa w pamięci (model).
-Po każdej serii sprawdzana jest poprawność budowy drzewa. Przechodzi 100 tys. kluczy.
+**Acceptance:** random operations give the same results as a plain in-memory map
+(the model). After every series the tree structure is checked. 100 thousand keys
+pass.
 
 ## CD-006
 
-**Copy-on-write, checkpoint i ponowne otwarcie** · 🔴 Trudne · po CD-003 i CD-005
+**Copy-on-write, checkpoint and reopening** · 🔴 Hard · after CD-003 and CD-005
 
-**Po co:** stara wersja danych zostaje cała, dopóki nowa nie jest bezpieczna
-([decyzja 0005](decisions/0005-zapis-stron-copy-on-write.md)).
+**Why:** the old version of data stays whole until the new one is safe
+([decision 0005](decisions/0005-copy-on-write-page-writes.md)).
 
-**Wymagania:** kroki 1–4 i 6 z [sekcji 4](PROJEKT.md#4-checkpoint) (dziennik dojdzie
-w CD-011); kroki 1–2 z [sekcji 5](PROJEKT.md#5-start-po-awarii); tworzenie nowej bazy
-odporne na awarię; poprawki obok stron i składanie ich raz na checkpoint, z pełnymi
-stronami przy dopisywaniu ([decyzja 0013](decisions/0013-zamrozona-strona-i-poprawki.md), część 2).
+**Requirements:** steps 1–4 and 6 from [section 4](PROJEKT.md#4-checkpoint)
+(the journal comes in CD-011); steps 1–2 from
+[section 5](PROJEKT.md#5-startup-after-a-crash); creating a new database resilient
+to a crash; amendments next to pages and assembling them once at a checkpoint,
+with full pages when appending
+([decision 0013](decisions/0013-frozen-page-and-amendments.md), part 2).
 
-**Odbiór:** awaria na każdej operacji dyskowej checkpointu zostawia pełną starą albo
-pełną nową wersję. 100 tys. kluczy przetrwa zamknięcie i otwarcie. Przy powtarzanych
-zmianach plik nie rośnie bez końca.
+**Acceptance:** a crash at every disk operation of a checkpoint leaves either a
+full old version or a full new version. 100 thousand keys survive closing and
+opening. With repeated changes the file does not grow without end.
 
 ## CD-007
 
-**Usuwanie z drzewa** · 🟡 Średnie · po CD-006
+**Deleting from the tree** · 🟡 Medium · after CD-006
 
-**Po co:** potrzebne użytkownikom i historii celów, która kasuje stare wpisy.
+**Why:** needed by users and by goal history, which removes old entries.
 
-**Wymagania:** [sekcja 7](PROJEKT.md#7-usuwanie); pusty liść znika, a jego strona
-wraca do użycia po checkpoincie.
+**Requirements:** [section 7](PROJEKT.md#7-deletion); an empty leaf disappears and
+its page returns to use after a checkpoint.
 
-**Odbiór:** testy z modelem obejmują usuwanie, także do pustej bazy. Dodawanie na
-końcu i usuwanie z początku, jak w historii, nie powiększa pliku bez końca.
+**Acceptance:** tests with the model cover deletion, also down to an empty
+database. Adding at the end and deleting from the beginning, as in history, does
+not grow the file without end.
 
 ## CD-008
 
-**Cache stron** · 🟡 Średnie · po CD-006
+**Page cache** · 🟡 Medium · after CD-006
 
-**Po co:** baza większa niż pamięć nadal działa, a częste odczyty są szybkie.
+**Why:** a database larger than memory still works, and frequent reads are fast.
 
-**Wymagania:** stała liczba miejsc; zmieniona strona wyrzucana z pamięci trafia na
-nowe miejsce, nigdy na stronę z zapisanej wersji; strona w użyciu nie jest wyrzucana.
+**Requirements:** a fixed number of slots; a changed page evicted from memory
+goes to a new place, never onto a page from a saved version; a page in use is not
+evicted.
 
-**Odbiór:** przy bardzo małym cache'u wyniki zgadzają się z modelem, a testy awarii
-z CD-006 nadal przechodzą.
+**Acceptance:** with a very small cache results agree with the model, and the
+crash tests from CD-006 still pass.
 
 ## CD-009
 
-**Decyzja: format zapytań agenta i język nazw** · 🟢 Łatwe · Maciej + AI
+**Decision: agent request format and language of names** · 🟢 Easy · Maciej + AI
 
-**Po co:** to wyróżnik projektu, a nie ustaliliśmy jeszcze, jak zapytanie wygląda.
+**Why:** this is the project's differentiator, and we had not yet decided what a
+request looks like.
 
-**Do ustalenia:** wygląd zapytania z celem i warunkiem; wygląd odpowiedzi i
-odmowy; nazwy polskie czy angielskie (np. `_historia` czy `_history`).
+**To decide:** the shape of a request with goal and condition; the shape of
+answers and refusals; Polish or English names (for example `_historia` or
+`_history`).
 
-**Odbiór:** notatka 0012 z przykładami zapytania, odpowiedzi i odmowy,
-zatwierdzona przez Macieja.
+**Acceptance:** note 0012 with examples of a request, an answer and a refusal,
+approved by Maciej.
 
 ## CD-010
 
-**Format dziennika i jego czytanie** · 🟡 Średnie · po CD-003 i CD-004
+**Journal format and reading it** · 🟡 Medium · after CD-003 and CD-004
 
-**Po co:** dziennik to miejsce, w którym zmiana staje się trwała.
+**Why:** the journal is where a change becomes durable.
 
-**Wymagania:** rekordy z [sekcji 3](PROJEKT.md#3-co-leży-na-dysku), w tym
-identyfikator dziennika i pole „potwierdzone do N”; zatrzymanie na pierwszym
-uszkodzeniu i przeszukanie reszty z [sekcji 5](PROJEKT.md#5-start-po-awarii).
+**Requirements:** records from [section 3](PROJEKT.md#3-what-lies-on-disk),
+including the journal identifier and the "confirmed through N" field; stopping at
+the first damage and scanning the rest from
+[section 5](PROJEKT.md#5-startup-after-a-crash).
 
-**Odbiór:** dziennik ucięty na każdym możliwym bajcie nigdy nie daje fałszywego
-rekordu. Rekord ukryty w wartości klucza nie zostaje uznany za prawdziwy.
+**Acceptance:** a journal cut at every possible byte never gives a false record.
+A record hidden in a key's value is not accepted as real.
 
 ## CD-011
 
-**Transakcje: cel, warunek, limity, odtwarzanie** · 🔴 Trudne · po CD-007, CD-008, CD-009 i CD-010
+**Transactions: goal, condition, limits, replay** · 🔴 Hard · after CD-007, CD-008, CD-009 and CD-010
 
-**Po co:** tu powstaje główna obietnica „wszystko albo nic”.
+**Why:** the main promise "all or nothing" is created here.
 
-**Wymagania:**
-- Przebieg z [sekcji 2](PROJEKT.md#2-jak-płynie-zapis), na razie z jedną transakcją
-  w grupie.
-- Cel, warunek, limity i ustawienie „wymagaj celu”
-  ([0004](decisions/0004-cel-i-warunek-w-mvp.md),
-  [0007](decisions/0007-cel-w-begin-i-ustawienie-wymagaj-celu.md),
-  [0009](decisions/0009-limity-rozmiaru.md)). Odmowa zawsze mówi dlaczego.
-- Odtwarzanie dziennika i pełny checkpoint ze skróceniem dziennika. Do CD-012
-  baza nie wykrywa jeszcze każdej utraty potwierdzonych danych.
-- Dobór momentu checkpointu na podstawie pomiaru, z zapisanym powodem.
-- Po błędzie `fsync` baza nie przyjmuje zapisów.
-- Tworzenie bazy odmawia, gdy dziennik już istnieje, choćby `data.db` był pusty
-  ([decyzja 0014](decisions/0014-uklad-pliku-danych.md)).
+**Requirements:**
+- The flow from [section 2](PROJEKT.md#2-how-a-write-flows), for now with one
+  transaction per group.
+- Goal, condition, limits and the "require goal" setting
+  ([0004](decisions/0004-goal-and-condition-in-mvp.md),
+  [0007](decisions/0007-goal-at-begin-and-require-goal-setting.md),
+  [0009](decisions/0009-size-limits.md)). A refusal always says why.
+- Journal replay and a full checkpoint with journal shortening. Until CD-012 the
+  database does not yet detect every loss of confirmed data.
+- Choosing the checkpoint moment from a measurement, with the reason recorded.
+- After an `fsync` error the database does not accept writes.
+- Creating a database refuses when the journal already exists, even if `data.db`
+  was empty ([decision 0014](decisions/0014-data-file-layout.md)).
 
-**Odbiór:** awaria na każdej operacji dyskowej: potwierdzone zostaje w całości,
-niedokończone jest całe albo go nie ma. Dotyczy to też awarii w czasie odtwarzania.
+**Acceptance:** a crash at every disk operation: confirmed data survives in full,
+unfinished data is either whole or absent. This includes crashes during recovery.
 
 ## CD-012
 
-**Znacznik potwierdzenia i odmowa startu** · 🔴 Trudne · po CD-011
+**Confirmation mark and refusal to start** · 🔴 Hard · after CD-011
 
-**Po co:** baza nie gubi po cichu potwierdzonych danych, gdy zepsuje się dysk
-([decyzja 0008](decisions/0008-uszkodzony-dziennik-i-znacznik-potwierdzenia.md)).
+**Why:** the database does not silently lose confirmed data when the disk breaks
+([decision 0008](decisions/0008-corrupt-journal-and-confirmation-mark.md)).
 
-**Wymagania:** plik `data.mark` z zapisem w tle; trwały znacznik przed skróceniem
-dziennika; reguła P i R z [sekcji 5](PROJEKT.md#5-start-po-awarii).
+**Requirements:** a `data.mark` file written in the background; a durable mark
+before shortening the journal; the P and R rule from
+[section 5](PROJEKT.md#5-startup-after-a-crash).
 
-**Odbiór:** każdy wiersz tabeli z sekcji 5 ma test. Zwykła awaria nigdy nie
-powoduje odmowy startu. Zepsuty nowszy superblock po skróceniu dziennika powoduje.
+**Acceptance:** every row of the table from section 5 has a test. An ordinary
+crash never causes a refusal to start. A corrupt newer superblock after shortening
+the journal does.
 
-**Z przeglądu CD-011:** dziennik jest dziś wczytywany do pamięci w całości, więc
-bardzo powiększony, uszkodzony plik może wyczerpać pamięć. Czytać go po kawałku i
-ograniczyć liczbę zmian zbieranych przed `Commit` do limitu transakcji.
+**From the CD-011 review:** today the journal is loaded into memory in full, so a
+very large corrupt file can exhaust memory. Read it in chunks and limit the number
+of changes collected before `Commit` to the transaction limit.
 
 ## CD-013
 
-**Historia celów** · 🟡 Średnie · po CD-011
+**Goal history** · 🟡 Medium · after CD-011
 
-**Po co:** odpowiada na pytanie „dlaczego ta wartość jest taka”
-([decyzja 0006](decisions/0006-historia-celow-w-bazie.md)).
+**Why:** it answers the question "why is this value like this"
+([decision 0006](decisions/0006-goal-history-in-the-database.md)).
 
-**Wymagania:** [sekcja 6](PROJEKT.md#6-historia-celów); limit długości historii;
-odmowa zapisu pod kluczami historii; pytanie o ostatnią zmianę klucza.
+**Requirements:** [section 6](PROJEKT.md#6-goal-history); history length limit;
+refusal to write under history keys; a question about the last change of a key.
 
-**Odbiór:** po awarii historia jest identyczna jak bez niej. Transakcja z 1000 zmian
-ma pełną listę kluczy. Brak wpisu daje jawną odpowiedź.
+**Acceptance:** after a crash history is identical to history without it. A
+transaction with 1000 changes has the full list of keys. A missing entry gives an
+explicit answer.
 
 ## CD-014
 
-**Program w terminalu (CLI)** · 🟡 Średnie · po CD-012, CD-013 i CD-029
+**Command-line program (CLI)** · 🟡 Medium · after CD-012, CD-013 and CD-029
 
-**Po co:** pierwszy raz można bazy użyć samemu.
+**Why:** for the first time you can use the database yourself.
 
-**Wymagania:** utworzenie bazy, odczyt, zapis z celem i warunkiem, usunięcie, skan,
-historia klucza, sprawdzenie bazy i zmiana ustawień; format z notatki 0012.
+**Requirements:** create a database, read, write with goal and condition, delete,
+scan, key history, check the database and change settings; format from note 0012.
 
-**Odbiór:** testy uruchamiają prawdziwy program. Maciej przechodzi krótką instrukcję
-krok po kroku i widzi opisane wyniki.
+**Acceptance:** tests run the real program. Maciej goes through a short
+instruction step by step and sees the described results.
 
 ## CD-015
 
-**1000 scenariuszy awarii w CI** · 🔴 Trudne · po CD-012 i CD-013
+**1000 crash scenarios in CI** · 🔴 Hard · after CD-012 and CD-013
 
-**Po co:** główny dowód projektu.
+**Why:** the main proof of the project.
 
-**Wymagania:** model i tabela momentów awarii z [sekcji 8](PROJEKT.md#8-jak-to-udowodnimy);
-losowe transakcje, awarie i kolejne starty; osobna seria z uszkodzeniami dysku;
-raport z liczbą scenariuszy i ziarnami; jedna komenda powtarza dany scenariusz.
+**Requirements:** the model and table of crash moments from
+[section 8](PROJEKT.md#8-how-we-will-prove-it); random transactions, crashes and
+successive startups; a separate series with disk corruption; a report with the
+number of scenarios and seeds; one command repeats a given scenario.
 
-**Odbiór:** co najmniej 1000 scenariuszy w CI bez błędu. Raport pokazuje, że każdy
-moment z tabeli naprawdę wystąpił.
+**Acceptance:** at least 1000 scenarios in CI without an error. The report shows
+that every moment from the table really occurred.
 
 ## CD-016
 
-**Test samych testów** · 🟡 Średnie · po CD-015
+**Tests of the tests themselves** · 🟡 Medium · after CD-015
 
-**Po co:** „0 błędów” jest dowodem tylko wtedy, gdy testy umieją znaleźć błąd.
+**Why:** "0 errors" is proof only when the tests can find an error.
 
-**Wymagania:** celowo zepsute wersje silnika, dostępne tylko w testach, m.in. bez
-`fsync` przed odpowiedzią, superblock przed stronami, dziennik skrócony za wcześnie,
-stare strony oddane za wcześnie, pominięta suma kontrolna.
+**Requirements:** deliberately broken engine versions, available only in tests,
+including: without `fsync` before the answer, superblock before pages, journal
+shortened too early, old pages returned too early, omitted checksum.
 
-**Odbiór:** testy wykrywają każdą zepsutą wersję, a raport podaje ziarno.
+**Acceptance:** tests detect every broken version, and the report gives the seed.
 
 ## CD-017
 
-**Ubijanie procesu na prawdziwym pliku** · 🟡 Średnie · po CD-014
+**Killing the process on a real file** · 🟡 Medium · after CD-014
 
-**Po co:** sprawdza prawdziwy program i system, a nie tylko symulację.
+**Why:** it checks the real program and system, not only a simulation.
 
-**Wymagania:** `kill -9` w losowych momentach zapisu, ponowny start i porównanie z
-listą potwierdzonych transakcji.
+**Requirements:** `kill -9` at random moments of writing, restarting and comparing
+with the list of confirmed transactions.
 
-**Odbiór:** seria ubić na Linuksie i macOS bez utraty danych. Raport mówi wprost, że
-ten test nie sprawdza zaniku prądu.
+**Acceptance:** a series of kills on Linux and macOS without data loss. The report
+says explicitly that this test does not check power loss.
 
 ## CD-018
 
-**Benchmark z SQLite i LMDB** · 🟡 Średnie · po CD-016
+**Benchmark against SQLite and LMDB** · 🟡 Medium · after CD-016
 
-**Po co:** punkt odniesienia przed przyspieszaniem
-([decyzja 0011](decisions/0011-cel-wydajnosci-i-zatwierdzanie-grupowe.md)).
+**Why:** a point of reference before optimising
+([decision 0011](decisions/0011-performance-goal-and-group-commit.md)).
 
-**Wymagania:** te same dane, sprzęt i trwałość zapisu we wszystkich bazach, z
-wypisanymi ustawieniami; zatwierdzanie przy 1, 8 i 50 wątkach, odczyty, skan i czas
-startu; kilka powtórzeń z rozrzutem.
+**Requirements:** the same data, hardware and write durability in all databases,
+with settings written down; commits with 1, 8 and 50 threads, reads, scans and
+startup time; several repetitions with spread.
 
-**Odbiór:** raport z jednej komendy, z miejscami, w których przegrywamy, i ze
-wskazaniem, na co baza traci najwięcej czasu.
+**Acceptance:** a report from one command, with places where we lose and pointing
+out what the database spends the most time on.
 
 ## CD-019
 
-**Zatwierdzanie grupowe i ponowny pomiar** · 🔴 Trudne · po CD-018
+**Group commit and a second measurement** · 🔴 Hard · after CD-018
 
-**Po co:** jeden `fsync` dla wielu agentów zatwierdzających naraz.
+**Why:** one `fsync` for many agents committing at once.
 
-**Wymagania:** zasady grupowania z
-[decyzji 0011](decisions/0011-cel-wydajnosci-i-zatwierdzanie-grupowe.md); model i testy
-awarii rozszerzone o wiele wątków i przerwaną grupę; nowe zepsute wersje, np.
-odpowiedź przed `fsync` grupy.
+**Requirements:** grouping rules from
+[decision 0011](decisions/0011-performance-goal-and-group-commit.md); the model
+and crash tests extended with many threads and an interrupted group; new broken
+versions, for example an answer before the group's `fsync`.
 
-**Odbiór:** wszystkie testy z CD-015 i CD-016 przechodzą. Raport porównuje wynik
-sprzed i po oraz z SQLite. Jeśli cel nie jest osiągnięty, raport mówi to wprost.
+**Acceptance:** all tests from CD-015 and CD-016 pass. The report compares results
+before and after and with SQLite. If the goal is not reached, the report says so
+explicitly.
 
 ## CD-020
 
-**Decyzja: React czy czysty JavaScript** · 🟢 Łatwe · Maciej + AI
+**Decision: React or plain JavaScript** · 🟢 Easy · Maciej + AI
 
-**Po co:** odkładaliśmy ją do odtwarzacza.
+**Why:** we postponed it until the player.
 
-**Odbiór:** notatka z decyzją zatwierdzona przez Macieja.
+**Acceptance:** a note with the decision approved by Maciej.
 
 ## CD-021
 
-**Dziennik zdarzeń silnika** · 🟡 Średnie · po CD-019
+**Engine event journal** · 🟡 Medium · after CD-019
 
-**Po co:** z niego odtwarzacz wie, co działo się w środku
-([decyzja 0003](decisions/0003-odtwarzacz-zdarzen-zamiast-wizualizatora-na-zywo.md)).
+**Why:** from it the player knows what happened inside
+([decision 0003](decisions/0003-event-player-instead-of-live-visualizer.md)).
 
-**Wymagania:** otwarcie transakcji z celem, zapisy dziennika i stron, `fsync`,
-potwierdzenia, checkpoint, awaria i kroki startu; opisany format z numerem wersji;
-nagranie dowolnego scenariusza z ziarna. Wyłączony nie spowalnia bazy zauważalnie.
+**Requirements:** opening a transaction with a goal, journal and page writes,
+`fsync`, confirmations, checkpoint, crash and startup steps; a described format
+with a version number; recording any scenario from a seed. When disabled it does
+not slow the database down noticeably.
 
-**Odbiór:** to samo ziarno daje ten sam plik, a benchmark pokazuje koszt.
+**Acceptance:** the same seed gives the same file, and the benchmark shows the
+cost.
 
 ## CD-022
 
-**Odtwarzacz awarii na GitHub Pages** · 🔴 Trudne · po CD-020 i CD-021
+**Crash player on GitHub Pages** · 🔴 Hard · after CD-020 and CD-021
 
-**Po co:** pokazuje obietnicę także osobie spoza IT.
+**Why:** it shows the promise to a person outside IT too.
 
-**Wymagania:** drzewo, strony, cache, dziennik i transakcje z celem krok po kroku, z
-przyciskami „dalej” i „wstecz”; prawdziwe nagrania z testów; działa na telefonie i z
-klawiatury.
+**Requirements:** tree, pages, cache, journal and transactions with goals step by
+step, with "next" and "back" buttons; real recordings from tests; works on a phone
+and from the keyboard.
 
-**Odbiór:** test w przeglądarce przechodzi cały scenariusz. Osoba spoza IT rozumie
-pokaz w mniej niż minutę (sprawdza Maciej).
+**Acceptance:** a browser test walks through the whole scenario. A person outside
+IT understands the show in less than a minute (Maciej checks).
 
 ## CD-023
 
-**README, demo jedną komendą i nagranie** · 🟡 Średnie · po CD-017 i CD-022
+**README, one-command demo and recording** · 🟡 Medium · after CD-017 and CD-022
 
-**Po co:** to zobaczy osoba oglądająca portfolio.
+**Why:** this is what a person looking at the portfolio will see.
 
-**Wymagania:** gwarancje, znane luki, wyniki testów i benchmarku; demo jedną komendą;
-nagranie terminala krótsze niż minuta; każde twierdzenie o innych bazach sprawdzone
-w źródle i podlinkowane.
+**Requirements:** guarantees, known gaps, test and benchmark results; a one-command
+demo; a terminal recording shorter than a minute; every claim about other databases
+checked in the source and linked.
 
-**Odbiór:** demo działa na świeżo pobranym repo, a wszystkie liczby w README
-pochodzą z raportów.
+**Acceptance:** the demo works on a freshly cloned repo, and all numbers in the
+README come from reports.
 
 ## CD-024
 
-**Ścisłe CI dla pracy agentów** · 🟡 Średnie · po CD-001
+**Strict CI for agent work** · 🟡 Medium · after CD-001
 
-**Po co:** kod piszą agenci, więc sprawdzanie nie może polegać na ich słowie.
+**Why:** agents write the code, so checking cannot rely on their word.
 
-**Wymagania:**
-- Ścisłe reguły dla całego kodu: bez wywracania programu, gubienia błędów, cichego
-  przepełnienia i niewyjaśnionych wyjątków.
-- Testy na Linuksie i macOS, pokrycie co najmniej 90% linii i sprawdzenie, czy
-  testy łapią celowo zepsuty kod.
-- Kontrola cudzych bibliotek, spójności dokumentów i samych workflow.
+**Requirements:**
+- Strict rules for all code: no crashing the program, swallowing errors, silent
+  overflow and unexplained exceptions.
+- Tests on Linux and macOS, coverage of at least 90% of lines and a check that
+  tests catch deliberately broken code.
+- Checking third-party libraries, document consistency and the workflows themselves.
 
-Workflow `Strażnik` i wymóg etykiety `zgoda-macieja` zostały usunięte w `c9cfea1`.
+The approval workflow and the Maciej-approval label requirement were removed in
+`c9cfea1`.
 
-**Odbiór:** każda reguła zostaje sprawdzona celową usterką. `CI OK` jest zielone.
+**Acceptance:** every rule is checked with a deliberate defect. `CI OK` is green.
 
 ## CD-025
 
-**Walidacja nazw plików w bramce dyskowej** · 🟢 Łatwe · po CD-003
+**File name validation in the disk gate** · 🟢 Easy · after CD-003
 
-**Po co:** `RealFs` i `SimDisk` muszą tak samo odrzucać niepoprawne nazwy plików
+**Why:** `RealFs` and `SimDisk` must reject invalid file names the same way
 ([#11](https://github.com/MoviaQ/crashdb/issues/11)).
 
-**Wymagania:**
-- W `validate_file_name` odrzucać nazwy zawierające `/` albo bajt `\0`, zanim
-  zadziała `Path::components()` (który pomija końcowe `/` i `/.`).
-- Testy dla `"data.db/"`, `"data.db/."` i `"a\0b"` na `RealFs` i `SimDisk`.
+**Requirements:**
+- In `validate_file_name` reject names containing `/` or a `\0` byte before
+  `Path::components()` runs (which skips trailing `/` and `/.`).
+- Tests for `"data.db/"`, `"data.db/."` and `"a\0b"` on `RealFs` and `SimDisk`.
 
-**Odbiór:** obie bramki zwracają `InvalidInput` dla tych nazw; `scripts/check.sh`
-i `CI OK` zielone.
+**Acceptance:** both gates return `InvalidInput` for these names;
+`scripts/check.sh` and `CI OK` are green.
 
 ## CD-026
 
-**Uszczelnienie bramki CI i filtra macOS** · 🟢 Łatwe · po CD-024
+**Sealing the CI gate and the macOS filter** · 🟢 Easy · after CD-024
 
-**Po co:** reguły w CI nie mogą przepuszczać obejść bramki dyskowej ani pomijać
-testów macOS przy zmianach platformowych
-([#12](https://github.com/MoviaQ/crashdb/issues/12),
+**Why:** CI rules must not let disk-gate bypasses through or skip macOS tests for
+platform changes ([#12](https://github.com/MoviaQ/crashdb/issues/12),
 [#13](https://github.com/MoviaQ/crashdb/issues/13)).
 
-**Wymagania:**
-- W `scripts/check-disk-gate.sh` wykrywać spacje wokół `::` (np. `std :: fs`,
-  `use std :: { fs };`, `fs :: read`) oraz importy `use ...::fs;` bez końcowego `::`.
-- Bezpieczna iteracja po plikach w `check-disk-gate.sh` (odporna na spacje w nazwie).
-- Nowe przypadki negatywne w `scripts/test-check-disk-gate.sh`.
-- W `.github/workflows/ci.yml` rozszerzyć filtr `czy-macos` o
-  `crates/crashdb/src/disk/.*` i `(^|/)Cargo\.toml`.
+**Requirements:**
+- In `scripts/check-disk-gate.sh` detect spaces around `::` (e.g. `std :: fs`,
+  `use std :: { fs };`, `fs :: read`) and `use ...::fs;` imports without a trailing
+  `::`.
+- Safe iteration over files in `check-disk-gate.sh` (resistant to spaces in names).
+- New negative cases in `scripts/test-check-disk-gate.sh`.
+- In `.github/workflows/ci.yml` extend the `macos` filter with
+  `crates/crashdb/src/disk/.*` and `(^|/)Cargo\.toml`.
 
-**Odbiór:** testy bramki wykrywają oba obejścia; `scripts/check.sh` i `CI OK` zielone.
+**Acceptance:** gate tests detect both bypasses; `scripts/check.sh` and `CI OK`
+are green.
 
 ## CD-027
 
-**Ścisły warunek separatora w `Tree::check`** · 🟢 Łatwe · po CD-005
+**Strict separator condition in `Tree::check`** · 🟢 Easy · after CD-005
 
-**Po co:** uszkodzona strona wewnętrzna z separatorem równym dolnej granicy
-poddrzewa ma być zgłaszana od razu, a nie dopiero na pustym liściu
+**Why:** a corrupt internal page with a separator equal to the subtree's lower
+bound must be reported right away, not only on an empty leaf
 ([#14](https://github.com/MoviaQ/crashdb/issues/14)).
 
-**Wymagania:**
-- W `check_node` (`crates/crashdb/src/tree.rs`) wymagać dla `PageType::Internal`,
-  aby `*key > subtree.lower` (ściśle większe).
-- Test wykrywający taki błąd na stronie wewnętrznej.
+**Requirements:**
+- In `check_node` (`crates/crashdb/src/tree.rs`) require for `PageType::Internal`
+  that `*key > subtree.lower` (strictly greater).
+- A test detecting such an error on an internal page.
 
-**Odbiór:** `Tree::check` wskazuje stronę wewnętrzną; `scripts/check.sh` i
-`CI OK` zielone.
+**Acceptance:** `Tree::check` points to the internal page; `scripts/check.sh` and
+`CI OK` are green.
 
 ## CD-028
 
-**Aktualizacja `README.md` i karty CD-024** · 🟢 Łatwe · po CD-005
+**Updating `README.md` and card CD-024** · 🟢 Easy · after CD-005
 
-**Po co:** dokumentacja ma odpowiadać aktualnemu stanowi `main`
+**Why:** documentation must match the current state of `main`
 ([#15](https://github.com/MoviaQ/crashdb/issues/15)).
 
-**Wymagania:**
-- Zaktualizować sekcję `Status` w `README.md` (następne: CD-006 i CD-010).
-- W karcie CD-024 (`docs/tasks.md`) poprawić nieaktualną wzmiankę o etykiecie
-  `zgoda-macieja` (usuniętej w `c9cfea1`).
+**Requirements:**
+- Update the `Status` section in `README.md` (next: CD-006 and CD-010).
+- In card CD-024 (`docs/tasks.md`) fix the outdated mention of the
+  Maciej-approval label (removed in `c9cfea1`).
 
-**Odbiór:** `python3 scripts/check_repo.py` zwraca 0 błędów.
+**Acceptance:** `python3 scripts/check_repo.py` returns 0 errors.
 
 ## CD-029
 
-**Blokada pliku bazy** · 🟡 Średnie · po CD-006
+**Database file lock** · 🟡 Medium · after CD-006
 
-**Po co:** dwa programy, które otworzą tę samą bazę naraz, mogą nadpisać sobie dane
-([decyzja 0014](decisions/0014-uklad-pliku-danych.md)).
+**Why:** two programs that open the same database at once can overwrite each
+other's data ([decision 0014](decisions/0014-data-file-layout.md)).
 
-**Wymagania:**
-- Utworzenie i otwarcie bazy zakłada wyłączną blokadę przed pierwszym odczytem i
-  zapisem pliku, np. przez `File::try_lock`. Trzyma ją do zamknięcia bazy.
-- Gdy blokadę ma ktoś inny, próba od razu kończy się błędem, który mówi, że baza jest
-  już otwarta. Niczego nie zapisuje.
-- Blokada przechodzi przez bramkę dyskową. Udawany dysk też ją ma i zwalnia ją po
-  awarii.
+**Requirements:**
+- Creating and opening a database takes an exclusive lock before the first read
+  and write of the file, for example with `File::try_lock`. It is held until the
+  database is closed.
+- When someone else holds the lock, the attempt fails immediately with an error
+  saying the database is already open. Nothing is written.
+- The lock goes through the disk gate. The simulated disk has it too and releases
+  it after a crash.
 
-**Odbiór:** drugie otwarcie i drugie utworzenie są odrzucane na udawanym dysku i na
-prawdziwym pliku, także z osobnego procesu. Po zamknięciu bazy i po `kill -9` baza
-otwiera się od razu. Testy działają na Linuksie i macOS.
+**Acceptance:** a second open and a second create are rejected on the simulated
+disk and on a real file, also from a separate process. After closing the database
+and after `kill -9` the database opens right away. Tests work on Linux and macOS.
 
 ## CD-030
 
-**Przetłumaczenie repozytorium na angielski** · 🟡 Średnie · po CD-029
+**Translating the repository into English** · 🟡 Medium · after CD-029
 
-**Po co:** projekt jest międzynarodowy
-([decyzja 0012](decisions/0012-agent-request-format.md)).
+**Why:** the project is international
+([decision 0012](decisions/0012-agent-request-format.md)).
 
-**Wymagania:** README, dokumenty, `AGENTS.md`, tablica i karty, komentarze,
-komunikaty błędów, opisy pakietów, nazwy i komunikaty testów, skrypty i CI.
-Bez zmian w działaniu i formacie na dysku.
+**Requirements:** README, documents, `AGENTS.md`, cards, comments, error messages,
+package descriptions, test names and messages, scripts and CI. No changes in
+behaviour or the on-disk format. `KANBAN.md` stays in Polish (Maciej, 2026-12-23).
 
-**Odbiór:** `scripts/check.sh` przechodzi, a wyszukanie polskich liter i przegląd
-nie znajdują polskiego tekstu. `reports/` można usunąć albo przetłumaczyć.
+**Acceptance:** `scripts/check.sh` passes, and a search for Polish characters and a
+review find no Polish text outside `KANBAN.md`. `reports/` may be removed or
+translated.

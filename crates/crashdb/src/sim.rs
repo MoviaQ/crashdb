@@ -496,7 +496,7 @@ impl Rng {
     #[expect(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
-        reason = "usize mieści się w u64 (sprawdza to asercja), a wynik nie przekracza max"
+        reason = "usize fits in u64 (checked by an assertion), and the result does not exceed max"
     )]
     fn up_to(&mut self, max: usize) -> usize {
         const { assert!(usize::BITS <= u64::BITS) };
