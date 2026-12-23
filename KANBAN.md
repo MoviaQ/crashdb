@@ -17,17 +17,18 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
+|---|---|---|---|---|
+| CD-011 | [Transakcje: cel, warunek, limity, odtwarzanie](docs/tasks.md#cd-011) | 3 | 🔴 Trudne | Claude Code |
 
 ## Gotowe do wzięcia
 
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
-| CD-011 | [Transakcje: cel, warunek, limity, odtwarzanie](docs/tasks.md#cd-011) | 3 | 🔴 Trudne | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 | CD-029 | [Blokada pliku bazy](docs/tasks.md#cd-029) | 3 | 🟡 Średnie | — |
 
-Następne w kolejce: CD-029 (można brać od razu). CD-011 można brać (CD-009 jest rozstrzygnięte). CD-020 może poczekać.
+Następne w kolejce: CD-029 (można brać od razu). CD-020 może poczekać.
 
 ## Backlog
 

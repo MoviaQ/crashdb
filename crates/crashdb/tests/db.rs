@@ -1,0 +1,482 @@
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::io::ErrorKind;
+
+use crashdb::db::{Condition, Database, DbError, Limit, Options, Transaction};
+use crashdb::disk::{Disk, DiskFile};
+use crashdb::format::Settings;
+use crashdb::sim::{Fault, SimDisk, SimFile};
+use crashdb::store::DATA_FILE;
+use crashdb::tree::{MAX_KEY_LEN, MAX_VALUE_LEN};
+use crashdb::wal::{
+    self, MAX_GOAL_BYTES, MAX_GOAL_CHARS, MAX_TX_CHANGES, Record, RecordBody, WAL_FILE,
+};
+
+type Model = BTreeMap<Vec<u8>, Vec<u8>>;
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
+const SMALL: Options = Options {
+    cache_frames: 8,
+    checkpoint_bytes: 600,
+};
+
+fn create(disk: &SimDisk) -> Result<Database<SimFile>, DbError> {
+    Database::create(disk, Settings::default())
+}
+
+fn put(key: &str, value: &str) -> Transaction {
+    let mut tx = Transaction::new("test");
+    tx.put(key, value);
+    tx
+}
+
+fn contents(db: &mut Database<SimFile>) -> TestResult<Model> {
+    db.check()?;
+    let mut all = Model::new();
+    for entry in db.scan(..)?.take(10_000) {
+        let (key, value) = entry?;
+        all.extend([(key, value)]);
+    }
+    Ok(all)
+}
+
+fn value(db: &mut Database<SimFile>, key: &str) -> TestResult<Option<Vec<u8>>> {
+    Ok(db.get(key.as_bytes())?)
+}
+
+fn restarted(disk: &SimDisk) -> std::io::Result<SimDisk> {
+    if !disk.is_crashed()? {
+        disk.crash()?;
+    }
+    disk.restart()
+}
+
+#[test]
+fn committed_transactions_survive_a_crash_without_a_checkpoint() {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    assert_eq!(db.commit(&put("price/42", "69")).unwrap(), 1);
+    let mut tx = Transaction::new("sale");
+    tx.put("price/42", "59");
+    tx.put("promo/42", "holiday");
+    assert_eq!(db.commit(&tx).unwrap(), 2);
+
+    let disk = restarted(&disk).unwrap();
+    let mut db = Database::open(&disk).unwrap();
+    assert_eq!(value(&mut db, "price/42").unwrap(), Some(b"59".to_vec()));
+    assert_eq!(
+        value(&mut db, "promo/42").unwrap(),
+        Some(b"holiday".to_vec())
+    );
+    let mut tx = Transaction::new("clean up");
+    tx.delete("promo/42");
+    assert_eq!(db.commit(&tx).unwrap(), 3);
+}
+
+#[test]
+fn recovery_empties_the_journal_and_keeps_the_numbering() {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    let _tx = db.commit(&put("a", "1")).unwrap();
+    let db = Database::open(&disk).unwrap();
+    assert!(disk.open(WAL_FILE).unwrap().is_empty().unwrap());
+    let superblock = *db.superblock();
+    assert_eq!(superblock.checkpoint_tx_id, 1);
+    assert_eq!(superblock.checkpoint_lsn, 3);
+}
+
+#[test]
+fn a_failed_condition_writes_nothing() {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    let _tx = db.commit(&put("price", "69")).unwrap();
+    let journal = disk.open(WAL_FILE).unwrap().len().unwrap();
+
+    let mut tx = Transaction::new("sale");
+    tx.put("other", "x");
+    tx.put_if("price", "59", Condition::Value(b"65".to_vec()));
+    let err = db.commit(&tx).unwrap_err();
+    assert!(matches!(
+        &err,
+        DbError::ConditionFailed { key, expected: Some(expected), actual: Some(actual) }
+            if key == b"price" && expected == b"65" && actual == b"69"
+    ));
+    assert_eq!(value(&mut db, "other").unwrap(), None);
+    assert_eq!(disk.open(WAL_FILE).unwrap().len().unwrap(), journal);
+
+    let mut tx = Transaction::new("create");
+    tx.put_if("price", "1", Condition::Absent);
+    assert!(matches!(
+        db.commit(&tx),
+        Err(DbError::ConditionFailed { expected: None, .. })
+    ));
+
+    let mut tx = Transaction::new("remove");
+    tx.delete_if("missing", Condition::Value(b"1".to_vec()));
+    assert!(matches!(
+        db.commit(&tx),
+        Err(DbError::ConditionFailed { actual: None, .. })
+    ));
+}
+
+#[test]
+fn conditions_that_hold_are_applied_and_see_earlier_commits() {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    let mut tx = Transaction::new("create");
+    tx.put_if("price", "69", Condition::Absent);
+    let _tx = db.commit(&tx).unwrap();
+    let mut tx = Transaction::new("sale");
+    tx.put_if("price", "59", Condition::Value(b"69".to_vec()));
+    let _tx = db.commit(&tx).unwrap();
+    let mut tx = Transaction::new("remove");
+    tx.delete_if("price", Condition::Value(b"59".to_vec()));
+    let _tx = db.commit(&tx).unwrap();
+    assert_eq!(value(&mut db, "price").unwrap(), None);
+}
+
+fn refusal(tx: &Transaction) -> TestResult<DbError> {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk)?;
+    let err = db.commit(tx).err().ok_or("the transaction was accepted")?;
+    assert!(disk.open(WAL_FILE)?.is_empty()?);
+    assert_eq!(db.commit(&put("ok", "1"))?, 1);
+    Ok(err)
+}
+
+fn over_limit(tx: &Transaction, limit: Limit, actual: usize) -> TestResult {
+    let err = refusal(tx)?;
+    assert!(
+        matches!(&err, DbError::LimitExceeded { limit: l, actual: a } if *l == limit && *a == actual),
+        "{err}"
+    );
+    Ok(())
+}
+
+#[test]
+fn limits_are_refused_with_the_excess() {
+    let mut tx = Transaction::new("test");
+    tx.put(vec![b'k'; MAX_KEY_LEN + 1], "v");
+    over_limit(&tx, Limit::KeyBytes, MAX_KEY_LEN + 1).unwrap();
+
+    let mut tx = Transaction::new("test");
+    tx.delete(vec![b'k'; MAX_KEY_LEN + 1]);
+    over_limit(&tx, Limit::KeyBytes, MAX_KEY_LEN + 1).unwrap();
+
+    let mut tx = Transaction::new("test");
+    tx.put("k", vec![0; MAX_VALUE_LEN + 1]);
+    over_limit(&tx, Limit::ValueBytes, MAX_VALUE_LEN + 1).unwrap();
+
+    over_limit(
+        &Transaction::new("a".repeat(MAX_GOAL_CHARS + 1)),
+        Limit::GoalChars,
+        MAX_GOAL_CHARS + 1,
+    )
+    .unwrap();
+    over_limit(
+        &Transaction::new("🦀".repeat(MAX_GOAL_BYTES / 4 + 1)),
+        Limit::GoalBytes,
+        MAX_GOAL_BYTES + 4,
+    )
+    .unwrap();
+
+    let mut tx = Transaction::new("test");
+    for i in 0..=MAX_TX_CHANGES {
+        tx.put(format!("{i}"), "v");
+    }
+    over_limit(&tx, Limit::Changes, MAX_TX_CHANGES + 1).unwrap();
+
+    let message = DbError::LimitExceeded {
+        limit: Limit::KeyBytes,
+        actual: MAX_KEY_LEN + 2,
+    }
+    .to_string();
+    assert_eq!(message, "key has 130 bytes, the limit is 128 (2 over)");
+}
+
+#[test]
+fn the_largest_allowed_transaction_survives_a_crash() {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    let mut tx = Transaction::new("g".repeat(MAX_GOAL_CHARS));
+    for i in 0..MAX_TX_CHANGES {
+        tx.put(format!("{i:0MAX_KEY_LEN$}"), vec![1; MAX_VALUE_LEN]);
+    }
+    let _tx = db.commit(&tx).unwrap();
+    let mut db = Database::open(&restarted(&disk).unwrap()).unwrap();
+    assert_eq!(contents(&mut db).unwrap().len(), MAX_TX_CHANGES);
+}
+
+#[test]
+fn a_repeated_key_is_refused() {
+    let mut tx = Transaction::new("test");
+    tx.put("k", "1");
+    tx.delete("k");
+    assert!(matches!(refusal(&tx).unwrap(), DbError::DuplicateKey { key } if key == b"k"));
+}
+
+#[test]
+fn goal_is_required_only_when_the_setting_says_so() {
+    let mut tx = Transaction::new("");
+    tx.put("k", "v");
+    assert!(matches!(refusal(&tx).unwrap(), DbError::GoalRequired));
+
+    let disk = SimDisk::new(1);
+    let settings = Settings {
+        require_goal: false,
+        ..Settings::default()
+    };
+    let mut db = Database::create(&disk, settings).unwrap();
+    assert_eq!(db.commit(&tx).unwrap(), 1);
+}
+
+#[test]
+fn a_disk_error_during_commit_stops_further_writes() {
+    for step in 1..=2 {
+        let disk = SimDisk::new(step);
+        let mut db = create(&disk).unwrap();
+        let _tx = db.commit(&put("a", "1")).unwrap();
+        disk.inject(
+            disk.operations().unwrap() + step,
+            Fault::Error(ErrorKind::Other),
+        )
+        .unwrap();
+        assert!(matches!(
+            db.commit(&put("b", "2")),
+            Err(DbError::CommitUnknown(_))
+        ));
+        assert!(matches!(db.commit(&put("c", "3")), Err(DbError::ReadOnly)));
+        assert!(matches!(db.checkpoint(), Err(DbError::ReadOnly)));
+        assert_eq!(value(&mut db, "a").unwrap(), Some(b"1".to_vec()));
+        assert_eq!(value(&mut db, "b").unwrap(), None);
+    }
+}
+
+#[test]
+fn a_failed_checkpoint_stops_further_writes() {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    let _tx = db.commit(&put("a", "1")).unwrap();
+    disk.inject(
+        disk.operations().unwrap() + 1,
+        Fault::Error(ErrorKind::Other),
+    )
+    .unwrap();
+    assert!(matches!(db.checkpoint(), Err(DbError::Store(_))));
+    assert!(matches!(db.commit(&put("b", "2")), Err(DbError::ReadOnly)));
+}
+
+#[test]
+fn create_refuses_an_existing_journal_even_with_an_empty_data_file() {
+    let disk = SimDisk::new(1);
+    let _journal = disk.create(WAL_FILE).unwrap();
+    assert!(matches!(create(&disk), Err(DbError::AlreadyExists)));
+    let _data = disk.create(DATA_FILE).unwrap();
+    assert!(matches!(create(&disk), Err(DbError::AlreadyExists)));
+
+    let disk = SimDisk::new(1);
+    let db = create(&disk).unwrap();
+    drop(db);
+    assert!(matches!(create(&disk), Err(DbError::AlreadyExists)));
+}
+
+#[test]
+fn a_missing_journal_of_a_used_database_is_refused() {
+    let disk = SimDisk::new(1);
+    let db = create(&disk).unwrap();
+    let superblock = *db.superblock();
+    drop(db);
+    let mut db = Database::open(&disk).unwrap();
+    let _tx = db.commit(&put("a", "1")).unwrap();
+    db.checkpoint().unwrap();
+    assert!(db.superblock().generation > superblock.generation);
+    let data = disk.open(DATA_FILE).unwrap();
+    let mut bytes = vec![0; usize::try_from(data.len().unwrap()).unwrap()];
+    data.read_exact_at(0, &mut bytes).unwrap();
+    let copy = SimDisk::new(2);
+    let mut file = copy.create(DATA_FILE).unwrap();
+    file.write_at(0, &bytes).unwrap();
+    file.sync().unwrap();
+    assert!(matches!(
+        Database::open(&copy),
+        Err(DbError::MissingJournal)
+    ));
+}
+
+fn open_with_journal(
+    records: &[(u64, u64, RecordBody)],
+) -> TestResult<Result<Database<SimFile>, DbError>> {
+    let disk = SimDisk::new(1);
+    let wal_id = create(&disk)?.superblock().wal_id;
+    let mut bytes = Vec::new();
+    for (lsn, tx_id, body) in records {
+        let record = Record {
+            lsn: *lsn,
+            tx_id: *tx_id,
+            body: body.clone(),
+        };
+        let offset = u64::try_from(bytes.len())?;
+        bytes.extend(record.encode(offset, &wal_id)?);
+    }
+    let mut file = disk.open(WAL_FILE)?;
+    file.write_at(0, &bytes)?;
+    file.sync()?;
+    assert_eq!(wal::read(&file, &wal_id)?.records.len(), records.len());
+    Ok(Database::open(&disk))
+}
+
+#[test]
+fn a_journal_that_the_engine_could_not_have_written_is_refused() {
+    let begin = || RecordBody::Begin {
+        goal: String::new(),
+        confirmed_through: 0,
+    };
+    let change = || RecordBody::Put {
+        key: b"k".to_vec(),
+        value: b"v".to_vec(),
+    };
+    let commit = |change_count| RecordBody::Commit {
+        commit_time: 0,
+        change_count,
+    };
+    let cases: [&[(u64, u64, RecordBody)]; 6] = [
+        &[(2, 1, begin())],
+        &[(1, 2, begin())],
+        &[(1, 1, change())],
+        &[(1, 1, begin()), (2, 1, begin())],
+        &[(1, 1, begin()), (2, 2, change())],
+        &[(1, 1, begin()), (2, 1, change()), (3, 1, commit(2))],
+    ];
+    for records in cases {
+        assert!(
+            matches!(
+                open_with_journal(records).unwrap(),
+                Err(DbError::InconsistentJournal { .. })
+            ),
+            "{records:?}"
+        );
+    }
+    let mut db = open_with_journal(&[(1, 1, begin()), (2, 1, change())])
+        .unwrap()
+        .unwrap();
+    assert_eq!(value(&mut db, "k").unwrap(), None);
+}
+
+#[derive(Default)]
+struct Client {
+    confirmed: Model,
+    in_flight: Option<Model>,
+}
+
+fn scenario(disk: &SimDisk, client: &mut Client) -> Result<(), DbError> {
+    let mut db = Database::create_with(disk, Settings::default(), SMALL)?;
+    for round in 0..8_u32 {
+        let mut tx = Transaction::new(format!("round {round}"));
+        let mut next = client.confirmed.clone();
+        for i in 0..4_u32 {
+            let key = format!("key/{}", (round.wrapping_mul(3).wrapping_add(i)) % 11).into_bytes();
+            if round.wrapping_add(i) % 5 == 4 {
+                tx.delete(key.clone());
+                let _old = next.remove(&key);
+            } else {
+                let value = format!("{round}/{i}/").repeat(20).into_bytes();
+                tx.put(key.clone(), value.clone());
+                next.extend([(key, value)]);
+            }
+        }
+        client.in_flight = Some(next.clone());
+        let _tx = db.commit(&tx)?;
+        client.confirmed = next;
+        client.in_flight = None;
+        if round == 4 {
+            drop(db);
+            db = Database::open_with(disk, SMALL)?;
+        }
+    }
+    Ok(())
+}
+
+fn verify(disk: &SimDisk, client: &Client, context: &str) -> TestResult {
+    let mut db = match Database::open_with(disk, SMALL) {
+        Ok(db) => db,
+        Err(err) if client.confirmed.is_empty() => {
+            drop(err);
+            create(disk).or_else(|_| Database::open(disk))?
+        }
+        Err(err) => return Err(format!("{context}: {err}").into()),
+    };
+    let found = contents(&mut db)?;
+    assert!(
+        found == client.confirmed || Some(&found) == client.in_flight.as_ref(),
+        "{context}: {found:?}"
+    );
+    let _tx = db.commit(&put("after", "1"))?;
+    let mut db = Database::open(&restarted(disk)?)?;
+    let mut expected = found;
+    expected.extend([(b"after".to_vec(), b"1".to_vec())]);
+    assert_eq!(contents(&mut db)?, expected, "{context}");
+    Ok(())
+}
+
+fn operations_of_the_scenario() -> TestResult<u64> {
+    let disk = SimDisk::new(0);
+    scenario(&disk, &mut Client::default())?;
+    Ok(disk.operations()?)
+}
+
+fn fault_at_every_operation(fault: Fault) -> TestResult {
+    for operation in 1..=operations_of_the_scenario()? {
+        let disk = SimDisk::new(operation);
+        let mut client = Client::default();
+        disk.inject(operation, fault)?;
+        let _outcome = scenario(&disk, &mut client);
+        let disk = restarted(&disk)?;
+        verify(&disk, &client, &format!("{fault:?} at {operation}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_crash_at_every_disk_operation_keeps_transactions_whole() {
+    fault_at_every_operation(Fault::Crash).unwrap();
+}
+
+#[test]
+fn an_error_at_every_disk_operation_keeps_transactions_whole() {
+    fault_at_every_operation(Fault::Error(ErrorKind::Other)).unwrap();
+}
+
+#[test]
+fn a_crash_during_recovery_keeps_transactions_whole() {
+    let prepare = |seed| {
+        let disk = SimDisk::new(seed);
+        let mut db = create(&disk).unwrap();
+        let mut client = Client::default();
+        for i in 0..5 {
+            let key = format!("key/{i}");
+            let _tx = db.commit(&put(&key, "v")).unwrap();
+            client.confirmed.extend([(key.into_bytes(), b"v".to_vec())]);
+        }
+        (restarted(&disk).unwrap(), client)
+    };
+    let (disk, _client) = prepare(0);
+    let before = disk.operations().unwrap();
+    drop(Database::open(&disk).unwrap());
+    let recovery = disk.operations().unwrap() - before;
+
+    for step in 1..=recovery {
+        for seed in 0..8 {
+            let (disk, client) = prepare(seed);
+            disk.inject(disk.operations().unwrap() + step, Fault::Crash)
+                .unwrap();
+            let _error = Database::open(&disk).unwrap_err();
+            let disk = restarted(&disk).unwrap();
+            verify(
+                &disk,
+                &client,
+                &format!("recovery step {step}, seed {seed}"),
+            )
+            .unwrap();
+        }
+    }
+}

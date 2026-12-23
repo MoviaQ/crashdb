@@ -1,0 +1,504 @@
+use std::collections::HashSet;
+use std::error::Error;
+use std::fmt;
+use std::hash::{BuildHasher, RandomState};
+use std::io::{self, ErrorKind};
+use std::ops::RangeBounds;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::disk::{Disk, DiskFile};
+use crate::format::{Settings, Superblock, WAL_ID_LEN};
+use crate::store::{DEFAULT_CACHE_FRAMES, LogPosition, Store, StoreError};
+use crate::tree::{MAX_KEY_LEN, MAX_VALUE_LEN, Scan};
+use crate::wal::{
+    self, MAX_GOAL_BYTES, MAX_GOAL_CHARS, MAX_TX_CHANGES, Record, RecordBody, WAL_FILE, WalError,
+};
+
+pub const DEFAULT_CHECKPOINT_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    pub cache_frames: usize,
+    pub checkpoint_bytes: u64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            cache_frames: DEFAULT_CACHE_FRAMES,
+            checkpoint_bytes: DEFAULT_CHECKPOINT_BYTES,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Condition {
+    Value(Vec<u8>),
+    Absent,
+}
+
+#[derive(Debug, Clone)]
+struct Change {
+    key: Vec<u8>,
+    value: Option<Vec<u8>>,
+    condition: Option<Condition>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Transaction {
+    goal: String,
+    changes: Vec<Change>,
+}
+
+impl Transaction {
+    pub fn new(goal: impl Into<String>) -> Self {
+        Self {
+            goal: goal.into(),
+            changes: Vec::new(),
+        }
+    }
+
+    pub fn put(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
+        self.push(key.into(), Some(value.into()), None);
+    }
+
+    pub fn put_if(
+        &mut self,
+        key: impl Into<Vec<u8>>,
+        value: impl Into<Vec<u8>>,
+        condition: Condition,
+    ) {
+        self.push(key.into(), Some(value.into()), Some(condition));
+    }
+
+    pub fn delete(&mut self, key: impl Into<Vec<u8>>) {
+        self.push(key.into(), None, None);
+    }
+
+    pub fn delete_if(&mut self, key: impl Into<Vec<u8>>, condition: Condition) {
+        self.push(key.into(), None, Some(condition));
+    }
+
+    fn push(&mut self, key: Vec<u8>, value: Option<Vec<u8>>, condition: Option<Condition>) {
+        self.changes.push(Change {
+            key,
+            value,
+            condition,
+        });
+    }
+
+    fn validate(&self, settings: Settings) -> Result<(), DbError> {
+        if settings.require_goal && self.goal.is_empty() {
+            return Err(DbError::GoalRequired);
+        }
+        within(Limit::GoalChars, self.goal.chars().count())?;
+        within(Limit::GoalBytes, self.goal.len())?;
+        within(Limit::Changes, self.changes.len())?;
+        let mut keys = HashSet::new();
+        for change in &self.changes {
+            within(Limit::KeyBytes, change.key.len())?;
+            if let Some(value) = &change.value {
+                within(Limit::ValueBytes, value.len())?;
+            }
+            if !keys.insert(change.key.as_slice()) {
+                return Err(DbError::DuplicateKey {
+                    key: change.key.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    KeyBytes,
+    ValueBytes,
+    GoalChars,
+    GoalBytes,
+    Changes,
+}
+
+impl Limit {
+    fn max(self) -> usize {
+        match self {
+            Self::KeyBytes => MAX_KEY_LEN,
+            Self::ValueBytes => MAX_VALUE_LEN,
+            Self::GoalChars => MAX_GOAL_CHARS,
+            Self::GoalBytes => MAX_GOAL_BYTES,
+            Self::Changes => MAX_TX_CHANGES,
+        }
+    }
+}
+
+fn within(limit: Limit, actual: usize) -> Result<(), DbError> {
+    if actual > limit.max() {
+        return Err(DbError::LimitExceeded { limit, actual });
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+pub enum DbError {
+    GoalRequired,
+    DuplicateKey {
+        key: Vec<u8>,
+    },
+    LimitExceeded {
+        limit: Limit,
+        actual: usize,
+    },
+    ConditionFailed {
+        key: Vec<u8>,
+        expected: Option<Vec<u8>>,
+        actual: Option<Vec<u8>>,
+    },
+    ReadOnly,
+    CommitUnknown(io::Error),
+    AlreadyExists,
+    MissingJournal,
+    InconsistentJournal {
+        lsn: u64,
+    },
+    NumbersExhausted,
+    Journal(WalError),
+    Io(io::Error),
+    Store(StoreError),
+}
+
+impl fmt::Display for DbError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = |bytes: &Option<Vec<u8>>| match bytes {
+            Some(bytes) => format!("{:?}", String::from_utf8_lossy(bytes)),
+            None => "no such key".to_owned(),
+        };
+        match self {
+            Self::GoalRequired => write!(f, "this database requires a goal. Nothing was written."),
+            Self::DuplicateKey { key } => write!(
+                f,
+                "key {:?} appears more than once. Nothing was written.",
+                String::from_utf8_lossy(key)
+            ),
+            Self::LimitExceeded { limit, actual } => {
+                let max = limit.max();
+                let over = actual.saturating_sub(max);
+                let (what, unit) = match limit {
+                    Limit::KeyBytes => ("key", "bytes"),
+                    Limit::ValueBytes => ("value", "bytes"),
+                    Limit::GoalChars => ("goal", "characters"),
+                    Limit::GoalBytes => ("goal", "bytes"),
+                    Limit::Changes => ("transaction", "changes"),
+                };
+                write!(
+                    f,
+                    "{what} has {actual} {unit}, the limit is {max} ({over} over)"
+                )
+            }
+            Self::ConditionFailed {
+                key,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "condition failed for key {:?}: expected {}, found {}. Nothing was written.",
+                String::from_utf8_lossy(key),
+                text(expected),
+                text(actual)
+            ),
+            Self::ReadOnly => write!(
+                f,
+                "the database stopped accepting writes after a disk error; open it again"
+            ),
+            Self::CommitUnknown(err) => write!(
+                f,
+                "the disk failed during commit ({err}): the change may or may not be saved. Check before retrying"
+            ),
+            Self::AlreadyExists => write!(f, "the database already exists"),
+            Self::MissingJournal => write!(f, "the journal {WAL_FILE} is missing"),
+            Self::InconsistentJournal { lsn } => {
+                write!(f, "the journal is inconsistent at record {lsn}")
+            }
+            Self::NumbersExhausted => write!(f, "transaction or record numbers ran out"),
+            Self::Journal(err) => write!(f, "journal error: {err}"),
+            Self::Io(err) => write!(f, "disk error: {err}"),
+            Self::Store(err) => write!(f, "storage error: {err}"),
+        }
+    }
+}
+
+impl Error for DbError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::CommitUnknown(err) | Self::Io(err) => Some(err),
+            Self::Journal(err) => Some(err),
+            Self::Store(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for DbError {
+    fn from(err: io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+impl From<StoreError> for DbError {
+    fn from(err: StoreError) -> Self {
+        match err {
+            StoreError::AlreadyExists => Self::AlreadyExists,
+            err => Self::Store(err),
+        }
+    }
+}
+
+impl From<WalError> for DbError {
+    fn from(err: WalError) -> Self {
+        Self::Journal(err)
+    }
+}
+
+#[derive(Debug)]
+pub struct Database<F> {
+    store: Store<F>,
+    journal: F,
+    journal_len: u64,
+    checkpoint_bytes: u64,
+    last_tx: u64,
+    last_lsn: u64,
+    read_only: bool,
+}
+
+impl<F: DiskFile> Database<F> {
+    pub fn create<D: Disk<File = F>>(disk: &D, settings: Settings) -> Result<Self, DbError> {
+        Self::create_with(disk, settings, Options::default())
+    }
+
+    pub fn create_with<D: Disk<File = F>>(
+        disk: &D,
+        settings: Settings,
+        options: Options,
+    ) -> Result<Self, DbError> {
+        match disk.open(WAL_FILE) {
+            Ok(_) => return Err(DbError::AlreadyExists),
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+        let log = LogPosition {
+            tx_id: 0,
+            lsn: 0,
+            wal_id: new_journal_id(),
+        };
+        let store = Store::create_with_cache(disk, settings, log, options.cache_frames)?;
+        Ok(Self {
+            store,
+            journal: disk.create(WAL_FILE)?,
+            journal_len: 0,
+            checkpoint_bytes: options.checkpoint_bytes,
+            last_tx: 0,
+            last_lsn: 0,
+            read_only: false,
+        })
+    }
+
+    pub fn open<D: Disk<File = F>>(disk: &D) -> Result<Self, DbError> {
+        Self::open_with(disk, Options::default())
+    }
+
+    pub fn open_with<D: Disk<File = F>>(disk: &D, options: Options) -> Result<Self, DbError> {
+        let store = Store::open_with_cache(disk, options.cache_frames)?;
+        let superblock = *store.superblock();
+        let journal = match disk.open(WAL_FILE) {
+            Ok(journal) => journal,
+            Err(err) if err.kind() == ErrorKind::NotFound && superblock.generation == 2 => {
+                disk.create(WAL_FILE)?
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => return Err(DbError::MissingJournal),
+            Err(err) => return Err(err.into()),
+        };
+        let mut db = Self {
+            store,
+            journal,
+            journal_len: 0,
+            checkpoint_bytes: options.checkpoint_bytes,
+            last_tx: superblock.checkpoint_tx_id,
+            last_lsn: superblock.checkpoint_lsn,
+            read_only: false,
+        };
+        db.replay(&superblock.wal_id)?;
+        db.checkpoint()?;
+        Ok(db)
+    }
+
+    fn replay(&mut self, journal_id: &[u8; WAL_ID_LEN]) -> Result<(), DbError> {
+        let mut expected_lsn = self.last_lsn.checked_add(1);
+        let mut open: Option<(u64, Vec<RecordBody>)> = None;
+        for Record { lsn, tx_id, body } in wal::read(&self.journal, journal_id)?.records {
+            let inconsistent = || DbError::InconsistentJournal { lsn };
+            if expected_lsn != Some(lsn) {
+                return Err(inconsistent());
+            }
+            expected_lsn = lsn.checked_add(1);
+            match (body, &mut open) {
+                (RecordBody::Begin { .. }, None) if self.last_tx.checked_add(1) == Some(tx_id) => {
+                    open = Some((tx_id, Vec::new()));
+                }
+                (
+                    change @ (RecordBody::Put { .. } | RecordBody::Delete { .. }),
+                    Some((tx, changes)),
+                ) if *tx == tx_id => changes.push(change),
+                (RecordBody::Commit { change_count, .. }, Some((tx, changes)))
+                    if *tx == tx_id && usize::try_from(change_count) == Ok(changes.len()) =>
+                {
+                    for change in changes.drain(..) {
+                        match change {
+                            RecordBody::Put { key, value } => self.store.insert(&key, &value),
+                            RecordBody::Delete { key } => self.store.delete(&key),
+                            RecordBody::Begin { .. } | RecordBody::Commit { .. } => {
+                                return Err(inconsistent());
+                            }
+                        }
+                        .map_err(StoreError::from)?;
+                    }
+                    open = None;
+                    self.last_tx = tx_id;
+                    self.last_lsn = lsn;
+                }
+                _ => return Err(inconsistent()),
+            }
+        }
+        Ok(())
+    }
+
+    pub fn commit(&mut self, transaction: &Transaction) -> Result<u64, DbError> {
+        if self.read_only {
+            return Err(DbError::ReadOnly);
+        }
+        transaction.validate(self.store.superblock().settings)?;
+        for change in &transaction.changes {
+            let Some(condition) = &change.condition else {
+                continue;
+            };
+            let expected = match condition {
+                Condition::Value(value) => Some(value),
+                Condition::Absent => None,
+            };
+            let actual = self.store.get(&change.key)?;
+            if actual.as_ref() != expected {
+                return Err(DbError::ConditionFailed {
+                    key: change.key.clone(),
+                    expected: expected.cloned(),
+                    actual,
+                });
+            }
+        }
+        if self.journal_len >= self.checkpoint_bytes {
+            self.checkpoint()?;
+        }
+
+        let tx_id = self
+            .last_tx
+            .checked_add(1)
+            .ok_or(DbError::NumbersExhausted)?;
+        let (bytes, last_lsn) = self.encode(tx_id, transaction)?;
+        let written = u64::try_from(bytes.len()).map_err(io::Error::other)?;
+
+        self.read_only = true;
+        self.journal
+            .write_at(self.journal_len, &bytes)
+            .and_then(|()| self.journal.sync())
+            .map_err(DbError::CommitUnknown)?;
+        for change in &transaction.changes {
+            match &change.value {
+                Some(value) => self.store.insert(&change.key, value),
+                None => self.store.delete(&change.key),
+            }
+            .map_err(|err| DbError::CommitUnknown(io::Error::other(err)))?;
+        }
+        self.read_only = false;
+
+        self.journal_len = self.journal_len.saturating_add(written);
+        self.last_tx = tx_id;
+        self.last_lsn = last_lsn;
+        Ok(tx_id)
+    }
+
+    fn encode(&self, tx_id: u64, transaction: &Transaction) -> Result<(Vec<u8>, u64), DbError> {
+        let journal_id = self.store.superblock().wal_id;
+        let commit_time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_secs();
+        let change_count = u32::try_from(transaction.changes.len()).map_err(io::Error::other)?;
+        let begin = RecordBody::Begin {
+            goal: transaction.goal.clone(),
+            confirmed_through: self.last_tx,
+        };
+        let changes = transaction.changes.iter().map(|change| {
+            let key = change.key.clone();
+            match &change.value {
+                Some(value) => RecordBody::Put {
+                    key,
+                    value: value.clone(),
+                },
+                None => RecordBody::Delete { key },
+            }
+        });
+        let commit = RecordBody::Commit {
+            commit_time,
+            change_count,
+        };
+
+        let mut bytes = Vec::new();
+        let mut lsn = self.last_lsn;
+        for body in std::iter::once(begin).chain(changes).chain([commit]) {
+            lsn = lsn.checked_add(1).ok_or(DbError::NumbersExhausted)?;
+            let written = u64::try_from(bytes.len()).map_err(io::Error::other)?;
+            let offset = self.journal_len.saturating_add(written);
+            bytes.extend(Record { lsn, tx_id, body }.encode(offset, &journal_id)?);
+        }
+        Ok((bytes, lsn))
+    }
+
+    pub fn checkpoint(&mut self) -> Result<(), DbError> {
+        if self.read_only {
+            return Err(DbError::ReadOnly);
+        }
+        self.read_only = true;
+        self.store.checkpoint(LogPosition {
+            tx_id: self.last_tx,
+            lsn: self.last_lsn,
+            wal_id: new_journal_id(),
+        })?;
+        self.journal.set_len(0)?;
+        self.journal.sync()?;
+        self.journal_len = 0;
+        self.read_only = false;
+        Ok(())
+    }
+
+    pub fn superblock(&self) -> &Superblock {
+        self.store.superblock()
+    }
+
+    pub fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
+        Ok(self.store.get(key)?)
+    }
+
+    pub fn scan<'a>(
+        &'a mut self,
+        range: impl RangeBounds<&'a [u8]>,
+    ) -> Result<Scan<'a, F>, DbError> {
+        Ok(self.store.scan(range)?)
+    }
+
+    pub fn check(&mut self) -> Result<(), DbError> {
+        Ok(self.store.check()?)
+    }
+}
+
+fn new_journal_id() -> [u8; WAL_ID_LEN] {
+    let half = || RandomState::new().hash_one(0_u8);
+    let id = u128::from(half()) << 64 | u128::from(half());
+    id.to_le_bytes()
+}

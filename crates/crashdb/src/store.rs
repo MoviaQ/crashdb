@@ -10,8 +10,7 @@
 //! jest zapisywana.
 //!
 //! Strony drzewa są czytane i zapisywane przez cache o stałej liczbie ramek
-//! (CD-008). Zmiany od ostatniego checkpointu giną przy awarii, dopóki nie
-//! powstanie dziennik (CD-011).
+//! (CD-008).
 
 use std::error::Error;
 use std::fmt;
