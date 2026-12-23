@@ -1,5 +1,3 @@
-//! Testy uruchamiają zbudowany program, tak jak zrobi to użytkownik.
-
 use std::process::Command;
 
 #[test]

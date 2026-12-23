@@ -1,4 +1,3 @@
-# Zasady dla cudzych bibliotek. Sprawdza je `cargo deny check`.
 [graph]
 all-features = true
 

@@ -1,80 +1,33 @@
-//! Binarny format stron drzewa i superblocku (`docs/PROJEKT.md`, sekcja 3).
-//!
-//! Wszystkie liczby wielobajtowe są zapisywane w kolejności little-endian.
-//! Ostatnie 4 bajty (`4092..4096`) każdej strony i każdego superblocku to
-//! suma kontrolna CRC32C obliczona z bajtów `0..4092`.
-//!
-//! ## Układ strony (`PAGE_SIZE` = 4096 B)
-//!
-//! - `0..4`: magic `b"CRPG"`
-//! - `4`: `page_type` (`1` = `Leaf`, `2` = `Internal`)
-//! - `5..8`: zarezerwowane (`0`)
-//! - `8..16`: `page_id` (`u64`)
-//! - `16..20`: `entry_count` (`u32`)
-//! - `20..28`: `generation` (`u64`)
-//! - `28..32`: zarezerwowane (`0`)
-//! - `32..4092`: treść strony (`PAGE_BODY_SIZE` = 4060 B)
-//! - `4092..4096`: suma kontrolna CRC32C (`u32`)
-//!
-//! ## Układ superblocku (`PAGE_SIZE` = 4096 B)
-//!
-//! - `0..4`: magic `b"CRSB"`
-//! - `4..8`: `format_version` (`u32`, obecnie `1`)
-//! - `8..16`: `generation` (`u64`)
-//! - `16..24`: `root_page_id` (`u64`)
-//! - `24..32`: `page_count` (`u64`)
-//! - `32..40`: `checkpoint_tx_id` (`u64`)
-//! - `40..48`: `checkpoint_lsn` (`u64`)
-//! - `48`: `settings.require_goal` (`0` = false, `1` = true)
-//! - `49..56`: zarezerwowane (`0`)
-//! - `56..64`: `settings.history_len` (`u64`, domyślnie `100_000`)
-//! - `64..80`: `wal_id` (`[u8; 16]`)
-//! - `80..4092`: zarezerwowane (`0`)
-//! - `4092..4096`: suma kontrolna CRC32C (`u32`)
-
 use std::error::Error;
 use std::fmt;
 
 use crate::checksum::crc32c;
 
-/// Rozmiar jednej strony i jednego slotu superblocku w bajtach (4 KB).
 pub const PAGE_SIZE: usize = 4096;
 
-/// Rozmiar nagłówka strony w bajtach.
 pub const PAGE_HEADER_SIZE: usize = 32;
 
-/// Rozmiar pola sumy kontrolnej na końcu strony i superblocku.
 pub const CHECKSUM_SIZE: usize = 4;
 
-/// Liczba bajtów dostępnych na zawartość strony między nagłówkiem a sumą.
 pub const PAGE_BODY_SIZE: usize = PAGE_SIZE - PAGE_HEADER_SIZE - CHECKSUM_SIZE;
 
-/// Znacznik początku poprawnej strony.
 pub const PAGE_MAGIC: [u8; 4] = *b"CRPG";
 
-/// Znacznik początku poprawnego superblocku.
 pub const SUPERBLOCK_MAGIC: [u8; 4] = *b"CRSB";
 
-/// Rozmiar stałego nagłówka superblocku (pola przed zarezerwowanymi zerami).
 pub const SUPERBLOCK_HEADER_SIZE: usize = 80;
 
-/// Jedyna obsługiwana obecnie wersja formatu na dysku.
 pub const FORMAT_VERSION: u32 = 1;
 
-/// Domyślna długość historii celów w transakcjach (`docs/PROJEKT.md`, sekcja 3).
 pub const DEFAULT_HISTORY_LEN: u64 = 100_000;
 
-/// Rozmiar losowego identyfikatora bieżącego dziennika WAL.
 pub const WAL_ID_LEN: usize = 16;
 
 const CHECKSUM_OFFSET: usize = PAGE_SIZE - CHECKSUM_SIZE;
 
-/// Typ strony drzewa B+.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageType {
-    /// Strona liścia z parami klucz–wartość.
     Leaf,
-    /// Strona wewnętrzna z kluczami i numerami potomków.
     Internal,
 }
 
@@ -95,7 +48,6 @@ impl PageType {
     }
 }
 
-/// Błąd dekodowania strony lub superblocku.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormatError {
     InvalidLength {
@@ -173,7 +125,6 @@ impl fmt::Display for FormatError {
 
 impl Error for FormatError {}
 
-/// Strona drzewa B+ w pamięci, gotowa do zapisu na dysk jako 4096 bajtów.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
     pub page_type: PageType,
@@ -184,7 +135,6 @@ pub struct Page {
 }
 
 impl Page {
-    /// Tworzy nową stronę z wyzerowaną zawartością.
     pub fn new(page_type: PageType, page_id: u64, entry_count: u32, generation: u64) -> Self {
         Self {
             page_type,
@@ -195,7 +145,6 @@ impl Page {
         }
     }
 
-    /// Koduje stronę do przekazanego bufora o rozmiarze `PAGE_SIZE`.
     pub fn encode_into(&self, out: &mut [u8; PAGE_SIZE]) {
         out.fill(0);
         out[0..4].copy_from_slice(&PAGE_MAGIC);
@@ -209,14 +158,12 @@ impl Page {
         out[CHECKSUM_OFFSET..].copy_from_slice(&checksum.to_le_bytes());
     }
 
-    /// Koduje stronę do nowej tablicy `PAGE_SIZE` bajtów.
     pub fn encode(&self) -> [u8; PAGE_SIZE] {
         let mut out = [0u8; PAGE_SIZE];
         self.encode_into(&mut out);
         out
     }
 
-    /// Dekoduje i weryfikuje stronę z surowych bajtów.
     pub fn decode(bytes: &[u8]) -> Result<Self, FormatError> {
         const KIND: &str = "strona";
         let buf = require_page_size(bytes, KIND)?;
@@ -244,12 +191,9 @@ impl Page {
     }
 }
 
-/// Ustawienia bazy przechowywane w superblocku.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
-    /// Czy każda transakcja zapisująca musi mieć niepusty cel.
     pub require_goal: bool,
-    /// Maksymalna liczba transakcji przechowywanych w historii celów.
     pub history_len: u64,
 }
 
@@ -262,7 +206,6 @@ impl Default for Settings {
     }
 }
 
-/// Zakładka (superblock) pliku danych `data.db`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Superblock {
     pub format_version: u32,
@@ -276,7 +219,6 @@ pub struct Superblock {
 }
 
 impl Superblock {
-    /// Tworzy superblock z bieżącą wersją formatu (`FORMAT_VERSION`).
     pub fn new(
         generation: u64,
         root_page_id: u64,
@@ -298,7 +240,6 @@ impl Superblock {
         }
     }
 
-    /// Koduje superblock do przekazanego bufora o rozmiarze `PAGE_SIZE`.
     pub fn encode_into(&self, out: &mut [u8; PAGE_SIZE]) {
         out.fill(0);
         out[0..4].copy_from_slice(&SUPERBLOCK_MAGIC);
@@ -316,14 +257,12 @@ impl Superblock {
         out[CHECKSUM_OFFSET..].copy_from_slice(&checksum.to_le_bytes());
     }
 
-    /// Koduje superblock do nowej tablicy `PAGE_SIZE` bajtów.
     pub fn encode(&self) -> [u8; PAGE_SIZE] {
         let mut out = [0u8; PAGE_SIZE];
         self.encode_into(&mut out);
         out
     }
 
-    /// Dekoduje i weryfikuje superblock z surowych bajtów.
     pub fn decode(bytes: &[u8]) -> Result<Self, FormatError> {
         const KIND: &str = "superblock";
         let buf = require_page_size(bytes, KIND)?;
@@ -370,11 +309,6 @@ impl Superblock {
     }
 }
 
-/// Wybiera poprawny superblock z dwóch slotów, preferując wyższą generację.
-///
-/// Jeśli którykolwiek poprawnie podpisany sumą kontrolną slot ma nieznaną
-/// wersję formatu, zwraca `FormatError::UnsupportedVersion`, zamiast po cichu
-/// cofać się do drugiego slotu.
 pub fn select_superblock(slot_a: &[u8], slot_b: &[u8]) -> Result<Superblock, FormatError> {
     match (Superblock::decode(slot_a), Superblock::decode(slot_b)) {
         (Ok(a), Ok(b)) => {

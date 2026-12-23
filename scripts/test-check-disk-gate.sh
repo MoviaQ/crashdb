@@ -1,5 +1,4 @@
 #!/bin/sh
-# Testy fail-closed bramki scripts/check-disk-gate.sh (POSIX sh).
 
 set -eu
 

@@ -1,18 +1,3 @@
-//! Plik danych `data.db`: tworzenie, otwieranie i checkpoint drzewa.
-//!
-//! Plik składa się z miejsc po [`PAGE_SIZE`] bajtów. Miejsca 0 i 1 zajmują
-//! superblocki, a strona drzewa o numerze `N` leży w miejscu `N`. Superblock o
-//! generacji nieparzystej leży w miejscu 0, a o parzystej w miejscu 1, więc nowy
-//! zawsze zastępuje starszy z dwóch.
-//!
-//! Strona, do której prowadzi obowiązujący superblock, nigdy nie jest nadpisywana
-//! (decyzja 0005). Wolne są wszystkie pozostałe, dlatego lista wolnych stron nie
-//! jest zapisywana.
-//!
-//! Strony drzewa są czytane i zapisywane przez cache o stałej liczbie ramek
-//! (CD-008). Zmiany od ostatniego checkpointu giną przy awarii, dopóki nie
-//! powstanie dziennik (CD-011).
-
 use std::error::Error;
 use std::fmt;
 use std::io::{self, ErrorKind};
@@ -27,24 +12,17 @@ use crate::format::{
 };
 use crate::tree::{Scan, Tree, TreeError};
 
-/// Nazwa pliku danych w katalogu bazy.
 pub const DATA_FILE: &str = "data.db";
 
-/// Domyślna liczba ramek cache stron (1024 strony, czyli 4 MiB).
 pub const DEFAULT_CACHE_FRAMES: usize = 1024;
 
 const PAGE_LEN: u64 = 4096;
 const _: () = assert!(PAGE_SIZE == 4096);
 
-/// Numer pierwszej strony drzewa, zaraz za superblockami.
 pub(crate) const FIRST_PAGE_ID: u64 = 2;
 
-/// Liczba miejsc w pliku nowej bazy: superblocki i pusty liść.
 const NEW_PAGE_COUNT: u64 = 3;
 
-/// Dokąd sięga checkpoint i jaki dziennik obowiązuje po nim.
-///
-/// Podaje to właściciel dziennika. `wal_id` musi być za każdym razem nowy i losowy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogPosition {
     pub tx_id: u64,
@@ -52,14 +30,11 @@ pub struct LogPosition {
     pub wal_id: [u8; WAL_ID_LEN],
 }
 
-/// Błąd pliku danych.
 #[derive(Debug)]
 pub enum StoreError {
     Io(io::Error),
     Tree(TreeError),
-    /// Nie ma poprawnego superblocku albo jego wersja jest nieznana.
     Superblock(FormatError),
-    /// Najnowszy superblock leży w miejscu przeznaczonym dla drugiego.
     MisplacedSuperblock {
         generation: u64,
     },
@@ -67,12 +42,10 @@ pub enum StoreError {
         page_id: u64,
         cause: FormatError,
     },
-    /// Na miejscu strony leży strona o innym numerze.
     WrongPage {
         page_id: u64,
         found: u64,
     },
-    /// Stronę nadpisał już nowszy checkpoint, którego superblock zginął.
     PageNewerThanSuperblock {
         page_id: u64,
         page: u64,
@@ -82,20 +55,15 @@ pub enum StoreError {
         page_id: u64,
         page_count: u64,
     },
-    /// Plik jest krótszy, niż mówi superblock.
     FileTooShort {
         len: u64,
         page_count: u64,
     },
-    /// Tworzenie bazy zostało przerwane, więc bazy jeszcze nie ma.
     Unfinished,
     AlreadyExists,
     GenerationsExhausted,
-    /// Po błędzie zapisu superblocku nie wiadomo, która wersja leży na dysku.
     NeedsReopen,
-    /// Cache stron musi mieć co najmniej jedną ramkę.
     InvalidCacheSize,
-    /// Wszystkie ramki cache są w użyciu, więc nie da się wczytać kolejnej strony.
     CacheAllInUse,
 }
 
@@ -181,22 +149,15 @@ impl From<CacheError<StoreError>> for StoreError {
     }
 }
 
-/// Otwarty plik danych razem z drzewem.
 #[derive(Debug)]
 pub struct Store<F> {
     file: F,
-    /// Obowiązujący superblock, trwały na dysku.
     superblock: Superblock,
     tree: Tree,
     needs_reopen: bool,
 }
 
 impl<F: DiskFile> Store<F> {
-    /// Tworzy pustą bazę albo kończy tworzenie przerwane awarią.
-    ///
-    /// Baza istnieje dopiero od zapisu drugiego superblocku. Wcześniej
-    /// [`Self::open`] zgłasza [`StoreError::Unfinished`]. Drzewo korzysta z cache
-    /// o [`DEFAULT_CACHE_FRAMES`] ramkach.
     pub fn create<D: Disk<File = F>>(
         disk: &D,
         settings: Settings,
@@ -205,7 +166,6 @@ impl<F: DiskFile> Store<F> {
         Self::create_with_cache(disk, settings, log, DEFAULT_CACHE_FRAMES)
     }
 
-    /// Tworzy pustą bazę z cache o podanej liczbie ramek.
     pub fn create_with_cache<D: Disk<File = F>>(
         disk: &D,
         settings: Settings,
@@ -222,8 +182,6 @@ impl<F: DiskFile> Store<F> {
                 if !Head::read(&file)?.is_unfinished() {
                     return Err(StoreError::AlreadyExists);
                 }
-                // Drugi superblock mógł zostać zapisany w części. Bez wyczyszczenia go
-                // awaria w połowie nowego pierwszego zostawiłaby dwa uszkodzone.
                 file.write_at(page_offset(1)?, &[0; PAGE_SIZE])?;
                 file.sync()?;
                 file
@@ -245,14 +203,10 @@ impl<F: DiskFile> Store<F> {
         })
     }
 
-    /// Otwiera bazę i sprawdza całe drzewo. Zwraca błąd, gdy coś jest uszkodzone.
-    ///
-    /// Drzewo korzysta z cache o [`DEFAULT_CACHE_FRAMES`] ramkach.
     pub fn open<D: Disk<File = F>>(disk: &D) -> Result<Self, StoreError> {
         Self::open_with_cache(disk, DEFAULT_CACHE_FRAMES)
     }
 
-    /// Otwiera bazę z cache o podanej liczbie ramek.
     pub fn open_with_cache<D: Disk<File = F>>(
         disk: &D,
         cache_frames: usize,
@@ -290,9 +244,6 @@ impl<F: DiskFile> Store<F> {
             cache_frames,
         )?;
 
-        // Poprzedni program mógł zginąć przed `sync` albo dostać z niego błąd. Wtedy
-        // ten superblock widać w pliku, choć nie ma go na nośniku, a następny
-        // checkpoint zniszczyłby jedyny trwały. Zapisujemy go więc jeszcze raz.
         write_superblock(&mut file, &superblock)?;
         Ok(Self {
             file,
@@ -302,11 +253,6 @@ impl<F: DiskFile> Store<F> {
         })
     }
 
-    /// Utrwala wszystkie zmiany: strony, `sync`, superblock, `sync`.
-    ///
-    /// Awaria w dowolnym momencie zostawia całą starą albo całą nową wersję. Po
-    /// błędzie zmiany nadal są w pamięci. Gdy zawiódł zapis stron, checkpoint można
-    /// powtórzyć, a gdy zapis superblocku, trzeba otworzyć bazę ponownie.
     pub fn checkpoint(&mut self, log: LogPosition) -> Result<(), StoreError> {
         if self.needs_reopen {
             return Err(StoreError::NeedsReopen);
@@ -317,7 +263,6 @@ impl<F: DiskFile> Store<F> {
             .checked_add(1)
             .ok_or(StoreError::GenerationsExhausted)?;
         let old_page_count = self.superblock.page_count;
-        // Strony obowiązującej wersji są w drzewie, więc nie trafią do wolnych.
         let free_ids: Vec<u64> = (FIRST_PAGE_ID..old_page_count)
             .filter(|id| !self.tree.has_page(*id))
             .collect();
@@ -360,33 +305,22 @@ impl<F: DiskFile> Store<F> {
         Ok(())
     }
 
-    /// Superblock ostatniego checkpointu.
     pub fn superblock(&self) -> &Superblock {
         &self.superblock
     }
 
-    /// Zwraca wartość klucza albo `None`, gdy klucza nie ma.
     pub fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
         self.tree.get(&mut self.file, key)
     }
 
-    /// Wstawia klucz albo nadpisuje jego wartość. Na dysk trafi w checkpoincie.
-    ///
-    /// Gdy zwraca błąd, baza pozostaje niezmieniona.
     pub fn insert(&mut self, key: &[u8], value: &[u8]) -> Result<(), TreeError> {
         self.tree.insert(key, value)
     }
 
-    /// Usuwa klucz. Na dysku zniknie w checkpoincie.
-    ///
-    /// Gdy klucza nie ma, nic się nie zmienia. Gdy zwraca błąd, też nie.
     pub fn delete(&mut self, key: &[u8]) -> Result<(), TreeError> {
         self.tree.delete(key)
     }
 
-    /// Zwraca wpisy z zakresu w kolejności kluczy: kopię klucza i wartość.
-    ///
-    /// Gdy początek zakresu leży za końcem, wynik jest pusty.
     pub fn scan<'a>(
         &'a mut self,
         range: impl RangeBounds<&'a [u8]>,
@@ -394,13 +328,11 @@ impl<F: DiskFile> Store<F> {
         self.tree.scan(&mut self.file, range)
     }
 
-    /// Sprawdza budowę drzewa z ostatniego checkpointu.
     pub fn check(&mut self) -> Result<(), StoreError> {
         self.tree.check(&mut self.file)
     }
 }
 
-/// Początek pliku: oba superblocki, krótsze, gdy plik się wcześniej kończy.
 struct Head {
     len: u64,
     slot_a: Vec<u8>,
@@ -426,11 +358,6 @@ impl Head {
         })
     }
 
-    /// Czy plik wygląda na ślad po przerwanym [`Store::create`].
-    ///
-    /// Drugi superblock powstaje tam na końcu, gdy pierwszy jest już trwały.
-    /// Pierwszy checkpoint wydłuża plik albo podnosi generację pierwszego
-    /// superblocku, więc bazy w użyciu tu nie ma.
     fn is_unfinished(&self) -> bool {
         let superblocks_are_cut = match Superblock::decode(&self.slot_a) {
             Ok(first) => {
@@ -451,8 +378,6 @@ impl Head {
     }
 }
 
-/// Pola superblocku, które podaje wywołujący [`Store::create`]: `checkpoint_tx_id`,
-/// `checkpoint_lsn`, ustawienia i `wal_id`.
 const CALLER_FIELDS: Range<usize> = 32..SUPERBLOCK_HEADER_SIZE;
 const CHECKSUM: Range<usize> = PAGE_SIZE - CHECKSUM_SIZE..PAGE_SIZE;
 
@@ -462,10 +387,6 @@ const NO_LOG: LogPosition = LogPosition {
     wal_id: [0; WAL_ID_LEN],
 };
 
-/// Czy bajty to `expected` zapisane w całości, w części albo wcale. Zakresy
-/// `unknown` mogą zawierać cokolwiek.
-///
-/// Cudzego pliku nie wolno uznać za niedokończoną bazę, bo zostałby nadpisany.
 fn is_cut_write(bytes: &[u8], expected: &[u8; PAGE_SIZE], unknown: &[Range<usize>]) -> bool {
     bytes
         .iter()
@@ -476,12 +397,10 @@ fn is_cut_write(bytes: &[u8], expected: &[u8; PAGE_SIZE], unknown: &[Range<usize
         })
 }
 
-/// Strona główna nowej bazy: pusty liść.
 fn new_root() -> Page {
     Page::new(PageType::Leaf, FIRST_PAGE_ID, 0, 1)
 }
 
-/// Superblock, od którego zaczyna się tworzenie bazy.
 fn first_superblock(settings: Settings, log: LogPosition) -> Superblock {
     Superblock::new(
         1,
@@ -494,7 +413,6 @@ fn first_superblock(settings: Settings, log: LogPosition) -> Superblock {
     )
 }
 
-/// Superblock, którego zapis kończy tworzenie bazy.
 fn second_superblock(first: Superblock) -> Superblock {
     Superblock {
         generation: 2,
@@ -513,7 +431,6 @@ fn superblock_slot(generation: u64) -> u64 {
     u64::from(generation.is_multiple_of(2))
 }
 
-/// Pozycja miejsca w pliku.
 pub(crate) fn page_offset(place: u64) -> Result<u64, StoreError> {
     place
         .checked_mul(PAGE_LEN)
@@ -523,7 +440,6 @@ pub(crate) fn page_offset(place: u64) -> Result<u64, StoreError> {
         })
 }
 
-/// Czyta stronę z pliku i sprawdza jej numer.
 pub(crate) fn read_page(file: &impl DiskFile, page_id: u64) -> Result<Page, StoreError> {
     let mut bytes = [0; PAGE_SIZE];
     file.read_exact_at(page_offset(page_id)?, &mut bytes)?;
@@ -537,7 +453,6 @@ pub(crate) fn read_page(file: &impl DiskFile, page_id: u64) -> Result<Page, Stor
     Ok(page)
 }
 
-/// Zapisuje stronę pod jej numerem.
 pub(crate) fn write_page(file: &mut impl DiskFile, page: &Page) -> Result<(), StoreError> {
     let mut bytes = [0; PAGE_SIZE];
     page.encode_into(&mut bytes);

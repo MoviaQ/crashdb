@@ -1,5 +1,3 @@
-//! Zachowanie udawanego dysku (CD-003): każdy rodzaj awarii i powtarzalność.
-
 use crashdb::checksum::crc32c;
 use crashdb::disk::{Disk, DiskFile};
 use crashdb::sim::{Fault, MAX_FILE_LEN, SimDisk, SimFile};
@@ -23,7 +21,6 @@ fn restarted(disk: &SimDisk) -> io::Result<SimDisk> {
     disk.restart()
 }
 
-/// Treść pliku po awarii dla każdego ziarna. Plik zaczyna od utrwalonego `base`.
 fn outcomes(
     base: &[u8],
     script: impl Fn(&SimDisk, &mut SimFile) -> io::Result<()>,
@@ -44,7 +41,6 @@ fn set(items: &[&[u8]]) -> BTreeSet<Vec<u8>> {
     items.iter().map(|item| item.to_vec()).collect()
 }
 
-/// Ustawia usterkę na najbliższej operacji.
 fn next_fault(disk: &SimDisk, fault: Fault) -> io::Result<()> {
     disk.inject(disk.operations()?.saturating_add(1), fault)
 }
@@ -66,7 +62,6 @@ fn behaves_like_a_real_file_without_faults() {
     file.write_at(8, b"Z").unwrap();
     assert_eq!(contents(&disk, "data.db").unwrap(), b"abXY\0\0\0\0Z");
 
-    // Pusty zapis nie wydłuża pliku, tak samo jak w systemie operacyjnym.
     file.write_at(100, b"").unwrap();
     assert_eq!(file.len().unwrap(), 9);
 
@@ -120,7 +115,6 @@ fn refuses_files_larger_than_the_limit() {
     }
     assert_eq!(file.len().unwrap(), 0);
 
-    // Zapis może skończyć się dokładnie na limicie.
     file.write_at(max.saturating_sub(1), b"x").unwrap();
     assert_eq!(file.len().unwrap(), max);
     file.set_len(0).unwrap();
@@ -131,7 +125,6 @@ fn refuses_files_larger_than_the_limit() {
 #[test]
 fn unsynced_write_can_be_lost_cut_or_kept() {
     let seen = outcomes(b"", |_, file| file.write_at(0, b"abcd")).unwrap();
-    // Ostatni przypadek: przetrwała nowa długość pliku, ale nie dane.
     let expected = set(&[b"", b"a", b"ab", b"abc", b"abcd", b"\0\0\0\0"]);
     assert_eq!(seen, expected);
 }
@@ -139,7 +132,6 @@ fn unsynced_write_can_be_lost_cut_or_kept() {
 #[test]
 fn unsynced_write_can_lose_any_sector() {
     let old = [b'.'; 1536];
-    // Zapis zaczyna się w środku sektora, więc obejmuje kawałki trzech sektorów.
     let seen = outcomes(&old, |_, file| file.write_at(100, &[b'N'; 1300])).unwrap();
 
     let sectors = [100..512, 512..1024, 1024..1400];
@@ -182,7 +174,6 @@ fn all_of_many_unsynced_writes_can_vanish_or_survive() {
     .unwrap();
     assert!(seen.contains(&[b'.'; 64][..]));
     assert!(seen.contains(&[b'N'; 64][..]));
-    // Awaria w połowie kolejki: początek jest, reszty nie ma.
     assert!(seen.iter().any(|image| {
         let done = image.iter().take_while(|byte| **byte == b'N').count();
         (1..64).contains(&done) && !image[done..].contains(&b'N')
@@ -288,7 +279,6 @@ fn file_can_be_missing_only_when_crash_hits_its_creation() {
             Err(err) => panic!("{err}"),
         });
 
-        // Udane utworzenie jest trwałe bez dodatkowego `fsync`.
         let disk = SimDisk::new(seed);
         let _file = disk.create("f").unwrap();
         assert_eq!(contents(&restarted(&disk).unwrap(), "f").unwrap(), b"");
@@ -396,7 +386,6 @@ fn write_of_no_bytes_leaves_no_trace_after_a_crash() {
     let empty = outcomes(b"abc", |_, file| file.write_at(100, b"")).unwrap();
     assert_eq!(empty, set(&[b"abc"]));
 
-    // Nieudany zapis, z którego mógł nie zostać ani jeden bajt.
     let failed = outcomes(b"abc", |disk, file| {
         next_fault(disk, Fault::Error(ErrorKind::StorageFull))?;
         assert_eq!(
@@ -415,7 +404,6 @@ fn successful_sync_does_not_rescue_writes_from_a_failed_one() {
         file.write_at(0, b"A")?;
         next_fault(disk, Fault::Error(ErrorKind::Other))?;
         assert_eq!(file.sync().unwrap_err().kind(), ErrorKind::Other);
-        // Program widzi swój zapis, choć na nośniku może go już nie być.
         assert_eq!(contents(disk, "f")?, b"A.");
         file.write_at(1, b"B")?;
         file.sync()
@@ -433,7 +421,6 @@ fn file_from_a_failed_create_can_reappear_after_a_crash() {
         assert_eq!(disk.create("f").unwrap_err().kind(), ErrorKind::Other);
         let _new = reappeared.insert(restarted(&disk).unwrap().open("f").is_ok());
 
-        // Kolejne udane utworzenie utrwala katalog, więc także brak `f`.
         let disk = SimDisk::new(seed);
         next_fault(&disk, Fault::Error(ErrorKind::Other)).unwrap();
         assert_eq!(disk.create("f").unwrap_err().kind(), ErrorKind::Other);
@@ -527,7 +514,6 @@ fn corruption_refuses_what_is_not_stored() {
     file.write_at(0, b"abc").unwrap();
     assert_eq!(refused("f", 0..1), ErrorKind::InvalidInput, "ta sama treść");
 
-    // Po nieudanym `fsync` program widzi co innego, niż leży na nośniku.
     let mut differed = false;
     for seed in SEEDS {
         let disk = SimDisk::new(seed);
@@ -545,7 +531,6 @@ fn corruption_refuses_what_is_not_stored() {
     assert!(differed);
 }
 
-/// Wszystkie rodzaje usterek naraz; wynik to treść plików po awarii.
 fn scenario(seed: u64) -> io::Result<Vec<u8>> {
     let disk = SimDisk::new(seed);
     let mut first = disk.create("a")?;
@@ -599,15 +584,12 @@ fn same_seed_gives_the_same_bytes_and_other_seeds_differ() {
         let _new = distinct.insert(image);
     }
     assert!(distinct.len() > 250, "tylko {} wyników", distinct.len());
-    // Stała suma pilnuje, że zapisane ziarno odtworzy tę samą awarię także na innym
-    // systemie i w nowszej wersji kodu. Zmiana sumy unieważnia zapisane ziarna.
     assert_eq!(crc32c(&all), 3_524_581_644);
 }
 
 const NOTE: &[u8] = b"note";
 const NOTES: u64 = 3;
 
-/// Dopisuje notatki i każdą „potwierdza”. Bez `sync` potwierdza za wcześnie.
 fn save_notes<D: Disk>(disk: &D, sync: bool, confirmed: &mut usize) -> io::Result<()> {
     let mut file = disk.create("notes")?;
     for _ in 0..NOTES {
@@ -620,7 +602,6 @@ fn save_notes<D: Disk>(disk: &D, sync: bool, confirmed: &mut usize) -> io::Resul
     Ok(())
 }
 
-/// Czy po awarii brakuje potwierdzonej notatki. `None` to awaria po zakończeniu programu.
 fn loses_confirmed_note(seed: u64, crash_at: Option<u64>, sync: bool) -> io::Result<bool> {
     let disk = SimDisk::new(seed);
     if let Some(operation) = crash_at {
@@ -638,7 +619,6 @@ fn loses_confirmed_note(seed: u64, crash_at: Option<u64>, sync: bool) -> io::Res
     Ok(!stored.starts_with(&NOTE.repeat(confirmed)))
 }
 
-/// Ile scenariuszy (ziarno i moment awarii) kończy się utratą potwierdzonej notatki.
 fn count_losses(sync: bool) -> io::Result<usize> {
     let clean = SimDisk::new(0);
     save_notes(&clean, sync, &mut 0)?;

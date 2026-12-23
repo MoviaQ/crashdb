@@ -1,5 +1,3 @@
-# Przypięta wersja: nowy Rust może dodać ostrzeżenia, a u nas ostrzeżenie to błąd.
-# Podnoś ją osobnym PR.
 [toolchain]
 channel = "1.100.1"
 profile = "minimal"
