@@ -31,7 +31,6 @@ impl Rng {
         x
     }
 
-    /// Liczba mniejsza od `limit`, a dla `limit` równego 0 zero.
     fn below(&mut self, limit: usize) -> usize {
         let number = usize::from_le_bytes(self.next_u64().to_le_bytes());
         number.checked_rem(limit).unwrap_or(0)
@@ -49,8 +48,6 @@ fn insert_both(tree: &mut Tree, model: &mut Model, key: Vec<u8>, value: Vec<u8>)
 
 type Rows = Vec<(Vec<u8>, Vec<u8>)>;
 
-/// Więcej wpisów nie ma żaden test. Bez limitu skan, który się nie kończy, zająłby
-/// całą pamięć, zamiast dać błąd.
 const MAX_ROWS: usize = 200_000;
 
 fn scan(tree: &mut Tree, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Rows, StoreError> {
@@ -66,8 +63,6 @@ fn scan(tree: &mut Tree, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Rows,
     Ok(rows)
 }
 
-/// Porównuje całą zawartość i budowę drzewa z modelem: najpierw ze zmianami, które
-/// czekają obok stron, a potem po złożeniu ich w checkpoincie.
 fn assert_matches(tree: &mut Tree, model: &Model) {
     assert_same_contents(tree, model);
     assert_eq!(tree.checkpoint(LOG).map_err(|err| err.to_string()), Ok(()));
@@ -230,8 +225,6 @@ fn keys_with_long_common_prefixes_match_the_model() {
         let mut tree = new_tree().unwrap();
         let mut model = Model::new();
         for _ in 0..4 {
-            // Długie, prawie równe klucze dają długie drogowskazy, więc strony
-            // wewnętrzne też się dzielą. Klucze obce psują wspólny początek.
             for _ in 0..1_500 {
                 let first = b"amz"[rng.below(3)];
                 let prefix_len = [0, 40, MAX_KEY_LEN - 5][rng.below(3)];
@@ -261,7 +254,6 @@ fn random_operations_match_the_model() {
         let mut rng = Rng(0x0005_0000_0000_0000 | seed);
         let mut tree = new_tree().unwrap();
         let mut model = Model::new();
-        // Krótkie klucze często się powtarzają, więc jest też dużo nadpisań.
         let max_key = if seed % 2 == 0 { 2 } else { MAX_KEY_LEN };
         for _series in 0..5 {
             for _ in 0..200 {
@@ -288,7 +280,6 @@ fn random_operations_match_the_model() {
 
             let keys: Vec<_> = model.keys().cloned().collect();
             for _ in 0..50 {
-                // Połowa granic to istniejące klucze, połowa losowe.
                 let mut bound = || {
                     let key = if rng.below(2) == 0 {
                         keys[rng.below(keys.len())].clone()
@@ -378,7 +369,6 @@ fn deleted_keys_are_gone_before_and_after_the_checkpoint() {
     assert_matches(&mut tree, &model);
     assert_eq!(tree.get(b"b").unwrap(), None);
 
-    // Klucz wstawiony i usunięty przed checkpointem oraz usunięty i wstawiony.
     insert_both(&mut tree, &mut model, b"d".to_vec(), b"2".to_vec());
     delete_both(&mut tree, &mut model, b"d");
     delete_both(&mut tree, &mut model, b"a");
@@ -403,7 +393,6 @@ fn random_deletes_match_the_model_down_to_an_empty_tree() {
         let mut rng = Rng(0x0007_0000_0000_0000 | seed);
         let mut tree = new_tree().unwrap();
         let mut model = Model::new();
-        // Długie klucze i duże wartości dają drzewo o kilku poziomach.
         for _ in 0..3_000 {
             let prefix_len = [0, MAX_KEY_LEN - 5][rng.below(2)];
             let mut key = vec![b"amz"[rng.below(3)]; prefix_len];
@@ -414,7 +403,6 @@ fn random_deletes_match_the_model_down_to_an_empty_tree() {
         assert_matches(&mut tree, &model);
         while !model.is_empty() {
             let keys: Vec<_> = model.keys().cloned().collect();
-            // Ciągły fragment opróżnia całe liście i strony wewnętrzne.
             let start = rng.below(keys.len());
             for key in keys.iter().skip(start).take(rng.below(900) + 1) {
                 delete_both(&mut tree, &mut model, key);
@@ -432,7 +420,6 @@ fn random_deletes_match_the_model_down_to_an_empty_tree() {
             }
             assert_matches(&mut tree, &model);
         }
-        // Pusta baza działa dalej.
         insert_both(&mut tree, &mut model, b"nowy".to_vec(), b"1".to_vec());
         assert_matches(&mut tree, &model);
     }

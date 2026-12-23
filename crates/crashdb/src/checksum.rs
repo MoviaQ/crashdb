@@ -1,6 +1,3 @@
-//! Suma kontrolna CRC32C (Castagnoli) do wykrywania uszkodzeń danych na dysku.
-
-/// Odbity wielomian Castagnoli (RFC 3720 / iSCSI).
 const CRC32C_POLY: u32 = 0x82F6_3B78;
 
 #[expect(
@@ -29,7 +26,6 @@ const CRC32C_TABLE: [u32; 256] = {
     table
 };
 
-/// Oblicza sumę kontrolną CRC32C dla podanego ciągu bajtów.
 #[expect(
     clippy::indexing_slicing,
     reason = "indeks to jeden bajt, a tablica ma 256 pozycji"

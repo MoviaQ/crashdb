@@ -1,21 +1,3 @@
-//! Drzewo B+: szybkie znajdowanie kluczy, nadpisywanie i skan zakresu.
-//!
-//! Wpisy leżą w liściach, a strony wewnętrzne prowadzą do właściwego liścia.
-//! Układ wpisów na stronie opisuje moduł `node`. Liście nie wskazują na siebie
-//! nawzajem: przy zapisie w nowych miejscach (decyzja 0005) zmiana jednego
-//! liścia wymuszałaby przepisanie sąsiadów. Skan wraca więc do strony wyżej.
-//!
-//! Strony z dysku są czytane przez cache o stałej liczbie ramek. Strony w
-//! pamięci się nie zmieniają. Zmiany czekają obok nich, ułożone według kluczy,
-//! aż checkpoint złoży każdą zmienioną stronę raz (decyzja 0013). Złożona strona
-//! trafia do cache jako brudna i może zostać zapisana na nowe miejsce jeszcze
-//! przed końcem checkpointu, gdy cache ją wypchnie.
-//!
-//! Usunięcie to poprawka „nie ma tego klucza”, która nie trafia na dysk. Pusta
-//! strona znika z drzewa, a częściowo pustych nie łączymy, więc strona
-//! wewnętrzna może mieć jednego potomka (decyzja 0015). Strona główna z jednym
-//! potomkiem ustępuje mu miejsca.
-
 mod node;
 
 use std::cmp::Ordering;
@@ -33,21 +15,15 @@ use crate::format::{Page, PageType};
 use crate::store::{FIRST_PAGE_ID, StoreError, read_page, write_page};
 use node::{Entry, Node, build, divide, shortest_separator};
 
-/// Największa długość klucza w bajtach (decyzja 0009).
 pub const MAX_KEY_LEN: usize = 128;
 
-/// Największa długość wartości w bajtach (decyzja 0009).
 pub const MAX_VALUE_LEN: usize = 1024;
 
-/// Najwięcej poziomów pod stroną główną. Zdrowe drzewo ma ich kilka, bo rośnie
-/// tylko przez podział strony głównej. Składanie stron jest rekurencyjne, więc
-/// długi łańcuch stron z jednym potomkiem przepełniłby stos.
 const MAX_DEPTH: usize = 64;
 
 const NO_CHILDREN: &str = "strona wewnętrzna nie ma potomków";
 const CYCLE: &str = "drzewo prowadzi z niej z powrotem do niej samej";
 
-/// Błąd operacji na drzewie.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TreeError {
     KeyTooLong { len: usize },
@@ -82,29 +58,20 @@ impl fmt::Display for TreeError {
 
 impl Error for TreeError {}
 
-/// Drzewo B+ na stronach po 4 KB.
-///
-/// Klucze są uporządkowane bajt po bajcie. Pusty klucz i pusta wartość są
-/// dozwolone. Strony obowiązującej wersji są czytane z dysku przez cache.
 #[derive(Debug)]
 pub(crate) struct Tree {
     root: u64,
-    /// Zmiany od ostatniego checkpointu. Mają pierwszeństwo przed stronami.
-    /// `None` oznacza usunięty klucz.
     pending: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
-    /// Strony, do których prowadzi drzewo z ostatniego checkpointu.
     live: HashSet<u64>,
     cache: PageCache,
 }
 
-/// Dostęp do stron obowiązującej wersji przez cache i plik.
 struct Pager<'a, F> {
     file: &'a mut F,
     cache: &'a mut PageCache,
 }
 
 impl<F: DiskFile> Pager<'_, F> {
-    /// Zwraca stronę z cache albo czyta ją z dysku i wkłada do cache.
     fn load(&mut self, page_id: u64) -> Result<Arc<Page>, StoreError> {
         if let Some(page) = self.cache.get(page_id) {
             return Ok(page);
@@ -117,10 +84,6 @@ impl<F: DiskFile> Pager<'_, F> {
         cache.get(page_id).ok_or(StoreError::CacheAllInUse)
     }
 
-    /// Zwraca stronę obowiązującej wersji drzewa.
-    ///
-    /// Numer spoza obowiązującej wersji to brakująca strona, nawet jeśli na
-    /// dysku leży pod nim stara lub nieukończona strona.
     fn load_live(&mut self, live: &HashSet<u64>, page_id: u64) -> Result<Arc<Page>, StoreError> {
         if !live.contains(&page_id) {
             return Err(TreeError::MissingPage { page_id }.into());
@@ -128,7 +91,6 @@ impl<F: DiskFile> Pager<'_, F> {
         self.load(page_id)
     }
 
-    /// Wkłada nową, zmienioną stronę jako brudną.
     fn put_dirty(&mut self, page: Page) -> Result<(), StoreError> {
         let Pager { file, cache } = self;
         cache
@@ -136,7 +98,6 @@ impl<F: DiskFile> Pager<'_, F> {
             .map_err(StoreError::from)
     }
 
-    /// Zapisuje wszystkie brudne strony z cache.
     fn flush_dirty(&mut self) -> Result<(), StoreError> {
         let Pager { file, cache } = self;
         cache.flush_dirty(|dirty| write_page(&mut **file, dirty))
@@ -144,7 +105,6 @@ impl<F: DiskFile> Pager<'_, F> {
 }
 
 impl Tree {
-    /// Tworzy drzewo z jedną stroną główną, która zaraz zostanie zapisana na dysku.
     pub(crate) fn new(root: u64, cache_frames: NonZeroUsize) -> Self {
         Self {
             root,
@@ -154,9 +114,6 @@ impl Tree {
         }
     }
 
-    /// Sprawdza całe drzewo z dysku i buduje jego stan w pamięci.
-    ///
-    /// Strony są czytane przez cache, więc drzewo może być większe niż pamięć.
     pub(crate) fn open<F: DiskFile>(
         file: &mut F,
         root: u64,
@@ -208,7 +165,6 @@ impl Tree {
         self.live.contains(&page_id)
     }
 
-    /// Zwraca wartość klucza albo `None`, gdy klucza nie ma.
     pub(crate) fn get<F: DiskFile>(
         &mut self,
         file: &mut F,
@@ -256,9 +212,6 @@ impl Tree {
         }
     }
 
-    /// Wstawia klucz albo nadpisuje jego wartość.
-    ///
-    /// Gdy zwraca błąd, drzewo pozostaje niezmienione.
     pub(crate) fn insert(&mut self, key: &[u8], value: &[u8]) -> Result<(), TreeError> {
         check_key_len(key)?;
         if value.len() > MAX_VALUE_LEN {
@@ -268,16 +221,12 @@ impl Tree {
         Ok(())
     }
 
-    /// Usuwa klucz. Gdy go nie ma, nic się nie zmienia.
     pub(crate) fn delete(&mut self, key: &[u8]) -> Result<(), TreeError> {
         check_key_len(key)?;
         let _previous = self.pending.insert(key.to_vec(), None);
         Ok(())
     }
 
-    /// Zwraca wpisy z zakresu w kolejności kluczy: kopię klucza i wartość.
-    ///
-    /// Gdy początek zakresu leży za końcem, wynik jest pusty.
     pub(crate) fn scan<'a, F: DiskFile>(
         &'a mut self,
         file: &'a mut F,
@@ -328,7 +277,6 @@ impl Tree {
                 break;
             }
         }
-        // Bieżący potomek jest już wybrany, więc następny w kolejności to ten za nim.
         for step in &mut path {
             step.index = step.index.saturating_add(1);
         }
@@ -350,11 +298,6 @@ impl Tree {
         })
     }
 
-    /// Składa od nowa strony, których dotyczą czekające zmiany.
-    ///
-    /// Nowe strony dostają kolejne numery z `free_ids`, są wkładane do cache
-    /// jako brudne i mogą zostać zapisane na dysk przy wypychaniu. Drzewo zmieni
-    /// się dopiero w [`Self::install`], więc błąd niczego nie psuje.
     pub(crate) fn rebuild<'a, F: DiskFile>(
         &'a mut self,
         file: &'a mut F,
@@ -401,7 +344,6 @@ impl Tree {
         }
     }
 
-    /// Zapisuje brudne strony z cache, żeby można było zrobić `sync` i superblock.
     pub(crate) fn flush_pages<F: DiskFile>(&mut self, file: &mut F) -> Result<(), StoreError> {
         let mut pager = Pager {
             file,
@@ -410,7 +352,6 @@ impl Tree {
         pager.flush_dirty()
     }
 
-    /// Włącza złożone strony do drzewa po udanym superblocku.
     pub(crate) fn install(&mut self, rebuilt: Rebuilt) {
         for page_id in rebuilt.replaced {
             let _removed = self.live.remove(&page_id);
@@ -423,16 +364,11 @@ impl Tree {
         self.pending.clear();
     }
 
-    /// Usuwa z cache strony, które nie należą do obowiązującej wersji drzewa.
-    ///
-    /// Nieudany checkpoint zostawia po sobie nowe strony tylko w cache. Wolno
-    /// je porzucić bez zapisu, bo superblock nadal wskazuje starą wersję.
     pub(crate) fn discard_uncommitted(&mut self) {
         let live = &self.live;
         self.cache.retain(|id| live.contains(&id));
     }
 
-    /// Sprawdza budowę wszystkich stron obowiązującej wersji drzewa.
     pub(crate) fn check<F: DiskFile>(&mut self, file: &mut F) -> Result<(), StoreError> {
         let Tree {
             root, live, cache, ..
@@ -464,11 +400,6 @@ impl Tree {
     }
 }
 
-/// Sprawdza całe drzewo, czytając strony przez `pager`.
-///
-/// `before_load` może odrzucić numer strony, zanim spróbujemy ją przeczytać
-/// (np. numer spoza pliku), a `after_load` sprawdza odczytaną stronę (np. jej
-/// generację). Zwraca numery wszystkich stron, do których prowadzi drzewo.
 fn verify_tree<F: DiskFile>(
     pager: &mut Pager<'_, F>,
     root: u64,
@@ -533,16 +464,12 @@ struct PathStep {
     index: usize,
 }
 
-/// Czekająca zmiana: klucz i nowa wartość albo `None` po usunięciu.
 type Change<'t> = (&'t [u8], Option<&'t [u8]>);
 
-/// Wpis oddany przez skan: klucz i wartość są kopiami.
 type OwnedEntry = (Vec<u8>, Vec<u8>);
 
-/// Dolna granica kluczy potomka i jego numer.
 type Child = (Vec<u8>, [u8; 8]);
 
-/// Wpisy odczytane ze starej strony, już bez pożyczania jej z cache.
 enum OldPage {
     Leaf(Vec<(Vec<u8>, Vec<u8>)>),
     Internal(Vec<(Vec<u8>, u64)>),
@@ -562,16 +489,12 @@ fn entries_from_owned(entries: &[(Vec<u8>, Vec<u8>)]) -> Vec<Entry<'_>> {
         .collect()
 }
 
-/// Wynik składania stron, jeszcze nie włączony do drzewa.
 pub(crate) struct Rebuilt {
     pub(crate) root: u64,
-    /// Nowe numery stron zapisane w cache (część mogła już trafić na dysk).
     pub(crate) added: Vec<u64>,
-    /// Strony obowiązującej wersji, które nowe drzewo zastępuje.
     pub(crate) replaced: HashSet<u64>,
 }
 
-/// Składanie zmienionych stron, od liści w górę.
 struct Rebuild<'a, F, I> {
     pager: Pager<'a, F>,
     live: &'a HashSet<u64>,
@@ -582,10 +505,8 @@ struct Rebuild<'a, F, I> {
 }
 
 impl<F: DiskFile, I: Iterator<Item = u64>> Rebuild<'_, F, I> {
-    /// Składa całe nowe drzewo z podanych zmian. Zwraca nowy numer strony głównej.
     fn build(&mut self, old_root: u64, changes: &[Change<'_>]) -> Result<u64, StoreError> {
         let mut top = self.subtree(old_root, changes)?;
-        // Strona główna się podzieliła, więc nad częściami staje nowa.
         while top.len() > 1 {
             let parts = self.write(PageType::Internal, old_root, &as_entries(&top), top.len())?;
             if parts.len() >= top.len() {
@@ -599,15 +520,10 @@ impl<F: DiskFile, I: Iterator<Item = u64>> Rebuild<'_, F, I> {
         }
         match top.first() {
             Some((_, id)) => self.drop_single_child_roots(u64::from_le_bytes(*id)),
-            // Znikły wszystkie klucze. Stroną główną zostaje pusty liść.
             None => self.add_page(PageType::Leaf, &[]),
         }
     }
 
-    /// Składa stronę z jej zmianami. Zwraca strony, które ją zastępują, a gdy
-    /// nic na niej nie zostaje, żadnej.
-    ///
-    /// Pierwsza ma pustą dolną granicę, bo prawdziwą zna strona wyżej.
     fn subtree(&mut self, page_id: u64, changes: &[Change<'_>]) -> Result<Vec<Child>, StoreError> {
         let old = {
             let page = self.pager.load_live(self.live, page_id)?;
@@ -688,8 +604,6 @@ impl<F: DiskFile, I: Iterator<Item = u64>> Rebuild<'_, F, I> {
                         if let Some((lower, _)) = parts.first_mut() {
                             lower.clone_from(key);
                         }
-                        // Nowe strony na końcu liczą się jako dopisane, gdy
-                        // wcześniej żadna nie doszła.
                         if upper.is_none() && !grew {
                             appended = parts.len().saturating_sub(1);
                         }
@@ -702,9 +616,6 @@ impl<F: DiskFile, I: Iterator<Item = u64>> Rebuild<'_, F, I> {
         }
     }
 
-    /// Zapisuje wpisy na tylu nowych stronach, ile trzeba.
-    ///
-    /// `old_page_id` służy tylko do opisania błędu, a `appended` do wyboru podziału.
     fn write(
         &mut self,
         page_type: PageType,
@@ -739,7 +650,6 @@ impl<F: DiskFile, I: Iterator<Item = u64>> Rebuild<'_, F, I> {
         Ok(written)
     }
 
-    /// Buduje nową stronę, wkłada ją do cache jako brudną i zwraca jej numer.
     fn add_page(&mut self, page_type: PageType, entries: &[Entry<'_>]) -> Result<u64, StoreError> {
         let page_id = self.free_ids.next().ok_or(TreeError::PageIdsExhausted)?;
         let mut page = build(page_type, page_id, entries)?;
@@ -749,8 +659,6 @@ impl<F: DiskFile, I: Iterator<Item = u64>> Rebuild<'_, F, I> {
         Ok(page_id)
     }
 
-    /// Usuwa z góry drzewa strony wewnętrzne z jednym potomkiem i zwraca nową
-    /// stronę główną. Liście pozostają przy tym na równej głębokości.
     fn drop_single_child_roots(&mut self, mut root: u64) -> Result<u64, StoreError> {
         loop {
             let is_new = self.added.contains(&root);
@@ -783,7 +691,6 @@ impl<F: DiskFile, I: Iterator<Item = u64>> Rebuild<'_, F, I> {
     }
 }
 
-/// Poddrzewo do sprawdzenia: klucze muszą być w zakresie `lower..upper`.
 struct Subtree {
     page_id: u64,
     depth: usize,
@@ -795,8 +702,6 @@ fn check_node(node: Node<'_>, entries: &[Entry<'_>], subtree: &Subtree) -> Resul
     if !entries.is_sorted_by(|(a, _), (b, _)| a < b) {
         return Err(node.corrupt("klucze nie rosną"));
     }
-    // Układ strony wynika jednoznacznie z wpisów, więc wystarczy zbudować ją
-    // drugi raz. To wykrywa też zły numer strony i śmieci poza wpisami.
     if !node.matches_rebuilt(&build(node.page_type(), subtree.page_id, entries)?) {
         return Err(node.corrupt("układ strony nie zgadza się z wpisami"));
     }
@@ -831,13 +736,10 @@ fn check_node(node: Node<'_>, entries: &[Entry<'_>], subtree: &Subtree) -> Resul
     Ok(())
 }
 
-/// Wpisy z zakresu w kolejności kluczy. Po błędzie skan się kończy.
 pub struct Scan<'a, F: DiskFile> {
     pager: Pager<'a, F>,
     live: &'a HashSet<u64>,
-    /// Od strony głównej do bieżącej; indeks wskazuje następny wpis.
     path: Vec<PathStep>,
-    /// Wpis odczytany ze strony, który czeka na mniejsze klucze ze zmian.
     page_entry: Option<OwnedEntry>,
     pending: Peekable<btree_map::Range<'a, Vec<u8>, Option<Vec<u8>>>>,
     end: Bound<&'a [u8]>,
@@ -845,8 +747,6 @@ pub struct Scan<'a, F: DiskFile> {
 }
 
 impl<F: DiskFile> Scan<'_, F> {
-    /// Następny wpis z obu źródeł. Przy tym samym kluczu wygrywa zmiana, a
-    /// usunięte klucze są pomijane.
     fn advance(&mut self) -> Result<Option<OwnedEntry>, StoreError> {
         let entry = loop {
             if self.page_entry.is_none() {
@@ -951,7 +851,6 @@ mod tests {
         NonZeroUsize::new(count).unwrap()
     }
 
-    /// Drzewo w pamięci testu z plikiem na udawanym dysku.
     struct Fixture {
         file: SimFile,
         tree: Tree,
@@ -1127,7 +1026,6 @@ mod tests {
         }
     }
 
-    /// Podmienia jedną ze stron poprawnego drzewa i zwraca wykrytą wadę.
     fn defect(page: &Page) -> (u64, &'static str) {
         let mut fixture = Fixture::two_leaves();
         fixture.check().unwrap();
@@ -1206,7 +1104,6 @@ mod tests {
 
     #[test]
     fn operations_report_a_cycle_instead_of_hanging() {
-        // Strona 2 prowadzi do siebie (najkrótszy cykl) albo z powrotem do 0.
         for target in [2, 0] {
             let mut fixture = Fixture::from_pages(
                 0,
@@ -1224,7 +1121,6 @@ mod tests {
             assert_eq!(tree_err(fixture.get(b"z")), cycle);
             assert_eq!(scan_tree_err(fixture.scan_from(b"z").err()), cycle.clone());
 
-            // Poza cyklem drzewo nadal działa.
             assert_eq!(fixture.get(b"m").unwrap(), Some(b"2".to_vec()));
             let entries = fixture.scan_take(4);
             assert_eq!(entries.len(), 3);
@@ -1332,8 +1228,6 @@ mod tests {
     #[test]
     fn common_key_prefix_is_stored_once_per_page() {
         let mut fixture = Fixture::empty();
-        // 1 B długości, 100 B wspólnego początku i 34 wpisy po 3 + 4 + 109 B
-        // to 4045 B; z powtarzanym początkiem zmieściłoby się 18 wpisów.
         for i in 1000..1034 {
             let key = format!("{}{i}", "p".repeat(100));
             fixture.insert(key.as_bytes(), &[7; 109]).unwrap();
@@ -1353,7 +1247,6 @@ mod tests {
         for key in ["b/dlugi klucz", "c/dlugi", "d/dlugi"] {
             fixture.insert(key.as_bytes(), &[0; MAX_VALUE_LEN]).unwrap();
         }
-        // Mały klucz na początku sprawia, że to nie jest samo dopisywanie.
         fixture.insert(b"a", b"").unwrap();
         fixture.fold();
         let root = fixture.tree.root;
@@ -1369,8 +1262,6 @@ mod tests {
     fn page_splits_only_when_it_overflows() {
         const PAGE: usize = crate::format::PAGE_BODY_SIZE;
         let mut fixture = Fixture::empty();
-        // Poza wartościami: 1 B długości wspólnego początku i po 4 B na wpis
-        // (1 B klucza, 3 B opisu), czyli 17 B; do pełnej strony brakuje 3 B.
         for key in 0..4 {
             fixture.insert(&[key], &[0; PAGE / 4 - 5]).unwrap();
         }
@@ -1429,7 +1320,6 @@ mod tests {
             .collect();
         assert_eq!(written, [(10, 7), (11, 7)]);
 
-        // Do podmiany stron drzewo się nie zmienia.
         assert!(fixture.tree.has_page(0) && fixture.tree.has_page(2));
         assert!(!fixture.tree.has_page(10));
         fixture.tree.flush_pages(&mut fixture.file).unwrap();
@@ -1440,7 +1330,6 @@ mod tests {
         assert_eq!(fixture.get(b"m").unwrap(), Some(b"nowa".to_vec()));
     }
 
-    /// Dopisuje po kolei partiami i zwraca liczbę liści.
     fn leaves_after_appending(batch: usize, batches: usize) -> usize {
         let mut fixture = Fixture::empty();
         let keys: Vec<_> = (0..batch.saturating_mul(batches))
@@ -1461,11 +1350,8 @@ mod tests {
 
     #[test]
     fn appending_large_batches_leaves_full_pages() {
-        // Wpis zajmuje najwyżej 59 B, więc 5 tys. wpisów to najwyżej 74 strony.
         assert!(leaves_after_appending(1_000, 5) <= 78);
-        // Partia na 9 stron podzielona na pół zajęłaby 16.
         assert!(leaves_after_appending(600, 5) <= 48);
-        // Małe partie dzielą strony na pół; pełnych byłoby najwyżej 15.
         assert!(leaves_after_appending(5, 200) > 22);
     }
 
@@ -1482,7 +1368,6 @@ mod tests {
             .map(|index| fixture.child(root, index))
             .collect();
         let sizes: Vec<_> = children.iter().map(|id| fixture.node_len(*id)).collect();
-        // Zapełnianie do końca dałoby 4 wpisy i 1.
         assert!(sizes.iter().all(|len| *len >= 2), "{sizes:?}");
     }
 
@@ -1513,7 +1398,6 @@ mod tests {
     #[test]
     fn pages_are_not_filled_when_other_changes_come_along() {
         let mut fixture = Fixture::empty();
-        // Na liściu mieszczą się 4 wpisy, a na stronie wewnętrznej ok. 290 potomków.
         for i in 0..400_u16 {
             fixture.insert(&i.to_be_bytes(), &[7; 900]).unwrap();
         }
@@ -1521,7 +1405,6 @@ mod tests {
         for i in 400..1_400_u16 {
             fixture.insert(&i.to_be_bytes(), &[7; 900]).unwrap();
         }
-        // Ten klucz dzieli pierwszy liść, więc zmiany nie są tylko na końcu.
         fixture.insert(b"\0\0\0", &[7; 900]).unwrap();
         fixture.fold();
         let root = fixture.tree.root;
@@ -1544,13 +1427,11 @@ mod tests {
         for i in 400..1_400_u16 {
             fixture.insert(&i.to_be_bytes(), &[7; 900]).unwrap();
         }
-        // Jak w historii: pierwszy liść się zmienia, ale się nie dzieli.
         fixture.delete(&0_u16.to_be_bytes()).unwrap();
         fixture.fold();
         let root = fixture.tree.root;
         let first = fixture.child(root, 0);
         let len = fixture.node_len(first);
-        // Podział na pół dałby około 175 potomków, zapełnianie do końca ok. 290.
         assert!(len > 250, "{len}");
     }
 
@@ -1620,7 +1501,6 @@ mod tests {
         for key in 0..9 {
             fixture.insert(&[key], &[0; MAX_VALUE_LEN]).unwrap();
         }
-        // Potrzebne są 4 strony: 3 liście i nowa strona główna.
         assert_eq!(
             tree_err(fixture.rebuild(1, 1..4)),
             TreeError::PageIdsExhausted
@@ -1652,7 +1532,6 @@ mod tests {
         assert_eq!(fixture.tree.live.len(), 3);
         assert!(!fixture.tree.has_page(1));
         delete_and_fold(&mut fixture, &[b"t"]);
-        // Zostaje sam liść, który nie był przepisywany.
         assert_eq!((fixture.tree.root, fixture.tree.live.len()), (2, 1));
         delete_and_fold(&mut fixture, &[b"m"]);
         assert_eq!(fixture.tree.live.len(), 1);
@@ -1677,11 +1556,9 @@ mod tests {
         delete_and_fold(&mut fixture, &[b"a"]);
         assert_eq!(fixture.tree.live.len(), 6);
         assert_eq!(fixture.get(b"c").unwrap(), Some(b"".to_vec()));
-        // Klucz mniejszy od dawnego drogowskazu trafia do jedynego liścia.
         fixture.insert(b"a", b"2").unwrap();
         fixture.fold();
         assert_eq!(fixture.get(b"a").unwrap(), Some(b"2".to_vec()));
-        // Po zniknięciu całego poddrzewa strona główna też znika.
         delete_and_fold(&mut fixture, &[b"m", b"t"]);
         assert_eq!(fixture.tree.live.len(), 1);
     }

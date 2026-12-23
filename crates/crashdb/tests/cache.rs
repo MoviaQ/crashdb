@@ -1,5 +1,3 @@
-//! Cache stron (CD-008): mały cache daje te same wyniki co model.
-
 use std::collections::BTreeMap;
 
 use crashdb::disk::Disk;
@@ -76,12 +74,10 @@ fn tiny_cache_matches_model() {
             assert_eq!(store.get(key).unwrap().as_ref(), model.get(key));
         }
 
-        // Ponowne otwarcie z tym samym małym cache też musi przejść całe drzewo.
         drop(store);
         let mut reopened = Store::open_with_cache(&disk, frames).unwrap();
         assert_eq!(contents(&mut reopened).unwrap(), model, "ramki {frames}");
 
-        // Nadpisania i nowe klucze po otwarciu, znów z checkpointem i sprawdzeniem.
         for _ in 0..160_u32 {
             let index = rng.below(350);
             let key = format!("klucz/{index:04}/{}", rng.below(5)).into_bytes();
@@ -129,7 +125,6 @@ fn tiny_cache_deletes_down_to_empty_and_inserts_again() {
         model.clear();
         store.checkpoint(LOG).unwrap();
         assert_eq!(contents(&mut store).unwrap(), model, "ramki {frames}");
-        // Po opróżnieniu baza nadal przyjmuje wpisy i wraca po ponownym otwarciu.
         store.insert(b"nowy", b"1").unwrap();
         model.extend([(b"nowy".to_vec(), b"1".to_vec())]);
         store.checkpoint(LOG).unwrap();

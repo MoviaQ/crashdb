@@ -1,5 +1,3 @@
-//! Dziennik `data.wal` (CD-010): format rekordów, odczyt i przeszukiwanie po uszkodzeniu.
-
 use std::io::{self, ErrorKind};
 
 use crashdb::checksum::crc32c;
@@ -35,7 +33,6 @@ fn encode_at(record: &Record, offset: usize) -> Vec<u8> {
         .unwrap()
 }
 
-/// Koduje rekordy po kolei od pozycji 0. Zwraca bajty, początki i końce rekordów.
 fn build(records: &[Record]) -> (Vec<u8>, Vec<usize>, Vec<usize>) {
     let mut bytes = Vec::new();
     let mut starts = Vec::new();
@@ -211,7 +208,6 @@ fn all_record_types_round_trip() {
         assert_eq!(decoded, record);
         assert_eq!(consumed, encoded.len());
 
-        // Dekoder może dostać ogon następnych rekordów i konsumuje tylko swój rekord.
         let mut with_tail = encoded.clone();
         with_tail.extend_from_slice(b"next bytes");
         let (decoded, consumed) = decode_record(&with_tail, offset, &wal_id()).unwrap();
@@ -226,7 +222,6 @@ fn accepted_limits_are_inclusive() {
         1,
         1,
         RecordBody::Begin {
-            // 250 znaków po 4 bajty to 1000 bajtów.
             goal: "😀".repeat(250),
             confirmed_through: u64::MAX,
         },
@@ -740,7 +735,6 @@ fn truncating_at_every_byte_never_yields_a_false_record() {
 #[test]
 fn valid_records_after_damage_are_found_byte_by_byte() {
     let (records, bytes, starts, _) = sample_journal();
-    // Poprawka mieści się w rekordach Put/Delete; niszczymy sam nagłówek długości.
     let damaged_record = 2;
     let mut broken = bytes.clone();
     broken[starts[damaged_record]..starts[damaged_record] + 4].copy_from_slice(&[0xFF; 4]);
@@ -768,7 +762,6 @@ fn valid_records_after_damage_are_found_byte_by_byte() {
             .map(|start| off(*start))
             .collect::<Vec<_>>()
     );
-    // Najwyższe "potwierdzone do N" z rekordu znalezionego po uszkodzeniu też się liczy.
     assert_eq!(read.max_confirmed_through(), 42);
 }
 
@@ -932,7 +925,6 @@ fn record_hidden_in_a_value_is_not_recognized() {
     assert_eq!(read.after_damage, Vec::new());
     assert_eq!(read.max_confirmed_through(), 7);
 
-    // To samo ukryte rekordy w wartości rekordu znalezionego po uszkodzeniu.
     let put = records[1].clone();
     let put_offset = 1;
     let outer = put.encode(put_offset, &wal_id()).unwrap();
@@ -945,9 +937,6 @@ fn record_hidden_in_a_value_is_not_recognized() {
     assert_eq!(read.after_damage[0].record, put);
     assert_eq!(read.max_confirmed_through(), 0);
 
-    // Ten sam cel: rekord ukryty w wartości rekordu znalezionego po uszkodzeniu,
-    // zakodowany z pozycją, na której naprawdę leży w tym pliku. Skan musi przejść
-    // całą długość znalezionego rekordu, więc nie zajrzy do jego wartości.
     let key = b"klucz".to_vec();
     let value_offset = put_offset + off(HEADER_SIZE + 4 + key.len());
     let planted = rec(
@@ -988,8 +977,6 @@ fn hidden_record_does_not_match_at_another_position() {
         },
     );
     let hidden = inner.encode(0, &wal_id()).unwrap();
-    // Rekord ukryty w uszkodzonym rekordzie: jego suma wiąże go z pozycją 0,
-    // a leży gdzie indziej, więc skan bajt po bajcie musi go odrzucić.
     let mut corrupted = raw_record(0, 1, 1, TYPE_PUT, &hidden);
     corrupted[0] = b'X';
     let read = read_bytes(&corrupted, &wal_id());

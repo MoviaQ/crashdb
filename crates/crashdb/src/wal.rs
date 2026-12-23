@@ -1,31 +1,3 @@
-//! Format dziennika `data.wal` i jego czytanie (`docs/PROJEKT.md`, sekcje 3 i 5).
-//!
-//! Rekordy leżą jeden za drugim od początku pliku. Każdy ma stały nagłówek,
-//! treść zależną od typu i sumę kontrolną CRC32C (decyzja 0016).
-//! Wszystkie liczby wielobajtowe są w kolejności little-endian.
-//!
-//! ## Nagłówek (32 B)
-//!
-//! - `0..4`: magic `b"CRWL"`
-//! - `4..8`: całkowita długość rekordu w bajtach (`u32`), razem z nagłówkiem i sumą
-//! - `8..16`: numer następny w kolejności (LSN, `u64`)
-//! - `16..24`: numer transakcji (`u64`)
-//! - `24`: typ rekordu (`1` = `Begin`, `2` = `Put`, `3` = `Delete`, `4` = `Commit`)
-//! - `25..32`: zarezerwowane (`0`)
-//!
-//! ## Treść rekordu
-//!
-//! - `Begin`: `confirmed_through` (`u64`), długość celu (`u16`), cel (UTF-8)
-//! - `Put`: długość klucza (`u16`), długość wartości (`u16`), klucz, wartość
-//! - `Delete`: długość klucza (`u16`), klucz
-//! - `Commit`: czas zatwierdzenia (`u64`, sekundy unixowe), liczba zmian (`u32`)
-//!
-//! ## Suma kontrolna (4 B na końcu)
-//!
-//! CRC32C z `wal_id` (16 B z superblocku), pozycji rekordu w pliku (`u64`) i
-//! wszystkich bajtów rekordu przed sumą. Pozycja wiąże rekord z miejscem, więc
-//! bajty rekordu ukryte w wartości klucza nie zostaną uznane za prawdziwy rekord.
-
 use std::error::Error;
 use std::fmt;
 use std::io;
@@ -35,61 +7,50 @@ use crate::disk::DiskFile;
 use crate::format::WAL_ID_LEN;
 use crate::tree::{MAX_KEY_LEN, MAX_VALUE_LEN};
 
-/// Nazwa pliku dziennika w katalogu bazy.
 pub const WAL_FILE: &str = "data.wal";
 
-/// Największa liczba zmian w jednej transakcji (decyzja 0009).
 pub const MAX_TX_CHANGES: usize = 1000;
 
-/// Największa liczba znaków celu transakcji (decyzja 0009).
 pub const MAX_GOAL_CHARS: usize = 500;
 
-/// Największa długość celu w bajtach UTF-8 (decyzja 0009).
 pub const MAX_GOAL_BYTES: usize = 1000;
 
-/// Znacznik początku poprawnego rekordu.
 pub const RECORD_MAGIC: [u8; 4] = *b"CRWL";
 
-/// Rozmiar nagłówka rekordu w bajtach.
 pub const HEADER_SIZE: usize = 32;
 
-/// Rozmiar sumy kontrolnej na końcu rekordu.
 pub const CHECKSUM_LEN: usize = 4;
 
-/// Najmniejszy możliwy poprawny rekord: nagłówek i sama suma.
 pub const MIN_RECORD_LEN: usize = HEADER_SIZE + CHECKSUM_LEN;
 
-/// Największy możliwy poprawny rekord: `Put` z maksymalnym kluczem i wartością.
 pub const MAX_RECORD_LEN: usize = HEADER_SIZE + 4 + MAX_KEY_LEN + MAX_VALUE_LEN + CHECKSUM_LEN;
 
-/// Kod typu rekordu `Begin`.
 pub const TYPE_BEGIN: u8 = 1;
-/// Kod typu rekordu `Put`.
 pub const TYPE_PUT: u8 = 2;
-/// Kod typu rekordu `Delete`.
 pub const TYPE_DELETE: u8 = 3;
-/// Kod typu rekordu `Commit`.
 pub const TYPE_COMMIT: u8 = 4;
 
 const RESERVED_START: usize = 25;
 
-/// Treść rekordu dziennika.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordBody {
-    /// Otwarcie transakcji: cel i ostatnia potwierdzona transakcja.
     Begin {
         goal: String,
         confirmed_through: u64,
     },
-    /// Zapis klucza i wartości.
-    Put { key: Vec<u8>, value: Vec<u8> },
-    /// Usunięcie klucza.
-    Delete { key: Vec<u8> },
-    /// Zatwierdzenie transakcji: czas i liczba zmian.
-    Commit { commit_time: u64, change_count: u32 },
+    Put {
+        key: Vec<u8>,
+        value: Vec<u8>,
+    },
+    Delete {
+        key: Vec<u8>,
+    },
+    Commit {
+        commit_time: u64,
+        change_count: u32,
+    },
 }
 
-/// Rekord dziennika przed zakodowaniem albo po odczytaniu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
     pub lsn: u64,
@@ -98,7 +59,6 @@ pub struct Record {
 }
 
 impl Record {
-    /// Koduje rekord do bajtów dziennika. `offset` to jego pozycja w pliku.
     pub fn encode(&self, offset: u64, wal_id: &[u8; WAL_ID_LEN]) -> Result<Vec<u8>, WalError> {
         let payload = encode_payload(&self.body)?;
         let total = HEADER_SIZE
@@ -121,7 +81,6 @@ impl Record {
     }
 }
 
-/// Błąd formatu rekordu albo niewłaściwej wartości do zakodowania.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WalError {
     KeyTooLong {
@@ -253,35 +212,26 @@ impl fmt::Display for WalError {
 
 impl Error for WalError {}
 
-/// Poprawny rekord znaleziony za pierwszym uszkodzeniem dziennika.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundRecord {
     pub offset: u64,
     pub record: Record,
 }
 
-/// Pierwsze uszkodzenie dziennika: pozycja i przyczyna.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Corruption {
     pub offset: u64,
     pub error: WalError,
 }
 
-/// Wynik odczytu dziennika.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalRead {
-    /// Poprawne rekordy od początku pliku, po kolei.
     pub records: Vec<Record>,
-    /// Pierwsze uszkodzenie albo `None`, gdy plik kończy się czysto.
     pub damaged: Option<Corruption>,
-    /// Poprawne rekordy znalezione bajt po bajcie za pierwszym uszkodzeniem.
     pub after_damage: Vec<FoundRecord>,
 }
 
 impl JournalRead {
-    /// Najwyższe pole „potwierdzone do N” ze wszystkich znalezionych rekordów.
-    ///
-    /// Domyślnie `0`, gdy dziennik nie ma żadnego rekordu `Begin`.
     pub fn max_confirmed_through(&self) -> u64 {
         self.records
             .iter()
@@ -297,7 +247,6 @@ impl JournalRead {
     }
 }
 
-/// Czytuje dziennik z pliku przez bramkę dyskową.
 pub fn read(file: &impl DiskFile, wal_id: &[u8; WAL_ID_LEN]) -> io::Result<JournalRead> {
     let len = file.len()?;
     let size =
@@ -307,11 +256,6 @@ pub fn read(file: &impl DiskFile, wal_id: &[u8; WAL_ID_LEN]) -> io::Result<Journ
     Ok(read_bytes(&bytes, wal_id))
 }
 
-/// Czyta dziennik z gotowych bajtów.
-///
-/// Rekordy są sprawdzane po kolei aż do pierwszego uszkodzenia albo końca
-/// pliku. Potem cała reszta jest przeszukiwana bajt po bajcie w poszukiwaniu
-/// poprawnych rekordów, których nie wolno wykonać, ale trzeba o nich wiedzieć.
 pub fn read_bytes(bytes: &[u8], wal_id: &[u8; WAL_ID_LEN]) -> JournalRead {
     let mut records = Vec::new();
     let mut offset = 0_usize;
@@ -387,9 +331,6 @@ pub fn read_bytes(bytes: &[u8], wal_id: &[u8; WAL_ID_LEN]) -> JournalRead {
     }
 }
 
-/// Koduje i sprawdza jeden rekord. Zwraca rekord i liczbę zużytych bajtów.
-///
-/// Bajty za rekordem są dozwolone: to początek następnego rekordu.
 pub fn decode_record(
     bytes: &[u8],
     offset: u64,

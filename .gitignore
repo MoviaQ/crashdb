@@ -1,14 +1,9 @@
-# pliki bazy z testów i demo
 *.db
 *.wal
 *.mark
-# Rust
 /target/
 mutants.out*/
-# Python
 __pycache__/
-# frontend
 node_modules/
 dist/
-# system
 .DS_Store
