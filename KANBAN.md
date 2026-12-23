@@ -17,9 +17,7 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-| ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
-|---|---|---|---|---|
-| CD-012 | [Znacznik potwierdzenia i odmowa startu](docs/tasks.md#cd-012) | 3 | 🔴 Trudne | Claude Code |
+Brak.
 
 ## Gotowe do wzięcia
 
@@ -71,7 +69,9 @@ Następne w kolejce: CD-030 (po CD-029). CD-020 może poczekać.
 
 ## Przegląd
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-012 | [Znacznik potwierdzenia i odmowa startu](docs/tasks.md#cd-012) | Claude Code | [PR #33](https://github.com/MoviaQ/crashdb/pull/33), gałąź `cd-012-confirmation-mark`. Moduł `mark`, `DiskFile::sync_soon`, czytanie dziennika po kawałku, testy `crates/crashdb/tests/mark.rs`; [decyzja 0018](docs/decisions/0018-confirmation-mark-format.md) zatwierdzona przez Macieja. Lokalnie na macOS: `scripts/check.sh` OK; `scripts/check.sh mutanty` — 108 mutantów: 94 złapanych, 14 nie do zbudowania, 0 pominiętych. Nie sprawdzono: Linux i pokrycie (sprawdza CI), trwałość po prawdziwym zaniku prądu, koszt dodatkowego `fsync`. |
 
 ## Gotowe
 
