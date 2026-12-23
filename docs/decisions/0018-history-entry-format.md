@@ -1,6 +1,6 @@
 # 0018: History entry format and the history length setting
 
-Date: 2026-12-23 · Status: proposed
+Date: 2026-12-23 · Status: accepted
 
 ## Context
 
