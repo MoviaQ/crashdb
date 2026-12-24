@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 crashdb = { path = "../crashdb" }
+serde = "1"
 serde_json = "1"
 
 [lints]
