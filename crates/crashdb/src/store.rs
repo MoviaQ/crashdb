@@ -273,14 +273,9 @@ impl<F: DiskFile> Store<F> {
             .checked_add(1)
             .ok_or(StoreError::GenerationsExhausted)?;
         let old_page_count = self.superblock.page_count;
-        let free_ids: Vec<u64> = (FIRST_PAGE_ID..old_page_count)
-            .filter(|id| !self.tree.has_page(*id))
-            .collect();
-        let rebuilt = self.tree.rebuild(
-            &mut self.file,
-            generation,
-            free_ids.into_iter().chain(old_page_count..u64::MAX),
-        )?;
+        let rebuilt = self
+            .tree
+            .rebuild_in_range(&mut self.file, generation, old_page_count)?;
         if let Err(err) = self.tree.flush_pages(&mut self.file) {
             self.tree.discard_uncommitted();
             return Err(err);
@@ -343,7 +338,8 @@ impl<F: DiskFile> Store<F> {
     }
 
     pub fn check(&mut self) -> Result<(), StoreError> {
-        self.tree.check(&mut self.file)
+        let generation = self.superblock.generation;
+        self.tree.check(&mut self.file, generation)
     }
 }
 
@@ -510,6 +506,7 @@ mod tests {
     fn check_reports_a_damaged_page_from_disk() {
         let disk = SimDisk::new(1);
         let mut store = Store::create(&disk, Settings::default(), NO_LOG).unwrap();
+        assert_eq!(store.get(b"x").unwrap(), None);
         disk.corrupt(
             DATA_FILE,
             page_offset(FIRST_PAGE_ID).unwrap()
@@ -523,5 +520,34 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn check_reports_a_cached_page_newer_than_the_superblock() {
+        let disk = SimDisk::new(1);
+        let mut store = Store::create(&disk, Settings::default(), NO_LOG).unwrap();
+        assert_eq!(store.get(b"x").unwrap(), None);
+        let generation = store.superblock().generation;
+        let mut file = disk.open(DATA_FILE).unwrap();
+        let newer = Page::new(PageType::Leaf, FIRST_PAGE_ID, 0, generation + 1);
+        file.write_at(page_offset(FIRST_PAGE_ID).unwrap(), &newer.encode())
+            .unwrap();
+        assert!(matches!(
+            store.check(),
+            Err(StoreError::PageNewerThanSuperblock {
+                page_id: FIRST_PAGE_ID,
+                page,
+                superblock
+            }) if page == generation + 1 && superblock == generation
+        ));
+    }
+
+    #[test]
+    fn checkpoint_without_changes_does_not_scan_page_slots() {
+        let disk = SimDisk::new(1);
+        let mut store = Store::create(&disk, Settings::default(), NO_LOG).unwrap();
+        crate::tree::reset_has_page_lookups();
+        store.checkpoint(NO_LOG).unwrap();
+        assert_eq!(crate::tree::has_page_lookups(), 0);
     }
 }

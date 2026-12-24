@@ -104,6 +104,21 @@ impl<F: DiskFile> Pager<'_, F> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static HAS_PAGE_LOOKUPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_has_page_lookups() {
+    HAS_PAGE_LOOKUPS.with(|lookups| lookups.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn has_page_lookups() -> u64 {
+    HAS_PAGE_LOOKUPS.with(std::cell::Cell::get)
+}
+
 impl Tree {
     pub(crate) fn new(root: u64, cache_frames: NonZeroUsize) -> Self {
         Self {
@@ -128,8 +143,8 @@ impl Tree {
                 cache: &mut cache,
             };
             verify_tree(
-                &mut pager,
                 root,
+                |page_id| pager.load(page_id),
                 |page_id| {
                     if (FIRST_PAGE_ID..page_count).contains(&page_id) {
                         Ok(())
@@ -161,7 +176,10 @@ impl Tree {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn has_page(&self, page_id: u64) -> bool {
+        #[cfg(test)]
+        HAS_PAGE_LOOKUPS.with(|lookups| lookups.set(lookups.get().wrapping_add(1)));
         self.live.contains(&page_id)
     }
 
@@ -298,9 +316,10 @@ impl Tree {
         })
     }
 
-    pub(crate) fn rebuild<'a, F: DiskFile>(
-        &'a mut self,
-        file: &'a mut F,
+    #[cfg(test)]
+    pub(crate) fn rebuild<F: DiskFile>(
+        &mut self,
+        file: &mut F,
         generation: u64,
         free_ids: impl Iterator<Item = u64>,
     ) -> Result<Rebuilt, StoreError> {
@@ -317,31 +336,33 @@ impl Tree {
             live,
             cache,
         } = self;
-        let old_root = *root;
-        let changes: Vec<Change<'_>> = pending
-            .iter()
-            .map(|(key, value)| (key.as_slice(), value.as_deref()))
-            .collect();
-        let mut rebuild = Rebuild {
-            pager: Pager { file, cache },
-            live,
-            generation,
-            free_ids,
-            added: Vec::new(),
-            replaced: HashSet::new(),
-        };
-        match rebuild.build(old_root, &changes) {
-            Ok(root) => Ok(Rebuilt {
-                root,
-                added: std::mem::take(&mut rebuild.added),
-                replaced: std::mem::take(&mut rebuild.replaced),
-            }),
-            Err(err) => {
-                let Rebuild { pager, live, .. } = rebuild;
-                pager.cache.retain(|id| live.contains(&id));
-                Err(err)
-            }
+        rebuild_parts(file, cache, root, pending, live, generation, free_ids)
+    }
+
+    pub(crate) fn rebuild_in_range<F: DiskFile>(
+        &mut self,
+        file: &mut F,
+        generation: u64,
+        old_page_count: u64,
+    ) -> Result<Rebuilt, StoreError> {
+        if self.pending.is_empty() {
+            return Ok(Rebuilt {
+                root: self.root,
+                added: Vec::new(),
+                replaced: HashSet::new(),
+            });
         }
+        let Tree {
+            root,
+            pending,
+            live,
+            cache,
+        } = self;
+        let live: &HashSet<u64> = live;
+        let free_ids = (FIRST_PAGE_ID..old_page_count)
+            .filter(move |id| !live.contains(id))
+            .chain(old_page_count..u64::MAX);
+        rebuild_parts(file, cache, root, pending, live, generation, free_ids)
     }
 
     pub(crate) fn flush_pages<F: DiskFile>(&mut self, file: &mut F) -> Result<(), StoreError> {
@@ -369,26 +390,36 @@ impl Tree {
         self.cache.retain(|id| live.contains(&id));
     }
 
-    pub(crate) fn check<F: DiskFile>(&mut self, file: &mut F) -> Result<(), StoreError> {
-        let Tree {
-            root, live, cache, ..
-        } = self;
+    pub(crate) fn check<F: DiskFile>(
+        &mut self,
+        file: &mut F,
+        generation: u64,
+    ) -> Result<(), StoreError> {
+        let Tree { root, live, .. } = self;
+        let root = *root;
         let live: &HashSet<u64> = live;
-        let seen = {
-            let mut pager = Pager { file, cache };
-            verify_tree(
-                &mut pager,
-                *root,
-                |page_id| {
-                    if live.contains(&page_id) {
-                        Ok(())
-                    } else {
-                        Err(TreeError::MissingPage { page_id }.into())
-                    }
-                },
-                |_, _| Ok(()),
-            )?
-        };
+        let seen = verify_tree(
+            root,
+            |page_id| read_page(file, page_id).map(Arc::new),
+            |page_id| {
+                if live.contains(&page_id) {
+                    Ok(())
+                } else {
+                    Err(TreeError::MissingPage { page_id }.into())
+                }
+            },
+            |page_id, page| {
+                if page.generation > generation {
+                    Err(StoreError::PageNewerThanSuperblock {
+                        page_id,
+                        page: page.generation,
+                        superblock: generation,
+                    })
+                } else {
+                    Ok(())
+                }
+            },
+        )?;
         if let Some(page_id) = live.iter().copied().find(|id| !seen.contains(id)) {
             return Err(TreeError::CorruptPage {
                 page_id,
@@ -400,9 +431,9 @@ impl Tree {
     }
 }
 
-fn verify_tree<F: DiskFile>(
-    pager: &mut Pager<'_, F>,
+fn verify_tree(
     root: u64,
+    mut load: impl FnMut(u64) -> Result<Arc<Page>, StoreError>,
     mut before_load: impl FnMut(u64) -> Result<(), StoreError>,
     mut after_load: impl FnMut(u64, &Page) -> Result<(), StoreError>,
 ) -> Result<HashSet<u64>, StoreError> {
@@ -416,7 +447,7 @@ fn verify_tree<F: DiskFile>(
     }];
     while let Some(subtree) = to_visit.pop() {
         before_load(subtree.page_id)?;
-        let page = pager.load(subtree.page_id)?;
+        let page = load(subtree.page_id)?;
         after_load(subtree.page_id, &page)?;
         let node = Node::new(&page);
         if !seen.insert(subtree.page_id) {
@@ -493,16 +524,52 @@ pub(crate) struct Rebuilt {
     pub(crate) replaced: HashSet<u64>,
 }
 
-struct Rebuild<'a, F, I> {
+fn rebuild_parts<'a, F: DiskFile, I: Iterator<Item = u64>>(
+    file: &'a mut F,
+    cache: &'a mut PageCache,
+    root: &mut u64,
+    pending: &mut BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    live: &HashSet<u64>,
+    generation: u64,
+    free_ids: I,
+) -> Result<Rebuilt, StoreError> {
+    let old_root = *root;
+    let changes: Vec<Change<'_>> = pending
+        .iter()
+        .map(|(key, value)| (key.as_slice(), value.as_deref()))
+        .collect();
+    let mut rebuild = Rebuild {
+        pager: Pager { file, cache },
+        live,
+        generation,
+        free_ids,
+        added: Vec::new(),
+        replaced: HashSet::new(),
+    };
+    match rebuild.build(old_root, &changes) {
+        Ok(new_root) => Ok(Rebuilt {
+            root: new_root,
+            added: std::mem::take(&mut rebuild.added),
+            replaced: std::mem::take(&mut rebuild.replaced),
+        }),
+        Err(err) => {
+            let Rebuild { pager, live, .. } = rebuild;
+            pager.cache.retain(|id| live.contains(&id));
+            Err(err)
+        }
+    }
+}
+
+struct Rebuild<'a, 'b, F, I> {
     pager: Pager<'a, F>,
-    live: &'a HashSet<u64>,
+    live: &'b HashSet<u64>,
     generation: u64,
     free_ids: I,
     added: Vec<u64>,
     replaced: HashSet<u64>,
 }
 
-impl<F: DiskFile, I: Iterator<Item = u64>> Rebuild<'_, F, I> {
+impl<F: DiskFile, I: Iterator<Item = u64>> Rebuild<'_, '_, F, I> {
     fn build(&mut self, old_root: u64, changes: &[Change<'_>]) -> Result<u64, StoreError> {
         let mut top = self.subtree(old_root, changes)?;
         while top.len() > 1 {
@@ -826,6 +893,7 @@ impl<F: DiskFile> Iterator for Scan<'_, F> {
 
 #[cfg(test)]
 mod tests {
+    use super::node::build_unchecked;
     use super::node::tests::owned;
     use super::*;
     use crate::disk::{Disk, DiskFile};
@@ -833,6 +901,10 @@ mod tests {
 
     fn leaf(page_id: u64, entries: &[(&[u8], &[u8])]) -> Page {
         build(PageType::Leaf, page_id, &owned(entries)).unwrap()
+    }
+
+    fn malformed_leaf(page_id: u64, entries: &[(&[u8], &[u8])]) -> Page {
+        build_unchecked(PageType::Leaf, page_id, &owned(entries)).unwrap()
     }
 
     fn internal(page_id: u64, children: &[(&[u8], u64)]) -> Page {
@@ -911,8 +983,12 @@ mod tests {
         }
 
         fn check(&mut self) -> Result<(), StoreError> {
+            self.check_with_generation(u64::MAX)
+        }
+
+        fn check_with_generation(&mut self, generation: u64) -> Result<(), StoreError> {
             let Self { file, tree } = self;
-            tree.check(file)
+            tree.check(file, generation)
         }
 
         fn rebuild(
@@ -1037,11 +1113,11 @@ mod tests {
     #[test]
     fn check_detects_wrong_keys() {
         assert_eq!(
-            defect(&leaf(1, &[(b"b", b""), (b"a", b"")])),
+            defect(&malformed_leaf(1, &[(b"b", b""), (b"a", b"")])),
             (1, "keys are not increasing")
         );
         assert_eq!(
-            defect(&leaf(1, &[(b"a", b""), (b"a", b"")])),
+            defect(&malformed_leaf(1, &[(b"a", b""), (b"a", b"")])),
             (1, "keys are not increasing")
         );
         let out_of_range = "key outside the range given by the higher page";
@@ -1153,6 +1229,80 @@ mod tests {
             panic!("unexpected error");
         };
         assert_eq!(reason, "leaves are at different depths");
+    }
+
+    #[test]
+    fn check_detects_damage_to_a_cached_page() {
+        let mut fixture = Fixture::two_leaves();
+        assert_eq!(fixture.get(b"a").unwrap(), Some(b"1".to_vec()));
+        let wrong = leaf(9, &[(b"a", b"1")]);
+        fixture
+            .file
+            .write_at(crate::store::page_offset(1).unwrap(), &wrong.encode())
+            .unwrap();
+        assert!(matches!(
+            fixture.check(),
+            Err(StoreError::WrongPage {
+                page_id: 1,
+                found: 9
+            })
+        ));
+        let mut fixture = Fixture::two_leaves();
+        assert_eq!(fixture.get(b"a").unwrap(), Some(b"1".to_vec()));
+        let mut bytes = [0u8; crate::format::PAGE_SIZE];
+        fixture
+            .file
+            .read_exact_at(crate::store::page_offset(1).unwrap(), &mut bytes)
+            .unwrap();
+        bytes[crate::format::PAGE_SIZE - 1] ^= 0xFF;
+        fixture
+            .file
+            .write_at(crate::store::page_offset(1).unwrap(), &bytes)
+            .unwrap();
+        assert!(matches!(
+            fixture.check(),
+            Err(StoreError::DamagedPage { page_id: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn check_detects_a_page_newer_than_the_superblock() {
+        let mut fixture = Fixture::two_leaves();
+        assert_eq!(fixture.get(b"a").unwrap(), Some(b"1".to_vec()));
+        let mut newer = leaf(1, &[(b"a", b"1"), (b"b", b"2")]);
+        newer.generation = 1;
+        fixture
+            .file
+            .write_at(crate::store::page_offset(1).unwrap(), &newer.encode())
+            .unwrap();
+        assert!(matches!(
+            fixture.check_with_generation(0),
+            Err(StoreError::PageNewerThanSuperblock {
+                page_id: 1,
+                page: 1,
+                superblock: 0
+            })
+        ));
+        fixture.check_with_generation(1).unwrap();
+    }
+
+    #[test]
+    fn rebuild_in_range_skips_the_slot_range_without_changes() {
+        let mut fixture = Fixture::two_leaves();
+        let nothing = fixture
+            .tree
+            .rebuild_in_range(&mut fixture.file, 1, u64::MAX)
+            .unwrap();
+        assert_eq!((nothing.root, nothing.added.len()), (0, 0));
+
+        fixture.insert(b"m", b"new").unwrap();
+        let rebuilt = fixture
+            .tree
+            .rebuild_in_range(&mut fixture.file, 1, u64::MAX)
+            .unwrap();
+        assert_eq!(rebuilt.root, 4);
+        assert_eq!(rebuilt.added, [3, 4]);
+        assert_eq!(rebuilt.replaced, HashSet::from([0, 2]));
     }
 
     #[test]
