@@ -503,6 +503,10 @@ impl<F: DiskFile> Database<F> {
         if self.read_only {
             return Err(DbError::ReadOnly);
         }
+        if self.mark.check_sync().is_err() {
+            self.read_only = true;
+            return Err(DbError::ReadOnly);
+        }
         transaction.validate(self.store.superblock().settings)?;
         for change in &transaction.changes {
             let Some(condition) = &change.condition else {
@@ -550,12 +554,11 @@ impl<F: DiskFile> Database<F> {
         ) {
             return Err(DbError::CommitUnknown(io::Error::other(err)));
         }
-        self.mark.advance(tx_id).map_err(DbError::CommitUnknown)?;
-        self.read_only = false;
-
         self.journal_len = self.journal_len.saturating_add(written);
         self.last_tx = tx_id;
         self.last_lsn = last_lsn;
+        self.mark.advance(tx_id).map_err(DbError::CommitUnknown)?;
+        self.read_only = false;
         Ok(tx_id)
     }
 
@@ -598,18 +601,30 @@ impl<F: DiskFile> Database<F> {
     }
 
     pub fn checkpoint(&mut self) -> Result<(), DbError> {
+        self.try_checkpoint(self.store.superblock().settings)
+            .map_err(|(_committed, err)| err)
+    }
+
+    fn try_checkpoint(&mut self, settings: Settings) -> Result<(), (bool, DbError)> {
         if self.read_only {
-            return Err(DbError::ReadOnly);
+            return Err((false, DbError::ReadOnly));
         }
         self.read_only = true;
-        self.store.checkpoint(LogPosition {
-            tx_id: self.last_tx,
-            lsn: self.last_lsn,
-            wal_id: new_journal_id(),
-        })?;
-        self.mark.secure(self.last_tx)?;
-        self.journal.set_len(0)?;
-        self.journal.sync()?;
+        if let Err(err) = self.store.checkpoint_with_settings(
+            LogPosition {
+                tx_id: self.last_tx,
+                lsn: self.last_lsn,
+                wal_id: new_journal_id(),
+            },
+            settings,
+        ) {
+            return Err((false, err.into()));
+        }
+        self.mark
+            .secure(self.last_tx)
+            .map_err(|err| (true, err.into()))?;
+        self.journal.set_len(0).map_err(|err| (true, err.into()))?;
+        self.journal.sync().map_err(|err| (true, err.into()))?;
         self.journal_len = 0;
         self.read_only = false;
         Ok(())
@@ -620,10 +635,10 @@ impl<F: DiskFile> Database<F> {
     }
 
     pub fn history(&mut self, key: &[u8]) -> Result<HistoryAnswer, DbError> {
-        if self.last_tx == 0 {
+        let limit = self.store.superblock().settings.history_len;
+        if self.last_tx == 0 || limit == 0 {
             return Ok(HistoryAnswer::NotFound);
         }
-        let limit = self.store.superblock().settings.history_len;
         let lowest = self.last_tx.saturating_sub(limit.saturating_sub(1)).max(1);
         for tx_id in (lowest..=self.last_tx).rev() {
             match self.history_match_for(tx_id, key)? {
@@ -671,8 +686,23 @@ impl<F: DiskFile> Database<F> {
         if self.read_only {
             return Err(DbError::ReadOnly);
         }
-        self.store.set_settings(settings);
-        self.checkpoint()
+        if self.mark.check_sync().is_err() {
+            self.read_only = true;
+            return Err(DbError::ReadOnly);
+        }
+        let purge = collect_history_outside(&mut self.store, self.last_tx, settings.history_len)?;
+        for (key, _value) in &purge {
+            self.store.delete(key).map_err(StoreError::from)?;
+        }
+        if let Err((store_committed, err)) = self.try_checkpoint(settings) {
+            if !store_committed {
+                for (key, value) in &purge {
+                    let _restored = self.store.insert(key, value);
+                }
+            }
+            return Err(err);
+        }
+        Ok(())
     }
 
     pub fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
@@ -691,6 +721,9 @@ impl<F: DiskFile> Database<F> {
     }
 }
 
+type KeyValue = (Vec<u8>, Vec<u8>);
+type BatchEntry = (Vec<u8>, Option<Vec<u8>>);
+
 fn apply_committed<F: DiskFile>(
     store: &mut Store<F>,
     tx_id: u64,
@@ -698,23 +731,11 @@ fn apply_committed<F: DiskFile>(
     goal: &str,
     changes: &[Change],
 ) -> Result<(), DbError> {
+    let mut batch: Vec<BatchEntry> =
+        Vec::with_capacity(changes.len().saturating_mul(2).saturating_add(1));
     for change in changes {
-        match &change.value {
-            Some(value) => store.insert(&change.key, value),
-            None => store.delete(&change.key),
-        }
-        .map_err(StoreError::from)?;
+        batch.push((change.key.clone(), change.value.clone()));
     }
-    record_history(store, tx_id, commit_time, goal, changes)
-}
-
-fn record_history<F: DiskFile>(
-    store: &mut Store<F>,
-    tx_id: u64,
-    commit_time: u64,
-    goal: &str,
-    changes: &[Change],
-) -> Result<(), DbError> {
     let limit = store.superblock().settings.history_len;
     if limit != 0 {
         if !goal.is_empty() {
@@ -724,14 +745,11 @@ fn record_history<F: DiskFile>(
                 goal: goal.to_owned(),
             }
             .encode_value()?;
-            store
-                .insert(&history::header_key(tx_id), &header)
-                .map_err(StoreError::from)?;
+            batch.push((history::header_key(tx_id), Some(header)));
         }
         let mut index = 1_u32;
         for change in changes {
-            let key = history::entry_key(tx_id, index);
-            store.insert(&key, &change.key).map_err(StoreError::from)?;
+            batch.push((history::entry_key(tx_id, index), Some(change.key.clone())));
             index = index.checked_add(1).ok_or(DbError::NumbersExhausted)?;
         }
     }
@@ -740,26 +758,69 @@ fn record_history<F: DiskFile>(
         && let Some(old_tx) = tx_id.checked_sub(limit)
         && old_tx != 0
     {
-        remove_history_tx(store, old_tx)?;
+        for key in collect_history_tx(store, old_tx)? {
+            batch.push((key, None));
+        }
+    }
+    for (key, value) in &batch {
+        if key.len() > MAX_KEY_LEN {
+            return Err(DbError::LimitExceeded {
+                limit: Limit::KeyBytes,
+                actual: key.len(),
+            });
+        }
+        if let Some(value) = value
+            && value.len() > MAX_VALUE_LEN
+        {
+            return Err(DbError::LimitExceeded {
+                limit: Limit::ValueBytes,
+                actual: value.len(),
+            });
+        }
+    }
+    for (key, value) in batch {
+        match value {
+            Some(value) => store.insert(&key, &value),
+            None => store.delete(&key),
+        }
+        .map_err(StoreError::from)?;
     }
     Ok(())
 }
 
-fn remove_history_tx<F: DiskFile>(store: &mut Store<F>, tx_id: u64) -> Result<(), DbError> {
+fn collect_history_tx<F: DiskFile>(
+    store: &mut Store<F>,
+    tx_id: u64,
+) -> Result<Vec<Vec<u8>>, DbError> {
     let (start, end) = history::tx_key_range(tx_id);
-    let keys = {
-        let mut keys = Vec::new();
-        let scan = store.scan(start.as_slice()..end.as_slice())?;
-        for entry in scan {
-            let (key, _value) = entry?;
-            keys.push(key);
-        }
-        keys
-    };
-    for key in keys {
-        store.delete(&key).map_err(StoreError::from)?;
+    let mut keys = Vec::new();
+    let scan = store.scan(start.as_slice()..end.as_slice())?;
+    for entry in scan {
+        let (key, _value) = entry?;
+        keys.push(key);
     }
-    Ok(())
+    Ok(keys)
+}
+
+fn collect_history_outside<F: DiskFile>(
+    store: &mut Store<F>,
+    last_tx: u64,
+    new_limit: u64,
+) -> Result<Vec<KeyValue>, DbError> {
+    let end = if new_limit == 0 {
+        b"_history0".to_vec()
+    } else if new_limit != u64::MAX && last_tx > new_limit {
+        let oldest_kept = last_tx.saturating_sub(new_limit).saturating_add(1);
+        history::tx_key_range(oldest_kept).0
+    } else {
+        return Ok(Vec::new());
+    };
+    let mut entries = Vec::new();
+    let scan = store.scan(history::HISTORY_PREFIX..end.as_slice())?;
+    for entry in scan {
+        entries.push(entry?);
+    }
+    Ok(entries)
 }
 
 fn new_journal_id() -> [u8; WAL_ID_LEN] {

@@ -57,6 +57,8 @@ pub trait DiskFile {
 
     fn sync_soon(&mut self) -> io::Result<()>;
 
+    fn check_sync(&self) -> io::Result<()>;
+
     fn set_len(&mut self, len: u64) -> io::Result<()>;
 
     fn len(&self) -> io::Result<u64>;
@@ -118,7 +120,6 @@ impl Disk for RealFs {
     fn open(&self, name: &str) -> io::Result<Self::File> {
         let path = self.resolve_path(name)?;
         let file = OpenOptions::new().read(true).write(true).open(path)?;
-        sync_dir(&self.dir)?;
         Ok(RealFile::new(file))
     }
 }
@@ -161,6 +162,7 @@ impl Flusher {
         let thread = thread::Builder::new()
             .name("crashdb-sync".to_owned())
             .spawn(move || {
+                let mut failed = false;
                 while received.recv().is_ok() {
                     let asked = Instant::now();
                     while let Some(left) = delay.checked_sub(asked.elapsed()) {
@@ -171,10 +173,30 @@ impl Flusher {
                     let Ok(_running) = busy.lock() else {
                         break;
                     };
-                    if let Err(err) = sync()
-                        && let Ok(mut slot) = report.lock()
-                    {
-                        *slot = Some(err);
+                    match sync() {
+                        Ok(()) => {
+                            failed = false;
+                        }
+                        Err(err) => {
+                            failed = true;
+                            if let Ok(mut slot) = report.lock() {
+                                *slot = Some(err);
+                            }
+                        }
+                    }
+                }
+                if failed && let Ok(_running) = busy.lock() {
+                    match sync() {
+                        Ok(()) => {
+                            if let Ok(mut slot) = report.lock() {
+                                *slot = None;
+                            }
+                        }
+                        Err(err) => {
+                            if let Ok(mut slot) = report.lock() {
+                                *slot = Some(err);
+                            }
+                        }
                     }
                 }
             })?;
@@ -188,17 +210,22 @@ impl Flusher {
 
     fn alone(&self, sync: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         let _running = self.syncing.lock().map_err(|err| poisoned(&err))?;
-        self.check()?;
+        self.check_published()?;
         sync()
     }
 
     fn check(&self) -> io::Result<()> {
+        let _running = self.syncing.lock().map_err(|err| poisoned(&err))?;
+        self.check_published()
+    }
+
+    fn check_published(&self) -> io::Result<()> {
         let mut failure = self.failure.lock().map_err(|err| poisoned(&err))?;
         failure.take().map_or(Ok(()), Err)
     }
 
     fn request(&self) -> io::Result<()> {
-        self.check()?;
+        self.check_published()?;
         self.requests
             .as_ref()
             .ok_or_else(stopped)?
@@ -250,6 +277,13 @@ impl DiskFile for RealFile {
             Flusher::start(SYNC_DELAY, move || sync_file(&file))?
         };
         self.flusher.insert(flusher).request()
+    }
+
+    fn check_sync(&self) -> io::Result<()> {
+        match &self.flusher {
+            Some(flusher) => flusher.check(),
+            None => Ok(()),
+        }
     }
 
     fn set_len(&mut self, len: u64) -> io::Result<()> {
@@ -392,6 +426,39 @@ mod tests {
         flusher.request().unwrap();
         drop(flusher);
         assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn closing_retries_a_failed_background_sync_once() {
+        let (flusher, count, synced) = counting(Duration::ZERO, true);
+        flusher.request().unwrap();
+        synced.recv_timeout(Duration::from_secs(10)).unwrap();
+        drop(flusher);
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn check_waits_for_an_in_flight_sync_and_reports_its_failure() {
+        let (started, running) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let flusher = Flusher::start(Duration::ZERO, move || {
+            started.send(()).map_err(io::Error::other)?;
+            let outcome = released.recv_timeout(Duration::from_secs(10));
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{outcome:?}"),
+            ))
+        })
+        .unwrap();
+        flusher.request().unwrap();
+        running.recv_timeout(Duration::from_secs(10)).unwrap();
+        let unblocker = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            release.send(()).unwrap();
+        });
+        let err = flusher.check().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        unblocker.join().unwrap();
     }
 
     #[test]
@@ -677,6 +744,10 @@ mod tests {
 
         fn sync_soon(&mut self) -> io::Result<()> {
             Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
+
+        fn check_sync(&self) -> io::Result<()> {
+            Ok(())
         }
 
         fn set_len(&mut self, _len: u64) -> io::Result<()> {

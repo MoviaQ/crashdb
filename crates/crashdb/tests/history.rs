@@ -777,3 +777,129 @@ fn history_errors_keep_their_cause_and_messages() -> TestResult {
     db.check()?;
     Ok(())
 }
+
+#[test]
+fn lowering_history_len_purges_old_entries_from_scan_and_queries() -> TestResult {
+    let disk = SimDisk::new(1);
+    let mut db = Database::create(&disk, Settings::default())?;
+    for round in 1..=6_u32 {
+        let mut tx = Transaction::new(format!("goal {round}"));
+        tx.put(format!("k{round}"), format!("v{round}"));
+        assert_eq!(db.commit(&tx)?, u64::from(round));
+    }
+
+    db.set_settings(Settings {
+        history_len: 2,
+        ..Settings::default()
+    })?;
+
+    for tx_id in 1..=4 {
+        assert!(header(&mut db, tx_id)?.is_none(), "tx {tx_id} header left");
+        assert!(
+            changed_keys(&mut db, tx_id)?.is_empty(),
+            "tx {tx_id} keys left"
+        );
+        assert_eq!(
+            db.history(format!("k{tx_id}").as_bytes())?,
+            HistoryAnswer::NotFound
+        );
+    }
+    for tx_id in 5..=6 {
+        assert!(header(&mut db, tx_id)?.is_some(), "tx {tx_id} missing");
+        assert_eq!(
+            found(db.history(format!("k{tx_id}").as_bytes())?)?.tx_id,
+            tx_id
+        );
+    }
+    assert_eq!(stored_history(&mut db)?.len(), 2 * 2);
+    db.check()?;
+    Ok(())
+}
+
+#[test]
+fn zeroing_history_len_hides_and_purges_existing_entries() -> TestResult {
+    let disk = SimDisk::new(1);
+    let mut db = Database::create(&disk, Settings::default())?;
+    for round in 1..=3_u32 {
+        let mut tx = Transaction::new(format!("goal {round}"));
+        tx.put(format!("k{round}"), format!("v{round}"));
+        assert_eq!(db.commit(&tx)?, u64::from(round));
+    }
+
+    db.set_settings(Settings {
+        history_len: 0,
+        ..Settings::default()
+    })?;
+
+    assert_eq!(stored_history(&mut db)?.len(), 0);
+    for round in 1..=3_u32 {
+        assert_eq!(
+            db.history(format!("k{round}").as_bytes())?,
+            HistoryAnswer::NotFound
+        );
+    }
+    db.check()?;
+    Ok(())
+}
+
+#[test]
+fn failed_settings_checkpoint_leaves_settings_and_history_unchanged() -> TestResult {
+    let original = Settings {
+        history_len: 10,
+        require_goal: true,
+    };
+    let next = Settings {
+        history_len: 0,
+        require_goal: false,
+    };
+    let mut saw_pre_commit_error = false;
+    let mut saw_post_commit_error = false;
+
+    for step in 1..=12_u64 {
+        let disk = SimDisk::new(1);
+        let mut db = Database::create(&disk, original)?;
+        let mut tx = Transaction::new("keep me");
+        tx.put("k", "v");
+        assert_eq!(db.commit(&tx)?, 1);
+
+        let start = disk.operations()?;
+        disk.inject(start + step, Fault::Error(ErrorKind::PermissionDenied))?;
+        if db.set_settings(next).is_ok() {
+            break;
+        }
+        let settings = db.superblock().settings;
+        let scan_len = stored_history(&mut db)?.len();
+        if settings == original {
+            saw_pre_commit_error = true;
+            assert_eq!(found(db.history(b"k")?)?.tx_id, 1, "step {step}");
+            assert_eq!(scan_len, 2, "step {step}");
+        } else {
+            saw_post_commit_error = true;
+            assert_eq!(settings, next, "step {step}");
+            assert_eq!(db.history(b"k")?, HistoryAnswer::NotFound, "step {step}");
+            assert_eq!(scan_len, 0, "step {step}: restored purged history");
+        }
+        drop(db);
+        let mut reopened = Database::open(&disk)?;
+        let reopened_settings = reopened.superblock().settings;
+        let reopened_scan = stored_history(&mut reopened)?.len();
+        if reopened_settings == original {
+            assert_eq!(reopened_scan, 2, "step {step}");
+            assert_eq!(found(reopened.history(b"k")?)?.tx_id, 1, "step {step}");
+        } else {
+            assert_eq!(reopened_settings, next, "step {step}");
+            assert_eq!(reopened_scan, 0, "step {step}");
+            assert_eq!(
+                reopened.history(b"k")?,
+                HistoryAnswer::NotFound,
+                "step {step}"
+            );
+        }
+        if settings == next {
+            assert_eq!(reopened_settings, next, "step {step}");
+        }
+    }
+    assert!(saw_pre_commit_error);
+    assert!(saw_post_commit_error);
+    Ok(())
+}

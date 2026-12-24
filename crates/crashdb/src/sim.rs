@@ -260,6 +260,12 @@ impl DiskFile for SimFile {
         Ok(())
     }
 
+    fn check_sync(&self) -> io::Result<()> {
+        let mut state = self.disk.lock_running()?;
+        let file = find(&mut state.files, &self.name)?;
+        file.check_background_sync()
+    }
+
     fn set_len(&mut self, len: u64) -> io::Result<()> {
         self.change(Change::SetLen(checked_len(len)?))
     }

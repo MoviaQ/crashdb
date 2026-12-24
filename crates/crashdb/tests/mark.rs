@@ -342,11 +342,18 @@ fn a_failed_background_sync_of_the_mark_stops_further_writes() {
     )
     .unwrap();
     let _tx = db.commit(&put("b")).unwrap();
-    assert!(matches!(
-        db.commit(&put("c")),
-        Err(DbError::CommitUnknown(_))
-    ));
+    let before_c = disk.operations().unwrap();
+    assert!(matches!(db.commit(&put("c")), Err(DbError::ReadOnly)));
+    assert_eq!(
+        disk.operations().unwrap(),
+        before_c,
+        "ReadOnly commit must not write to the journal"
+    );
     assert!(matches!(db.commit(&put("d")), Err(DbError::ReadOnly)));
+    drop(db);
+    let mut reopened = Database::open(&disk).unwrap();
+    assert_eq!(reopened.get(b"b").unwrap(), Some(b"value".to_vec()));
+    assert_eq!(reopened.get(b"c").unwrap(), None);
 }
 
 #[test]
