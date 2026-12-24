@@ -21,7 +21,9 @@ Brak.
 
 ## Przegląd
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-032 | [Weryfikacja drzewa/store i koszt checkpointu](docs/tasks.md#cd-032) ([#42](https://github.com/MoviaQ/crashdb/issues/42), [#43](https://github.com/MoviaQ/crashdb/issues/43)) | OpenCode | [PR #62](https://github.com/MoviaQ/crashdb/pull/62), początek kodu `d65ca55`, poprawka po przeglądzie `44b89c4`. `Tree::check` czyta każdą osiągalną stronę z dysku (bez cache) i sprawdza generację wobec superblocku; `Node::count_while` obsługuje pusty klucz wpisu 0 strony wewnętrznej dla `is_lt`; `build`/`encoded_size` odrzucają niestale rosnące klucze; `Store::checkpoint` przekazuje leniwy iterator wolnych stron i bez zmian nie skanuje zakresu slotów. Testy regresyjne: uszkodzenie strony w cache, generacja nowsza niż superblock, pusty klucz, nieposortowane wpisy (także z wspólnym prefiksem i duplikaty), `rebuild_in_range` z zakresem `u64::MAX`; w teście awarii checkpointu `contents` pomijane po symulowanej utracie zasilania (dysk jest wtedy martwy). Lokalnie na macOS: `scripts/check.sh` — kod OK (fmt, clippy, doc, `check_repo.py`, bramki dyskowe) i testy debug/release OK; `peer-pr-review` (OpenCode, rundy 1–2): PASS na `44b89c4`. Nie sprawdzono: Linux, CI (w toku), `scripts/check.sh coverage`, `scripts/check.sh mutants`. |
 
 ## Gotowe
 
@@ -36,7 +38,6 @@ Brak.
 | CD-015 | [1000 scenariuszy awarii w CI](docs/tasks.md#cd-015) | 4 | 🔴 Trudne | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 | CD-031 | [Poprawność bazy, mark i dysku](docs/tasks.md#cd-031) ([#38](https://github.com/MoviaQ/crashdb/issues/38), [#39](https://github.com/MoviaQ/crashdb/issues/39), [#40](https://github.com/MoviaQ/crashdb/issues/40), [#41](https://github.com/MoviaQ/crashdb/issues/41)) | 4 | 🔴 Trudne | — |
-| CD-032 | [Weryfikacja drzewa/store i koszt checkpointu](docs/tasks.md#cd-032) ([#42](https://github.com/MoviaQ/crashdb/issues/42), [#43](https://github.com/MoviaQ/crashdb/issues/43)) | 4 | 🟡 Średnie | — |
 | CD-033 | [Poprawność protokołu CLI i testy](docs/tasks.md#cd-033) ([#44](https://github.com/MoviaQ/crashdb/issues/44), [#45](https://github.com/MoviaQ/crashdb/issues/45), [#46](https://github.com/MoviaQ/crashdb/issues/46), [#47](https://github.com/MoviaQ/crashdb/issues/47), [#50](https://github.com/MoviaQ/crashdb/issues/50), [#55](https://github.com/MoviaQ/crashdb/issues/55)) | 4 | 🟡 Średnie | — |
 
 Następne w kolejce: CD-015, CD-020; paczki z przeglądu CD-031, CD-032 i CD-033 są niezależne i gotowe do wzięcia od razu.
