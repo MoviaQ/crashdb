@@ -19,7 +19,44 @@ def tracked(root: Path, pattern: str) -> list[Path]:
 
 
 def prose(path: Path) -> str:
-    return re.sub(r"^(```|~~~).*?^\1", "", path.read_text(), flags=re.M | re.S)
+    lines = path.read_text().split("\n")
+
+    result: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        fence = re.match(r"^(`{3,}|~{3,})", line)
+        if fence:
+            char = fence.group(1)[0]
+            min_len = len(fence.group(1))
+            closer = re.compile(rf"^{re.escape(char)}{{{min_len},}}\s*$")
+            i += 1
+            while i < len(lines) and not closer.match(lines[i]):
+                i += 1
+            i += 1
+            continue
+        result.append(line)
+        i += 1
+    lines = result
+
+    result = []
+    in_code = False
+    prev_blank = True
+    for line in lines:
+        indented = line.startswith("    ") or line.startswith("\t")
+        blank = line.strip() == ""
+        if in_code:
+            if indented or blank:
+                continue
+            in_code = False
+            result.append(line)
+            prev_blank = False
+        elif indented and prev_blank:
+            in_code = True
+        else:
+            result.append(line)
+            prev_blank = blank
+    return "\n".join(result)
 
 
 def anchors(path: Path) -> set[str]:

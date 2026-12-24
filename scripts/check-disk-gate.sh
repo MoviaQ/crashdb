@@ -9,6 +9,32 @@ done
 PATTERN='(^|[^A-Za-z0-9_])((std|core|tokio|async_std|smol)[[:space:]]*::[[:space:]]*fs([^A-Za-z0-9_]|$)|fs[[:space:]]*::|File[[:space:]]*::[[:space:]]*(open|create|create_new|options)([^A-Za-z0-9_]|$)|OpenOptions([^A-Za-z0-9_]|$))|::[[:space:]]*fs([^A-Za-z0-9_]|$)'
 GROUPED_PATTERN='(^|[^A-Za-z0-9_])use([[:space:]]+|::[[:space:]]*)(::[[:space:]]*)?(std|core|tokio|async_std|smol)[[:space:]]*::[[:space:]]*\{[[:space:]]*([^;]*[^A-Za-z0-9_])?fs([^A-Za-z0-9_]|$)'
 
+if [ ! -d "$SRC_DIR" ]; then
+    echo "Disk gate: source directory '$SRC_DIR' does not exist or is not a directory." >&2
+    exit 1
+fi
+
+files=$(mktemp)
+trap 'rm -f "$files"' EXIT
+
+if ! find "$SRC_DIR" -type f -name '*.rs' > "$files.unsorted"; then
+    echo "Disk gate: failed to list .rs files in '$SRC_DIR'." >&2
+    rm -f "$files.unsorted"
+    exit 1
+fi
+sort "$files.unsorted" > "$files"
+rm -f "$files.unsorted"
+
+if [ ! -s "$files" ]; then
+    echo "Disk gate: no .rs files found in '$SRC_DIR'." >&2
+    exit 1
+fi
+
+if [ ! -f "$SRC_DIR/disk.rs" ]; then
+    echo "Disk gate: disk.rs is missing from '$SRC_DIR'." >&2
+    exit 1
+fi
+
 normalize() {
     awk '
     { buf = buf $0 "\n" }
@@ -97,10 +123,6 @@ normalize() {
 }
 
 found=0
-files=$(mktemp)
-trap 'rm -f "$files"' EXIT
-
-find "$SRC_DIR" -type f -name '*.rs' | sort > "$files"
 while IFS= read -r file; do
     case "$file" in
         "$SRC_DIR/disk.rs"|"$SRC_DIR/disk/"*)
