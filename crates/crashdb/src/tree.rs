@@ -1281,7 +1281,7 @@ mod tests {
         fixture.insert(b"m", b"new").unwrap();
         let rebuilt = fixture
             .tree
-            .rebuild_in_range(&mut fixture.file, 1, u64::MAX)
+            .rebuild_in_range(&mut fixture.file, 1, 5)
             .unwrap();
         assert_eq!(rebuilt.root, 4);
         assert_eq!(rebuilt.added, [3, 4]);
