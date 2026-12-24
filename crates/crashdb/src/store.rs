@@ -264,6 +264,14 @@ impl<F: DiskFile> Store<F> {
     }
 
     pub fn checkpoint(&mut self, log: LogPosition) -> Result<(), StoreError> {
+        self.checkpoint_with_settings(log, self.superblock.settings)
+    }
+
+    pub fn checkpoint_with_settings(
+        &mut self,
+        log: LogPosition,
+        settings: Settings,
+    ) -> Result<(), StoreError> {
         if self.needs_reopen {
             return Err(StoreError::NeedsReopen);
         }
@@ -300,7 +308,7 @@ impl<F: DiskFile> Store<F> {
             page_count,
             log.tx_id,
             log.lsn,
-            self.superblock.settings,
+            settings,
             log.wal_id,
         );
         self.needs_reopen = true;

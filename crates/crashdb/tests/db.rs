@@ -575,3 +575,90 @@ fn errors_keep_their_cause() {
     }
     assert!(DbError::ReadOnly.source().is_none());
 }
+
+#[test]
+fn a_fault_during_history_cleanup_does_not_expose_partial_commit() {
+    let settings = Settings {
+        history_len: 1,
+        ..Settings::default()
+    };
+    let options = Options {
+        cache_frames: 1,
+        ..Options::default()
+    };
+    let mut tx1 = Transaction::new("first");
+    for i in 0..80_u32 {
+        tx1.put(format!("k{i:03}"), "v".repeat(100));
+    }
+    let mut tx2 = Transaction::new("second");
+    tx2.put("z1", "v1");
+    tx2.put("z2", "v2");
+
+    let mut saw_cleanup_fault = false;
+    for step in 1..=20 {
+        let trial_disk = SimDisk::new(1);
+        let mut trial = Database::create_with(&trial_disk, settings, options).unwrap();
+        let _tx1 = trial.commit(&tx1).unwrap();
+        trial.checkpoint().unwrap();
+        let start = trial_disk.operations().unwrap();
+        trial_disk
+            .inject(start + step, Fault::Error(ErrorKind::PermissionDenied))
+            .unwrap();
+        let Ok(err) = trial.commit(&tx2).map_or_else(Ok, |_| Err(())) else {
+            break;
+        };
+        assert!(matches!(err, DbError::CommitUnknown(_)));
+        assert!(matches!(
+            trial.commit(&put("k4", "v4")),
+            Err(DbError::ReadOnly)
+        ));
+        let z1 = value(&mut trial, "z1").unwrap();
+        let z2 = value(&mut trial, "z2").unwrap();
+        assert_eq!(
+            z1.is_some(),
+            z2.is_some(),
+            "step {step}: partial transaction visible"
+        );
+        if z1.is_none() && step > 2 {
+            saw_cleanup_fault = true;
+            assert!(
+                matches!(
+                    trial.history(b"k000").unwrap(),
+                    crashdb::history::HistoryAnswer::Found(_)
+                ),
+                "step {step}: history must match prior committed state"
+            );
+        }
+    }
+    assert!(
+        saw_cleanup_fault,
+        "expected at least one fault during apply"
+    );
+}
+
+#[test]
+fn a_fault_during_mark_advance_keeps_get_and_history_consistent() {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    let _tx1 = db.commit(&put("a", "1")).unwrap();
+    let start = disk.operations().unwrap();
+    disk.inject(start + 3, Fault::Error(ErrorKind::PermissionDenied))
+        .unwrap();
+    assert!(matches!(
+        db.commit(&put("b", "2")),
+        Err(DbError::CommitUnknown(_))
+    ));
+    assert!(matches!(db.commit(&put("c", "3")), Err(DbError::ReadOnly)));
+
+    let b_in_memory = value(&mut db, "b").unwrap();
+    let b_history = db.history(b"b").unwrap();
+    assert_eq!(
+        b_in_memory.is_some(),
+        matches!(b_history, crashdb::history::HistoryAnswer::Found(_)),
+        "get and history disagree after mark.advance failure"
+    );
+
+    drop(db);
+    let mut reopened = Database::open(&disk).unwrap();
+    assert_eq!(value(&mut reopened, "b").unwrap(), b_in_memory);
+}

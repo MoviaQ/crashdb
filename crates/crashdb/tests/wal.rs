@@ -104,6 +104,10 @@ impl DiskFile for FailingFile {
         Err(io::Error::from(ErrorKind::Unsupported))
     }
 
+    fn check_sync(&self) -> io::Result<()> {
+        Ok(())
+    }
+
     fn set_len(&mut self, _len: u64) -> io::Result<()> {
         Err(io::Error::from(ErrorKind::Unsupported))
     }
@@ -1084,6 +1088,10 @@ impl DiskFile for MeasuredFile {
 
     fn sync_soon(&mut self) -> io::Result<()> {
         Err(io::Error::from(ErrorKind::Unsupported))
+    }
+
+    fn check_sync(&self) -> io::Result<()> {
+        Ok(())
     }
 
     fn set_len(&mut self, _len: u64) -> io::Result<()> {

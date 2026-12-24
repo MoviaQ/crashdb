@@ -83,6 +83,10 @@ impl<F: DiskFile> Mark<F> {
         self.file.sync_soon()
     }
 
+    pub(crate) fn check_sync(&self) -> io::Result<()> {
+        self.file.check_sync()
+    }
+
     pub(crate) fn secure(&mut self, confirmed_through: u64) -> io::Result<()> {
         self.write(confirmed_through)?;
         self.file.sync()
@@ -196,6 +200,42 @@ mod tests {
             Mark::load(&disk).unwrap_err().kind(),
             ErrorKind::PermissionDenied
         );
+    }
+
+    #[test]
+    fn mixed_unreadable_and_invalid_slot_returns_the_disk_error() {
+        for (invalid_slot, failing_slot) in [(0, 1), (1, 0)] {
+            let disk = SimDisk::new(1);
+            drop(holding(&disk, [3, 4]));
+            let mut file = disk.open(MARK_FILE).unwrap();
+            file.write_at(SLOT_OFFSETS[invalid_slot], &[0; SLOT_LEN])
+                .unwrap();
+            file.sync().unwrap();
+            let first_read = disk.operations().unwrap().saturating_add(3);
+            disk.inject(
+                first_read.saturating_add(failing_slot),
+                Fault::Error(ErrorKind::PermissionDenied),
+            )
+            .unwrap();
+            assert_eq!(
+                Mark::load(&disk).unwrap_err().kind(),
+                ErrorKind::PermissionDenied
+            );
+        }
+    }
+
+    #[test]
+    fn two_invalid_slots_open_as_damaged_with_zero() {
+        let disk = SimDisk::new(1);
+        drop(holding(&disk, [3, 4]));
+        let mut file = disk.open(MARK_FILE).unwrap();
+        for offset in SLOT_OFFSETS {
+            file.write_at(offset, &[0; SLOT_LEN]).unwrap();
+        }
+        file.sync().unwrap();
+        let loaded = Mark::load(&disk).unwrap();
+        assert_eq!(loaded.problem, Some(MarkProblem::Damaged));
+        assert_eq!(loaded.confirmed_through, 0);
     }
 
     #[test]

@@ -21,7 +21,9 @@ Brak.
 
 ## Przegląd
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-031 | [Poprawność bazy, mark i dysku](docs/tasks.md#cd-031) ([#38](https://github.com/MoviaQ/crashdb/issues/38), [#39](https://github.com/MoviaQ/crashdb/issues/39), [#40](https://github.com/MoviaQ/crashdb/issues/40), [#41](https://github.com/MoviaQ/crashdb/issues/41)) | Antigravity | Gałąź `cd-031-core-correctness`, worktree `crashdb-cd-031`. Atomowy `apply_committed` (batch przed mutacją), aktualizacja `last_tx`/`last_lsn`/`journal_len` przed `mark.advance`, wczesne sprawdzanie błędu syncu mark (`DiskFile::check_sync`, `ReadOnly` przed zapisem dziennika), jednokrotna ponowna próba w `Flusher::drop` po błędzie, testy wszystkich kombinacji slotów `Mark::load`, `history_len = 0` i czyszczenie historii poza oknem przy zmianie ustawień + atomowy `checkpoint_with_settings`, usunięcie `sync_dir` z `RealFs::open`. Lokalnie na macOS: `scripts/check.sh` OK (fmt, clippy, doc, testy repo, bramka dyskowa, testy debug i release). Nie sprawdzono: `coverage`, `mutants`, Linux, CI (limit rozliczeń GitHub Actions), przegląd PR (w toku). |
 
 ## Gotowe
 
@@ -35,7 +37,6 @@ Brak.
 |---|---|---|---|---|
 | CD-015 | [1000 scenariuszy awarii w CI](docs/tasks.md#cd-015) | 4 | 🔴 Trudne | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
-| CD-031 | [Poprawność bazy, mark i dysku](docs/tasks.md#cd-031) ([#38](https://github.com/MoviaQ/crashdb/issues/38), [#39](https://github.com/MoviaQ/crashdb/issues/39), [#40](https://github.com/MoviaQ/crashdb/issues/40), [#41](https://github.com/MoviaQ/crashdb/issues/41)) | 4 | 🔴 Trudne | — |
 | CD-032 | [Weryfikacja drzewa/store i koszt checkpointu](docs/tasks.md#cd-032) ([#42](https://github.com/MoviaQ/crashdb/issues/42), [#43](https://github.com/MoviaQ/crashdb/issues/43)) | 4 | 🟡 Średnie | — |
 | CD-033 | [Poprawność protokołu CLI i testy](docs/tasks.md#cd-033) ([#44](https://github.com/MoviaQ/crashdb/issues/44), [#45](https://github.com/MoviaQ/crashdb/issues/45), [#46](https://github.com/MoviaQ/crashdb/issues/46), [#47](https://github.com/MoviaQ/crashdb/issues/47), [#50](https://github.com/MoviaQ/crashdb/issues/50), [#55](https://github.com/MoviaQ/crashdb/issues/55)) | 4 | 🟡 Średnie | — |
 
