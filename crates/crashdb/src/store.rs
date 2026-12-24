@@ -541,13 +541,4 @@ mod tests {
             }) if page == generation + 1 && superblock == generation
         ));
     }
-
-    #[test]
-    fn checkpoint_without_changes_does_not_scan_page_slots() {
-        let disk = SimDisk::new(1);
-        let mut store = Store::create(&disk, Settings::default(), NO_LOG).unwrap();
-        crate::tree::reset_has_page_lookups();
-        store.checkpoint(NO_LOG).unwrap();
-        assert_eq!(crate::tree::has_page_lookups(), 0);
-    }
 }

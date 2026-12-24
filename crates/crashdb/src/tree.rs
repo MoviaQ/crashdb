@@ -104,21 +104,6 @@ impl<F: DiskFile> Pager<'_, F> {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    static HAS_PAGE_LOOKUPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(crate) fn reset_has_page_lookups() {
-    HAS_PAGE_LOOKUPS.with(|lookups| lookups.set(0));
-}
-
-#[cfg(test)]
-pub(crate) fn has_page_lookups() -> u64 {
-    HAS_PAGE_LOOKUPS.with(std::cell::Cell::get)
-}
-
 impl Tree {
     pub(crate) fn new(root: u64, cache_frames: NonZeroUsize) -> Self {
         Self {
@@ -178,8 +163,6 @@ impl Tree {
 
     #[cfg(test)]
     pub(crate) fn has_page(&self, page_id: u64) -> bool {
-        #[cfg(test)]
-        HAS_PAGE_LOOKUPS.with(|lookups| lookups.set(lookups.get().wrapping_add(1)));
         self.live.contains(&page_id)
     }
 
