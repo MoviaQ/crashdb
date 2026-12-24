@@ -1,3 +1,4 @@
+use std::fmt;
 use std::io::{self, ErrorKind};
 
 use crate::checksum::crc32c;
@@ -17,6 +18,18 @@ pub enum MarkProblem {
     Missing,
     Damaged,
     Unreadable(ErrorKind),
+}
+
+impl fmt::Display for MarkProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing => f.write_str("the confirmation mark is missing"),
+            Self::Damaged => f.write_str("the confirmation mark is damaged"),
+            Self::Unreadable(kind) => {
+                write!(f, "a confirmation mark slot could not be read: {kind}")
+            }
+        }
+    }
 }
 
 #[derive(Debug)]

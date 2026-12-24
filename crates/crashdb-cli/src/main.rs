@@ -1,10 +1,14 @@
+use std::fmt;
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 use crashdb::db::{Condition, Database, DbError, Transaction};
 use crashdb::disk::RealFs;
 use crashdb::format::Settings;
 use crashdb::history::HistoryAnswer;
-use serde_json::{Value, json};
+use crashdb::mark::MarkProblem;
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::{Map, Number, Value, json};
 
 const USAGE: &str = r#"
 crashdb-cli — command-line interface for crashdb
@@ -21,36 +25,73 @@ Requests (JSON, see docs/decisions/0012-agent-request-format.md):
   Read:  {"get": "key"}
   Scan:  {"scan": {"from": "a", "to": "b"}}
   History: {"history": "key"}
+
+Exit status is 0 when ok is true or a command succeeds, 1 otherwise.
 "#;
+
+enum CliError {
+    Json(String),
+    Human(String),
+}
 
 fn version_line() -> String {
     format!("crashdb {}", crashdb::VERSION)
 }
 
+fn write_line(mut writer: impl Write, line: &str) -> io::Result<()> {
+    writeln!(writer, "{line}")
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
-        Ok(output) => {
-            println!("{output}");
-            ExitCode::SUCCESS
+    let Ok(args): Result<Vec<String>, _> = std::env::args_os()
+        .skip(1)
+        .map(std::ffi::OsString::into_string)
+        .collect()
+    else {
+        let result = write_line(io::stderr().lock(), "error: argument is not valid UTF-8");
+        if result.is_err() {
+            return ExitCode::FAILURE;
         }
-        Err(response) => {
-            println!("{response}");
+        return ExitCode::FAILURE;
+    };
+    match run(&args) {
+        Ok(output) => match write_line(io::stdout().lock(), &output) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) if err.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+            Err(err) => {
+                let _ignored = write_line(io::stderr().lock(), &format!("error: {err}"));
+                ExitCode::FAILURE
+            }
+        },
+        Err(CliError::Json(response)) => {
+            let result = write_line(io::stdout().lock(), &response);
+            if let Err(err) = result
+                && err.kind() != io::ErrorKind::BrokenPipe
+            {
+                let _ignored = write_line(io::stderr().lock(), &format!("error: {err}"));
+            }
+            ExitCode::FAILURE
+        }
+        Err(CliError::Human(message)) => {
+            let result = write_line(io::stderr().lock(), &message);
+            if let Err(err) = result {
+                let _ignored = write_line(io::stderr().lock(), &format!("error: {err}"));
+            }
             ExitCode::FAILURE
         }
     }
 }
 
-fn run(args: &[String]) -> Result<String, String> {
+fn run(args: &[String]) -> Result<String, CliError> {
     let Some(first) = args.first() else {
-        return Err(USAGE.to_owned());
+        return Err(CliError::Human(USAGE.to_owned()));
     };
     match first.as_str() {
         "--version" | "-V" => Ok(version_line()),
         "create" => cmd_create(args),
         _ => {
             let Some(second) = args.get(1) else {
-                return Err(USAGE.to_owned());
+                return Err(CliError::Human(USAGE.to_owned()));
             };
             match second.as_str() {
                 "check" => cmd_check(args),
@@ -101,45 +142,67 @@ fn parse_flags(args: &[String], start: usize, settings: &mut Settings) -> Result
     Ok(changed)
 }
 
-fn cmd_create(args: &[String]) -> Result<String, String> {
+fn cmd_create(args: &[String]) -> Result<String, CliError> {
     let Some(dir) = args.get(1) else {
-        return Err("create: missing directory argument\n\n".to_owned() + USAGE);
+        return Err(CliError::Human(
+            "create: missing directory argument\n\n".to_owned() + USAGE,
+        ));
     };
     let mut settings = Settings::default();
-    let _changed = parse_flags(args, 2, &mut settings).map_err(|e| format!("create: {e}"))?;
-    let disk = RealFs::new(dir).map_err(|e| format!("create: {e}"))?;
-    let _db = Database::create(&disk, settings).map_err(|e| format!("create: {e}"))?;
+    let _changed =
+        parse_flags(args, 2, &mut settings).map_err(|e| CliError::Human(format!("create: {e}")))?;
+    let disk = RealFs::new(dir).map_err(|e| CliError::Human(format!("create: {e}")))?;
+    let _db =
+        Database::create(&disk, settings).map_err(|e| CliError::Human(format!("create: {e}")))?;
     Ok(format!("Database created at {dir}"))
 }
 
-fn cmd_check(args: &[String]) -> Result<String, String> {
+fn emit_mark_warning(problem: Option<MarkProblem>) -> Result<(), CliError> {
+    let Some(problem) = problem else {
+        return Ok(());
+    };
+    write_line(io::stderr().lock(), &format!("warning: {problem}"))
+        .map_err(|err| CliError::Human(format!("cannot write warning: {err}")))
+}
+
+fn cmd_check(args: &[String]) -> Result<String, CliError> {
     let Some(dir) = args.first() else {
-        return Err("check: missing directory argument\n\n".to_owned() + USAGE);
+        return Err(CliError::Human(
+            "check: missing directory argument\n\n".to_owned() + USAGE,
+        ));
     };
     if args.len() > 2 {
         let Some(extra) = args.get(2) else {
-            return Err("check: unexpected argument".to_owned());
+            return Err(CliError::Human("check: unexpected argument".to_owned()));
         };
-        return Err(format!("check: unexpected argument: {extra}"));
+        return Err(CliError::Human(format!(
+            "check: unexpected argument: {extra}"
+        )));
     }
-    let disk = RealFs::new(dir).map_err(|e| format!("check: {e}"))?;
-    let mut db = Database::open(&disk).map_err(|e| format!("check: {e}"))?;
-    db.check().map_err(|e| format!("check: {e}"))?;
+    let disk = RealFs::new(dir).map_err(|e| CliError::Human(format!("check: {e}")))?;
+    let mut db = Database::open(&disk).map_err(|e| CliError::Human(format!("check: {e}")))?;
+    emit_mark_warning(db.mark_problem())?;
+    db.check()
+        .map_err(|e| CliError::Human(format!("check: {e}")))?;
     Ok("OK".to_owned())
 }
 
-fn cmd_settings(args: &[String]) -> Result<String, String> {
+fn cmd_settings(args: &[String]) -> Result<String, CliError> {
     let Some(dir) = args.first() else {
-        return Err("settings: missing directory argument\n\n".to_owned() + USAGE);
+        return Err(CliError::Human(
+            "settings: missing directory argument\n\n".to_owned() + USAGE,
+        ));
     };
-    let disk = RealFs::new(dir).map_err(|e| format!("settings: {e}"))?;
-    let mut db = Database::open(&disk).map_err(|e| format!("settings: {e}"))?;
+    let disk = RealFs::new(dir).map_err(|e| CliError::Human(format!("settings: {e}")))?;
+    let mut db = Database::open(&disk).map_err(|e| CliError::Human(format!("settings: {e}")))?;
+    emit_mark_warning(db.mark_problem())?;
     let current = db.superblock().settings;
     let mut new_settings = current;
-    let changed = parse_flags(args, 2, &mut new_settings).map_err(|e| format!("settings: {e}"))?;
+    let changed = parse_flags(args, 2, &mut new_settings)
+        .map_err(|e| CliError::Human(format!("settings: {e}")))?;
     if changed {
         db.set_settings(new_settings)
-            .map_err(|e| format!("settings: {e}"))?;
+            .map_err(|e| CliError::Human(format!("settings: {e}")))?;
         Ok(format!(
             "Settings updated: require_goal={}, history_len={}",
             new_settings.require_goal, new_settings.history_len
@@ -152,189 +215,147 @@ fn cmd_settings(args: &[String]) -> Result<String, String> {
     }
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    clippy::collapsible_if,
-    reason = "JSON unescape: bounds are checked"
-)]
-fn unescape_json_key(raw: &str) -> String {
-    let chars: Vec<char> = raw.chars().collect();
-    let mut result = String::new();
-    let mut i = 0_usize;
-    while i < chars.len() {
-        if chars[i] == '\\' && i.saturating_add(1) < chars.len() {
-            let next = chars[i.saturating_add(1)];
-            match next {
-                '"' => {
-                    result.push('"');
-                    i = i.saturating_add(2);
-                }
-                '\\' => {
-                    result.push('\\');
-                    i = i.saturating_add(2);
-                }
-                '/' => {
-                    result.push('/');
-                    i = i.saturating_add(2);
-                }
-                'b' => {
-                    result.push('\u{0008}');
-                    i = i.saturating_add(2);
-                }
-                'f' => {
-                    result.push('\u{000C}');
-                    i = i.saturating_add(2);
-                }
-                'n' => {
-                    result.push('\n');
-                    i = i.saturating_add(2);
-                }
-                'r' => {
-                    result.push('\r');
-                    i = i.saturating_add(2);
-                }
-                't' => {
-                    result.push('\t');
-                    i = i.saturating_add(2);
-                }
-                'u' => {
-                    if i.saturating_add(5) < chars.len() {
-                        let hex: String = chars[i.saturating_add(2)..i.saturating_add(6)]
-                            .iter()
-                            .collect();
-                        if let Ok(code) = u32::from_str_radix(&hex, 16) {
-                            if let Some(c) = char::from_u32(code) {
-                                result.push(c);
-                                i = i.saturating_add(6);
-                                continue;
-                            }
-                        }
-                    }
-                    result.push(next);
-                    i = i.saturating_add(2);
-                }
-                _ => {
-                    result.push(next);
-                    i = i.saturating_add(2);
-                }
-            }
-        } else {
-            result.push(chars[i]);
-            i = i.saturating_add(1);
+struct UniqueValue(Value);
+
+struct UniqueVisitor;
+
+impl<'de> Visitor<'de> for UniqueVisitor {
+    type Value = UniqueValue;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::Bool(value)))
+    }
+
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::Number(Number::from(value))))
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::Number(Number::from(value))))
+    }
+
+    fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
+        match Number::from_f64(value) {
+            Some(number) => Ok(UniqueValue(Value::Number(number))),
+            None => Err(E::custom("number out of range")),
         }
     }
-    result
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::String(value.to_owned())))
+    }
+
+    fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::String(value)))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::Null))
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(UniqueValue(Value::Null))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(UniqueValue(value)) = seq.next_element::<UniqueValue>()? {
+            items.push(value);
+        }
+        Ok(UniqueValue(Value::Array(items)))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut object = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if object.contains_key(&key) {
+                return Err(de::Error::custom(format!("Duplicate key: {key:?}")));
+            }
+            let UniqueValue(value) = map.next_value::<UniqueValue>()?;
+            let _old = object.insert(key, value);
+        }
+        Ok(UniqueValue(Value::Object(object)))
+    }
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    clippy::collapsible_if,
-    reason = "JSON scanner: bounds are checked in the loop"
-)]
-fn check_duplicate_keys(json_str: &str) -> Result<(), String> {
-    let chars: Vec<char> = json_str.chars().collect();
-    let mut stack: Vec<std::collections::HashSet<String>> = Vec::new();
-    let mut i = 0_usize;
-    while i < chars.len() {
-        let c = chars[i];
-        match c {
-            '"' => {
-                let start = i;
-                i = i.saturating_add(1);
-                while i < chars.len() {
-                    if chars[i] == '\\' {
-                        i = i.saturating_add(2);
-                        continue;
-                    }
-                    if chars[i] == '"' {
-                        break;
-                    }
-                    i = i.saturating_add(1);
-                }
-                if i >= chars.len() {
-                    return Err("Unterminated string".to_owned());
-                }
-                let raw_key: String = chars[start.saturating_add(1)..i].iter().collect();
-                let key = unescape_json_key(&raw_key);
-                i = i.saturating_add(1);
-                while i < chars.len() && chars[i].is_whitespace() {
-                    i = i.saturating_add(1);
-                }
-                if i < chars.len() && chars[i] == ':' {
-                    if let Some(top) = stack.last_mut() {
-                        if !top.insert(key.clone()) {
-                            return Err(format!("Duplicate key: {key:?}"));
-                        }
-                    }
-                }
-            }
-            '{' => {
-                stack.push(std::collections::HashSet::new());
-                i = i.saturating_add(1);
-            }
-            '}' => {
-                drop(stack.pop());
-                i = i.saturating_add(1);
-            }
-            _ => {
-                i = i.saturating_add(1);
+impl<'de> Deserialize<'de> for UniqueValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(UniqueVisitor)
+    }
+}
+
+fn parse_request(request_str: &str) -> Result<Value, String> {
+    match serde_json::from_str::<UniqueValue>(request_str) {
+        Ok(UniqueValue(value)) => Ok(value),
+        Err(err) => {
+            let text = err.to_string();
+            if text.contains("Duplicate key") {
+                Err(text)
+            } else {
+                Err(format!("Bad JSON: {text}"))
             }
         }
     }
-    Ok(())
 }
 
-fn cmd_request(args: &[String]) -> Result<String, String> {
+fn invalid_request(message: impl Into<String>) -> CliError {
+    CliError::Json(
+        json!({
+            "ok": false,
+            "error": "invalid_request",
+            "message": message.into()
+        })
+        .to_string(),
+    )
+}
+
+fn cmd_request(args: &[String]) -> Result<String, CliError> {
     let Some(dir) = args.first() else {
-        return Err(USAGE.to_owned());
+        return Err(CliError::Human(USAGE.to_owned()));
     };
     let Some(request_str) = args.get(1) else {
-        return Err("missing JSON request\n\n".to_owned() + USAGE);
+        return Err(CliError::Human(
+            "missing JSON request\n\n".to_owned() + USAGE,
+        ));
     };
     if args.len() > 2 {
         let Some(extra) = args.get(2) else {
-            return Err("unexpected argument".to_owned());
+            return Err(CliError::Human("unexpected argument".to_owned()));
         };
-        return Err(format!("unexpected argument: {extra}"));
+        return Err(CliError::Human(format!("unexpected argument: {extra}")));
     }
-    if let Err(dup_err) = check_duplicate_keys(request_str) {
-        return Err(json!({
-            "ok": false,
-            "error": "invalid_request",
-            "message": dup_err
-        })
-        .to_string());
-    }
-    let request: Value = match serde_json::from_str(request_str) {
-        Ok(v) => v,
-        Err(e) => {
-            return Err(json!({
-                "ok": false,
-                "error": "invalid_request",
-                "message": format!("Bad JSON: {e}")
-            })
-            .to_string());
-        }
-    };
+    let request = parse_request(request_str).map_err(invalid_request)?;
     let disk = match RealFs::new(dir) {
         Ok(d) => d,
         Err(e) => {
-            return Err(json!({
-                "ok": false,
-                "error": "storage_error",
-                "message": e.to_string()
-            })
-            .to_string());
+            return Err(CliError::Json(
+                json!({
+                    "ok": false,
+                    "error": "storage_error",
+                    "message": e.to_string()
+                })
+                .to_string(),
+            ));
         }
     };
     let mut db = match Database::open(&disk) {
         Ok(db) => db,
         Err(e) => {
-            return Err(db_error_response(&e).to_string());
+            return Err(CliError::Json(db_error_response(&e).to_string()));
         }
     };
+    emit_mark_warning(db.mark_problem())?;
     let response = handle_request(&mut db, &request);
-    Ok(response.to_string())
+    let text = response.to_string();
+    if response.get("ok").and_then(Value::as_bool) == Some(true) {
+        Ok(text)
+    } else {
+        Err(CliError::Json(text))
+    }
 }
 
 fn handle_request(db: &mut Database<crashdb::disk::RealFile>, request: &Value) -> Value {
@@ -437,21 +458,22 @@ fn handle_scan(
 
 fn collect_scan_items(iterator: crashdb::tree::Scan<'_, crashdb::disk::RealFile>) -> Value {
     let mut items: Vec<Value> = Vec::new();
+    let mut skipped = 0_u64;
     for item in iterator {
         match item {
             Ok((key, value)) => {
-                let Ok(key_str) = String::from_utf8(key) else {
-                    return error_response("not_text", "Stored key is not valid UTF-8");
-                };
-                let Ok(value_str) = String::from_utf8(value) else {
-                    return error_response("not_text", "Stored value is not valid UTF-8");
+                let (Ok(key_str), Ok(value_str)) =
+                    (String::from_utf8(key), String::from_utf8(value))
+                else {
+                    skipped = skipped.saturating_add(1);
+                    continue;
                 };
                 items.push(json!({"key": key_str, "value": value_str}));
             }
             Err(e) => return db_error_response(&e.into()),
         }
     }
-    json!({"ok": true, "items": items})
+    json!({"ok": true, "items": items, "skipped": skipped})
 }
 
 fn handle_history(
@@ -469,11 +491,15 @@ fn handle_history(
     };
     match db.history(key_str.as_bytes()) {
         Ok(HistoryAnswer::Found(entry)) => {
+            let time = match format_iso8601(entry.commit_time) {
+                Ok(time) => time,
+                Err(err) => return db_error_response(&DbError::Io(err)),
+            };
             json!({
                 "ok": true,
                 "found": true,
                 "tx": entry.tx_id,
-                "time": format_iso8601(entry.commit_time),
+                "time": time,
                 "goal_declared_by_agent": entry.goal
             })
         }
@@ -503,6 +529,12 @@ fn handle_write<'a>(
     let Some(changes) = obj.get("changes").and_then(Value::as_array) else {
         return error_response("invalid_request", "Write request must have a changes array");
     };
+    if changes.is_empty() {
+        return error_response(
+            "invalid_request",
+            "Write request must have at least one change",
+        );
+    }
     let mut tx = Transaction::new(goal);
     let mut seen_keys: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
     for change in changes {
@@ -591,18 +623,12 @@ fn parse_condition(
         Ok(Some(Condition::Value(s.as_bytes().to_vec())))
     } else if has_if_absent {
         let Some(v) = change_obj.get("if_absent") else {
-            return Ok(None);
+            return Err(error_response("invalid_request", "if_absent must be true"));
         };
-        let Some(b) = v.as_bool() else {
-            return Err(error_response(
-                "invalid_request",
-                "if_absent must be a boolean",
-            ));
-        };
-        if b {
+        if v.as_bool() == Some(true) {
             Ok(Some(Condition::Absent))
         } else {
-            Ok(None)
+            Err(error_response("invalid_request", "if_absent must be true"))
         }
     } else {
         Ok(None)
@@ -674,19 +700,31 @@ fn db_error_response(err: &DbError) -> Value {
             actual,
         } => {
             let expected_str = match expected.as_ref() {
-                Some(v) => match String::from_utf8(v.clone()) {
-                    Ok(s) => Value::String(s),
+                Some(v) => match std::str::from_utf8(v) {
+                    Ok(s) => Value::String(s.to_owned()),
                     Err(_) => {
-                        return error_response("not_text", "Expected value is not valid UTF-8");
+                        return json!({
+                            "ok": false,
+                            "error": "not_text",
+                            "key": String::from_utf8_lossy(key),
+                            "field": "expected",
+                            "message": "Expected value is not valid UTF-8"
+                        });
                     }
                 },
                 None => Value::Null,
             };
             let actual_str = match actual.as_ref() {
-                Some(v) => match String::from_utf8(v.clone()) {
-                    Ok(s) => Value::String(s),
+                Some(v) => match std::str::from_utf8(v) {
+                    Ok(s) => Value::String(s.to_owned()),
                     Err(_) => {
-                        return error_response("not_text", "Actual value is not valid UTF-8");
+                        return json!({
+                            "ok": false,
+                            "error": "not_text",
+                            "key": String::from_utf8_lossy(key),
+                            "field": "actual",
+                            "message": "Actual value is not valid UTF-8"
+                        });
                     }
                 },
                 None => Value::Null,
@@ -720,51 +758,56 @@ fn error_response(code: &str, message: &str) -> Value {
     json!({"ok": false, "error": code, "message": message})
 }
 
-fn format_iso8601(unix_secs: u64) -> String {
+fn format_iso8601(unix_secs: u64) -> Result<String, io::Error> {
     let days = unix_secs / 86_400;
     let rem = unix_secs % 86_400;
     let hours = rem / 3_600;
     let minutes = (rem % 3_600) / 60;
     let seconds = rem % 60;
-    let (year, month, day) = unix_days_to_ymd(days);
-    format!("{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}Z")
+    let (year, month, day) = unix_days_to_ymd(days)?;
+    Ok(format!(
+        "{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}Z"
+    ))
 }
 
-fn unix_days_to_ymd(days: u64) -> (u64, u64, u64) {
-    let mut remaining = days;
-    let mut year = 1970_u64;
-    loop {
-        let days_in_year = if is_leap_year(year) { 366 } else { 365 };
-        if remaining < days_in_year {
-            break;
-        }
-        remaining = remaining.saturating_sub(days_in_year);
-        year = year.saturating_add(1);
-    }
-    let days_in_months: [u64; 12] = if is_leap_year(year) {
-        [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+fn unix_days_to_ymd(days: u64) -> Result<(u64, u64, u64), io::Error> {
+    let z = i64::try_from(days)
+        .map_err(io::Error::other)?
+        .saturating_add(719_468);
+    let era = z / 146_097;
+    let doe = z.saturating_sub(era.saturating_mul(146_097));
+    let yoe = doe
+        .saturating_sub(doe / 1_460)
+        .saturating_add(doe / 36_524)
+        .saturating_sub(doe / 146_096)
+        / 365;
+    let y = yoe.saturating_add(era.saturating_mul(400));
+    let doy = doe.saturating_sub(
+        yoe.saturating_mul(365)
+            .saturating_add(yoe / 4)
+            .saturating_sub(yoe / 100),
+    );
+    let mp = doy.saturating_mul(5).saturating_add(2) / 153;
+    let day = doy
+        .saturating_sub(mp.saturating_mul(153).saturating_add(2) / 5)
+        .saturating_add(1);
+    let month = if mp < 10 {
+        mp.saturating_add(3)
     } else {
-        [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        mp.saturating_sub(9)
     };
-    let mut month = 1_u64;
-    for days_in_month in days_in_months {
-        if remaining < days_in_month {
-            break;
-        }
-        remaining = remaining.saturating_sub(days_in_month);
-        month = month.saturating_add(1);
-    }
-    let day = remaining.saturating_add(1);
-    (year, month, day)
-}
-
-fn is_leap_year(year: u64) -> bool {
-    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
+    let year = y.saturating_add(i64::from(month <= 2));
+    let year = u64::try_from(year).map_err(io::Error::other)?;
+    let month = u64::try_from(month).map_err(io::Error::other)?;
+    let day = u64::try_from(day).map_err(io::Error::other)?;
+    Ok((year, month, day))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::version_line;
+    use crashdb::db::DbError;
+
+    use super::{db_error_response, format_iso8601, version_line};
 
     #[test]
     fn lists_program_name_and_version() {
@@ -772,5 +815,40 @@ mod tests {
             version_line(),
             format!("crashdb {}", env!("CARGO_PKG_VERSION"))
         );
+    }
+
+    #[test]
+    fn converts_unix_times_to_iso8601() {
+        assert_eq!(format_iso8601(0).unwrap(), "1970-01-01T00:00:00Z");
+        assert_eq!(
+            format_iso8601(11_016_u64.saturating_mul(86_400)).unwrap(),
+            "2000-02-29T00:00:00Z"
+        );
+        assert_eq!(format_iso8601(86_399).unwrap(), "1970-01-01T23:59:59Z");
+        let huge = format_iso8601(u64::MAX).unwrap();
+        assert!(huge.ends_with('Z'));
+    }
+
+    #[test]
+    fn maps_remaining_error_codes() {
+        let cases = [
+            (DbError::ReadOnly, "read_only"),
+            (
+                DbError::CommitUnknown(std::io::Error::other("x")),
+                "commit_unknown",
+            ),
+            (DbError::Io(std::io::Error::other("x")), "storage_error"),
+        ];
+        for (error, expected) in cases {
+            let value = db_error_response(&error);
+            assert_eq!(
+                value.get("ok").and_then(serde_json::Value::as_bool),
+                Some(false)
+            );
+            assert_eq!(
+                value.get("error").and_then(serde_json::Value::as_str),
+                Some(expected)
+            );
+        }
     }
 }
