@@ -36,9 +36,11 @@ coverage() {
 mutants() {
   local changes
   changes=$(mktemp)
-  trap 'rm -f "$changes"' RETURN
+  trap 'rm -f "$changes"' EXIT
   git diff "${BASE:-origin/main}...HEAD" > "$changes"
   step cargo mutants --in-diff "$changes" --no-shuffle -- --locked
+  rm -f "$changes"
+  trap - EXIT
 }
 
 case "${1:-local}" in

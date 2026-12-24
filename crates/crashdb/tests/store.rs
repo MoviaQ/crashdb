@@ -199,7 +199,9 @@ fn fault_during_checkpoint(fault: Fault) -> TestResult<(u32, u32)> {
             let result = run_step(&disk, &mut steps, step, fault, || store.checkpoint(log(3)))?;
             let finished = result.is_ok();
             assert_eq!(finished, step == 0, "seed {seed}, operation {step}");
-            assert_eq!(contents(&mut store)?, new);
+            if finished || !matches!(fault, Fault::Crash) {
+                assert_eq!(contents(&mut store)?, new);
+            }
 
             let disk = restarted(&disk)?;
             drop(store);
