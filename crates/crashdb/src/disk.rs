@@ -210,17 +210,22 @@ impl Flusher {
 
     fn alone(&self, sync: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         let _running = self.syncing.lock().map_err(|err| poisoned(&err))?;
-        self.check()?;
+        self.check_published()?;
         sync()
     }
 
     fn check(&self) -> io::Result<()> {
+        let _running = self.syncing.lock().map_err(|err| poisoned(&err))?;
+        self.check_published()
+    }
+
+    fn check_published(&self) -> io::Result<()> {
         let mut failure = self.failure.lock().map_err(|err| poisoned(&err))?;
         failure.take().map_or(Ok(()), Err)
     }
 
     fn request(&self) -> io::Result<()> {
-        self.check()?;
+        self.check_published()?;
         self.requests
             .as_ref()
             .ok_or_else(stopped)?
@@ -430,6 +435,30 @@ mod tests {
         synced.recv_timeout(Duration::from_secs(10)).unwrap();
         drop(flusher);
         assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn check_waits_for_an_in_flight_sync_and_reports_its_failure() {
+        let (started, running) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let flusher = Flusher::start(Duration::ZERO, move || {
+            started.send(()).map_err(io::Error::other)?;
+            let outcome = released.recv_timeout(Duration::from_secs(10));
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{outcome:?}"),
+            ))
+        })
+        .unwrap();
+        flusher.request().unwrap();
+        running.recv_timeout(Duration::from_secs(10)).unwrap();
+        let unblocker = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            release.send(()).unwrap();
+        });
+        let err = flusher.check().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        unblocker.join().unwrap();
     }
 
     #[test]

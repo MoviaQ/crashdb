@@ -601,25 +601,30 @@ impl<F: DiskFile> Database<F> {
     }
 
     pub fn checkpoint(&mut self) -> Result<(), DbError> {
-        self.checkpoint_with_settings(self.store.superblock().settings)
+        self.try_checkpoint(self.store.superblock().settings)
+            .map_err(|(_committed, err)| err)
     }
 
-    fn checkpoint_with_settings(&mut self, settings: Settings) -> Result<(), DbError> {
+    fn try_checkpoint(&mut self, settings: Settings) -> Result<(), (bool, DbError)> {
         if self.read_only {
-            return Err(DbError::ReadOnly);
+            return Err((false, DbError::ReadOnly));
         }
         self.read_only = true;
-        self.store.checkpoint_with_settings(
+        if let Err(err) = self.store.checkpoint_with_settings(
             LogPosition {
                 tx_id: self.last_tx,
                 lsn: self.last_lsn,
                 wal_id: new_journal_id(),
             },
             settings,
-        )?;
-        self.mark.secure(self.last_tx)?;
-        self.journal.set_len(0)?;
-        self.journal.sync()?;
+        ) {
+            return Err((false, err.into()));
+        }
+        self.mark
+            .secure(self.last_tx)
+            .map_err(|err| (true, err.into()))?;
+        self.journal.set_len(0).map_err(|err| (true, err.into()))?;
+        self.journal.sync().map_err(|err| (true, err.into()))?;
         self.journal_len = 0;
         self.read_only = false;
         Ok(())
@@ -689,9 +694,11 @@ impl<F: DiskFile> Database<F> {
         for (key, _value) in &purge {
             self.store.delete(key).map_err(StoreError::from)?;
         }
-        if let Err(err) = self.checkpoint_with_settings(settings) {
-            for (key, value) in &purge {
-                let _restored = self.store.insert(key, value);
+        if let Err((store_committed, err)) = self.try_checkpoint(settings) {
+            if !store_committed {
+                for (key, value) in &purge {
+                    let _restored = self.store.insert(key, value);
+                }
             }
             return Err(err);
         }
