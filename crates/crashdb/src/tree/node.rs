@@ -71,7 +71,14 @@ impl<'a> Node<'a> {
         matches: impl Fn(Ordering) -> bool,
     ) -> Result<usize, TreeError> {
         let len = self.len()?;
-        let mut unknown = usize::from(self.has_unstored_key(0)).min(len)..len;
+        let mut unknown = 0..len;
+        if len > 0 && self.has_unstored_key(0) {
+            let first: &[u8] = &[];
+            if !matches(first.cmp(key)) {
+                return Ok(0);
+            }
+            unknown = 1..len;
+        }
         let prefix = self.prefix()?;
         let Some(wanted) = key.strip_prefix(prefix) else {
             let all = matches(prefix.cmp(key));
@@ -196,15 +203,43 @@ impl<'e, 'a> Layout<'e, 'a> {
     }
 }
 
-pub(crate) fn encoded_size(page_type: PageType, entries: &[Entry<'_>]) -> usize {
-    let layout = Layout::new(page_type, entries);
-    let cells = layout.cells().flatten();
-    cells.fold(layout.cells_start, |size, (rest, data)| {
-        size.saturating_add(rest.len()).saturating_add(data.len())
+fn keys_are_increasing(entries: &[Entry<'_>]) -> bool {
+    entries.windows(2).all(|pair| match pair {
+        [before, after] => before.0 < after.0,
+        _ => true,
     })
 }
 
+pub(crate) fn encoded_size(page_type: PageType, entries: &[Entry<'_>]) -> usize {
+    if !keys_are_increasing(entries) {
+        return usize::MAX;
+    }
+    let layout = Layout::new(page_type, entries);
+    let mut size = layout.cells_start;
+    for cell in layout.cells() {
+        let Some((rest, data)) = cell else {
+            return usize::MAX;
+        };
+        size = size.saturating_add(rest.len()).saturating_add(data.len());
+    }
+    size
+}
+
 pub(crate) fn build(
+    page_type: PageType,
+    page_id: u64,
+    entries: &[Entry<'_>],
+) -> Result<Page, TreeError> {
+    if !keys_are_increasing(entries) {
+        return Err(TreeError::CorruptPage {
+            page_id,
+            reason: "keys are not increasing",
+        });
+    }
+    build_unvalidated(page_type, page_id, entries)
+}
+
+fn build_unvalidated(
     page_type: PageType,
     page_id: u64,
     entries: &[Entry<'_>],
@@ -217,6 +252,15 @@ pub(crate) fn build(
             reason: "entries do not fit on the page",
         }),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn build_unchecked(
+    page_type: PageType,
+    page_id: u64,
+    entries: &[Entry<'_>],
+) -> Result<Page, TreeError> {
+    build_unvalidated(page_type, page_id, entries)
 }
 
 fn write_entries(page: &mut Page, entries: &[Entry<'_>]) -> Option<()> {
@@ -415,11 +459,16 @@ pub(crate) mod tests {
 
     #[test]
     fn keys_out_of_order_are_not_written() {
-        let entries = owned(&[(b"ab", b""), (b"x", b""), (b"ac", b"")]);
-        assert_eq!(
-            build(PageType::Leaf, 1, &entries).unwrap_err(),
-            corrupt(1, "entries do not fit on the page")
-        );
+        let without_shared_prefix = owned(&[(b"ab", b""), (b"x", b""), (b"ac", b"")]);
+        let with_shared_prefix = owned(&[(b"ab", b""), (b"ac", b""), (b"aa", b"")]);
+        let duplicated = owned(&[(b"ab", b""), (b"ab", b"")]);
+        for entries in [&without_shared_prefix, &with_shared_prefix, &duplicated] {
+            assert_eq!(
+                build(PageType::Leaf, 1, entries).unwrap_err(),
+                corrupt(1, "keys are not increasing")
+            );
+            assert_eq!(encoded_size(PageType::Leaf, entries), usize::MAX);
+        }
     }
 
     #[test]
@@ -434,7 +483,7 @@ pub(crate) mod tests {
     #[test]
     fn page_can_hold_the_highest_number_of_entries() {
         let entries = vec![(Vec::new(), &b""[..]); MAX_ENTRIES];
-        let page = build(PageType::Leaf, 1, &entries).unwrap();
+        let page = build_unchecked(PageType::Leaf, 1, &entries).unwrap();
         assert_eq!(Node::new(&page).entries().unwrap(), entries);
     }
 
@@ -452,14 +501,30 @@ pub(crate) mod tests {
             let page = build(page_type, 1, &entries).unwrap();
             for wanted in wanted {
                 let count = |matches: fn(Ordering) -> bool| {
-                    let expected = keys.iter().filter(|key| matches((**key).cmp(wanted)));
+                    let stored = keys.iter().filter(|key| matches((**key).cmp(wanted)));
+                    let first: &[u8] = &[];
+                    let first_matches = skipped == 1 && matches(first.cmp(wanted));
                     let counted = Node::new(&page).count_while(wanted, matches).unwrap();
-                    assert_eq!(counted, expected.count() + skipped, "{wanted:?}");
+                    assert_eq!(
+                        counted,
+                        stored.count() + usize::from(first_matches),
+                        "{wanted:?}"
+                    );
                 };
                 count(Ordering::is_lt);
                 count(Ordering::is_le);
             }
         }
+        let entries = owned(&[(b"", CHILD), (b"b", CHILD)]);
+        let page = build(PageType::Internal, 1, &entries).unwrap();
+        assert_eq!(
+            Node::new(&page).count_while(b"", Ordering::is_lt).unwrap(),
+            0
+        );
+        assert_eq!(
+            Node::new(&page).count_while(b"", Ordering::is_le).unwrap(),
+            1
+        );
         let empty = Page::new(PageType::Internal, 1, 0, 0);
         let counted = Node::new(&empty).count_while(b"a", Ordering::is_le);
         assert_eq!(counted.unwrap(), 0);
@@ -504,9 +569,10 @@ pub(crate) mod tests {
             let page_type = [PageType::Leaf, PageType::Internal][round % 2];
             let min_len = min_entries(page_type).get();
             let mut entries: Vec<Entry<'_>> = (0..min_len * 2 + next(20))
-                .map(|_| {
+                .map(|index| {
                     let mut key = vec![b'k'; next(3) * 40];
-                    key.extend([u8::try_from(next(256)).unwrap(), 0]);
+                    key.push(u8::try_from(next(256)).unwrap());
+                    key.extend(u16::try_from(index).unwrap().to_be_bytes());
                     (key, &data[..next(700)])
                 })
                 .collect();
