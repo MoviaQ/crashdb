@@ -35,12 +35,11 @@ Brak.
 
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
-| CD-015 | [1000 scenariuszy awarii w CI](docs/tasks.md#cd-015) | 4 | 🔴 Trudne | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 | CD-031 | [Poprawność bazy, mark i dysku](docs/tasks.md#cd-031) ([#38](https://github.com/MoviaQ/crashdb/issues/38), [#39](https://github.com/MoviaQ/crashdb/issues/39), [#40](https://github.com/MoviaQ/crashdb/issues/40), [#41](https://github.com/MoviaQ/crashdb/issues/41)) | 4 | 🔴 Trudne | — |
 | CD-033 | [Poprawność protokołu CLI i testy](docs/tasks.md#cd-033) ([#44](https://github.com/MoviaQ/crashdb/issues/44), [#45](https://github.com/MoviaQ/crashdb/issues/45), [#46](https://github.com/MoviaQ/crashdb/issues/46), [#47](https://github.com/MoviaQ/crashdb/issues/47), [#50](https://github.com/MoviaQ/crashdb/issues/50), [#55](https://github.com/MoviaQ/crashdb/issues/55)) | 4 | 🟡 Średnie | — |
 
-Następne w kolejce: CD-015, CD-020; paczki z przeglądu CD-031, CD-032 i CD-033 są niezależne i gotowe do wzięcia od razu.
+Następne w kolejce: CD-020, CD-031, CD-033 (CD-015 w przeglądzie).
 
 ## Backlog
 
@@ -88,7 +87,9 @@ Następne w kolejce: CD-015, CD-020; paczki z przeglądu CD-031, CD-032 i CD-033
 
 ## Przegląd
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-015 | [1000 scenariuszy awarii w CI](docs/tasks.md#cd-015) | Antigravity | [PR #37](https://github.com/MoviaQ/crashdb/pull/37), gałąź `cd-015-crash-scenarios`, pierwotny commit `8180818` (poprawki po rundzie 1 recenzji: rozbicie na moduły `crates/crashdb/tests/crash_scenarios/`, usunięcie duplikatu formatu znacznika, widoczny raport w `scripts/check.sh`; plus poprawka `crates/crashdb-cli/tests/kill.rs` w `eed5100`: rozgrzewka pomiaru czasu zapisu i filtr `key.starts_with(prefix)` w `scan_prefix`). `cargo test -p crashdb --test crash_scenarios --locked -- --nocapture`: 8 passed; `crash report: 1000 scenarios (seeds 0..=999), 475 multi-crash startups, 38 mark warnings, 0 errors` (po 100 na każdy z 10 momentów z sekcji 8 `docs/PROJEKT.md`); `corruption report: 200 scenarios (seeds 0..=199), 106 refused, 94 started intact, 40 mark warnings, 0 silent corruptions`. Lokalnie stres-test `CRASHDB_SCENARIOS=5000 CRASHDB_CORRUPTION_SCENARIOS=1000`: 0 błędów. Lokalnie na macOS: `scripts/check.sh` OK i 5 powtórzeń `kill` w `--release` OK. Powtarzanie ziarna: `CRASHDB_SEED=<seed> cargo test -p crashdb --test crash_scenarios random_crash_scenarios -- --nocapture`. Nie sprawdzono: trwałość po prawdziwym zaniku prądu (symulacja + `kill -9`). |
 
 ## Gotowe
 
@@ -135,6 +136,7 @@ Brak.
 - 2026-12-23: Antigravity ukończył CD-029 ([PR #27](https://github.com/MoviaQ/crashdb/pull/27), `0d1b79b`); `peer-pr-review` PASS, przeniesiono do „Przegląd”.
 - 2026-12-23: Połączono CD-029 ([PR #27](https://github.com/MoviaQ/crashdb/pull/27), `66beae9`); przeniesiono CD-029 do „Gotowe” i CD-030 do „Gotowe do wzięcia”.
 - 2026-12-23: OpenCode skończył CD-013 ([PR #32](https://github.com/MoviaQ/crashdb/pull/32)): decyzja 0019 zatwierdzona, `peer-pr-review` PASS po 4 rundach na `c1cc55a` (po scaleniu z `main` b4fbc63 / CD-012); czeka na scalenie.
+- 2026-12-23: Antigravity przygotował CD-015 ([PR #37](https://github.com/MoviaQ/crashdb/pull/37), `8180818`): zestaw 1000 scenariuszy awarii (po 100 na każdy z 10 momentów z sekcji 8) i 200 losowych + 6 celowanych uszkodzeń dysku, raport widoczny w `scripts/check.sh`, powtarzanie ziarna przez `CRASHDB_SEED`. Przeniesiono do „Przegląd”; CD-016 zostaje w backlogu do scalenia CD-015.
 - 2026-12-23: Scalono CD-012 (PR #33, `b4fbc63`) i CD-013 (PR #32, `9132920`); przeniesiono je do „Gotowe”. Mistral Vibe przejął CD-014 (CLI).
 - 2026-12-23: OpenCode przejął CD-030 i przetłumaczył repozytorium na angielski (`c1e03f3`); KANBAN.md zostaje po polsku, reports/ usunięte. Scalono jako PR #34 (`78373bf`).
 - 2026-12-23: Mistral Vibe ukończył CD-014 (gałąź `cd-014-cli`, commit `d244989`): program `crashdb-cli` z komendami create, żądaniami JSON, check i settings. `scripts/check.sh` OK lokalnie na macOS. Przeniesiono do „Przegląd”. CD-015 przeniesiono do „Gotowe do wzięcia”.

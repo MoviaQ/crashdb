@@ -51,31 +51,46 @@ fn scan_prefix(dir: &std::path::Path, prefix: &str) -> BTreeMap<String, String> 
             .get("value")
             .and_then(Value::as_str)
             .expect("item missing value");
-        drop(map.insert(key.to_owned(), val.to_owned()));
+        if key.starts_with(prefix) {
+            drop(map.insert(key.to_owned(), val.to_owned()));
+        }
     }
     map
 }
 
-fn make_large_transaction(iter: u64, changes: usize) -> String {
+fn make_large_transaction_with_prefix(prefix: &str, iter: u64, changes: usize) -> String {
     let mut parts = Vec::new();
     for j in 0..changes {
-        let key = format!("tx{iter:03}/key{j:03}");
+        let key = format!("{prefix}{iter:03}/key{j:03}");
         let value = "x".repeat(500);
         parts.push(format!(r#"{{"put":"{key}","value":"{value}"}}"#));
     }
     format!(
-        r#"{{"goal":"kill test {iter}","changes":[{}]}}"#,
+        r#"{{"goal":"kill test {prefix}{iter}","changes":[{}]}}"#,
         parts.join(",")
     )
 }
 
+fn make_large_transaction(iter: u64, changes: usize) -> String {
+    make_large_transaction_with_prefix("tx", iter, changes)
+}
+
 #[expect(clippy::unwrap_used, reason = "test helper: probe write must succeed")]
-fn measure_write_time(dir: &std::path::Path) -> Duration {
-    let request = make_large_transaction(0, 20);
-    let start = Instant::now();
-    let output = cli().arg(dir).arg(&request).output().unwrap();
+fn measure_write_time(dir: &std::path::Path, changes: usize) -> Duration {
+    let warmup = make_large_transaction_with_prefix("probe", 0, changes);
+    let output = cli().arg(dir).arg(&warmup).output().unwrap();
     assert!(output.status.success());
-    start.elapsed()
+
+    let mut min_elapsed = Duration::MAX;
+    for sample in 1..=3_u64 {
+        let request = make_large_transaction_with_prefix("probe", sample, changes);
+        let start = Instant::now();
+        let output = cli().arg(dir).arg(&request).output().unwrap();
+        let elapsed = start.elapsed();
+        assert!(output.status.success());
+        min_elapsed = min_elapsed.min(elapsed);
+    }
+    min_elapsed
 }
 
 #[expect(
@@ -91,16 +106,16 @@ fn kill_during_write_never_leaves_partial_state() {
     let output = cli().arg("create").arg(&dir).output().unwrap();
     assert!(output.status.success());
 
-    let probe_time = measure_write_time(&dir);
+    let changes_per_tx = 20;
+    let probe_time = measure_write_time(&dir, changes_per_tx);
     eprintln!("Probe write time: {probe_time:?}");
 
     let mut model: BTreeMap<String, String> = BTreeMap::new();
-    let changes_per_tx = 20;
     let mut fully_present = 0;
     let mut fully_absent = 0;
     let mut actual_kills = 0;
 
-    let fractions = [0.2, 0.4, 0.6, 0.8, 1.0, 1.2];
+    let fractions = [0.0, 0.05, 0.15, 0.3, 0.5, 0.7, 0.9, 1.1];
     for (i, fraction) in fractions.iter().enumerate() {
         let iter = 1 + i as u64;
         let request = make_large_transaction(iter, changes_per_tx);
@@ -116,7 +131,9 @@ fn kill_during_write_never_leaves_partial_state() {
             .spawn()
             .unwrap();
 
-        std::thread::sleep(delay);
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
 
         let alive_before_kill = child.try_wait().unwrap().is_none();
         if alive_before_kill {
@@ -176,12 +193,13 @@ fn confirmed_transactions_survive_kills() {
     let output = cli().arg("create").arg(&dir).output().unwrap();
     assert!(output.status.success());
 
-    let probe_time = measure_write_time(&dir);
+    let changes_per_tx = 20;
+    let probe_time = measure_write_time(&dir, changes_per_tx);
 
     let mut model: BTreeMap<String, String> = BTreeMap::new();
     let mut actual_kills = 0;
 
-    let fractions = [0.3, 0.5, 0.7, 0.9, 1.1];
+    let fractions = [0.0, 0.1, 0.3, 0.5, 0.7, 0.9, 1.1];
     for (i, fraction) in fractions.iter().enumerate() {
         let key = format!("confirmed/{i:03}");
         let value = format!("value-{i:03}-{}", "y".repeat(200));
@@ -195,7 +213,7 @@ fn confirmed_transactions_survive_kills() {
         assert!(stdout.contains("\"ok\":true"));
         drop(model.insert(key, value));
 
-        let write_req = make_large_transaction(100 + i as u64, 15);
+        let write_req = make_large_transaction(100 + i as u64, changes_per_tx);
         let delay_nanos = (probe_time.as_nanos() as f64 * fraction) as u64;
         let delay = Duration::from_nanos(delay_nanos);
 
@@ -207,7 +225,9 @@ fn confirmed_transactions_survive_kills() {
             .spawn()
             .unwrap();
 
-        std::thread::sleep(delay);
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
 
         let alive = child.try_wait().unwrap().is_none();
         if alive {

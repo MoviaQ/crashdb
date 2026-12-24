@@ -1,0 +1,380 @@
+use std::fmt;
+
+use crashdb::db::{Database, DbError, Options, Transaction};
+use crashdb::disk::{Disk, DiskFile};
+use crashdb::format::{Settings, Superblock};
+use crashdb::mark::{MARK_FILE, MarkProblem, SLOT_OFFSETS};
+use crashdb::sim::SimDisk;
+use crashdb::store::{DATA_FILE, StoreError};
+use crashdb::wal::{RecordBody, WAL_FILE, decode_record};
+
+use crate::model::{
+    Model, PlannedChange, PlannedTx, Rng, build_transaction, random_options, random_settings,
+};
+use crate::verify::verify_exact_model;
+use crate::{TestResult, env_u64, format_seeds};
+
+const DEFAULT_CORRUPTION_SCENARIOS: u64 = 200;
+const PAGE_BYTES: u64 = 4_096;
+
+fn read_file_bytes(disk: &SimDisk, name: &str) -> TestResult<Vec<u8>> {
+    let file = disk.open(name)?;
+    let mut bytes = vec![0; usize::try_from(file.len()?)?];
+    file.read_exact_at(0, &mut bytes)?;
+    Ok(bytes)
+}
+
+fn write_file_bytes(disk: &SimDisk, name: &str, bytes: &[u8]) -> TestResult {
+    let mut file = disk.open(name)?;
+    file.set_len(0)?;
+    file.write_at(0, bytes)?;
+    file.sync()?;
+    Ok(())
+}
+
+fn active_superblock(disk: &SimDisk) -> TestResult<Superblock> {
+    let data = read_file_bytes(disk, DATA_FILE)?;
+    let first = Superblock::decode(data.get(..4_096).ok_or("short data.db")?)?;
+    let second = Superblock::decode(data.get(4_096..8_192).ok_or("short data.db")?)?;
+    Ok(if first.generation > second.generation {
+        first
+    } else {
+        second
+    })
+}
+
+fn wal_record_offsets(disk: &SimDisk, journal: &[u8]) -> TestResult<Vec<(u64, usize)>> {
+    let wal_id = active_superblock(disk)?.wal_id;
+    let mut offset = 0_usize;
+    let mut found = Vec::new();
+    while offset < journal.len() {
+        let slice = journal.get(offset..).ok_or("offset past journal end")?;
+        let (record, len) = decode_record(slice, u64::try_from(offset)?, &wal_id)?;
+        found.push((record.tx_id, offset));
+        offset = offset.saturating_add(len);
+    }
+    Ok(found)
+}
+
+fn build_db_with_txs(seed: u64, count: u64) -> TestResult<(SimDisk, Model)> {
+    let disk = SimDisk::new(seed);
+    let settings = Settings::default();
+    let options = Options {
+        cache_frames: 8,
+        checkpoint_bytes: 1_000_000,
+    };
+    let mut model = Model::new(settings);
+    let mut db = Database::create_with(&disk, settings, options)?;
+    for i in 0..count {
+        let mut tx = Transaction::new(format!("tx {i}"));
+        let key = format!("k/{i:02}").into_bytes();
+        let value = format!("value-{i}").into_bytes();
+        tx.put(key.clone(), value.clone());
+        let id = db.commit(&tx)?;
+        let expected = model.apply(&PlannedTx {
+            goal: format!("tx {i}"),
+            changes: vec![PlannedChange {
+                key,
+                value: Some(value),
+            }],
+        });
+        if id != expected {
+            return Err(format!("expected tx {expected}, got {id}").into());
+        }
+    }
+    drop(db);
+    Ok((disk, model))
+}
+
+fn capture_mark_slot(tx_count: u64) -> TestResult<Vec<u8>> {
+    let (disk, _model) = build_db_with_txs(99, tx_count)?;
+    let bytes = read_file_bytes(&disk, MARK_FILE)?;
+    let second = usize::try_from(SLOT_OFFSETS[1])?;
+    let slot_len = bytes
+        .len()
+        .checked_sub(second)
+        .filter(|len| *len > 0)
+        .ok_or("mark file missing second slot")?;
+    Ok(bytes
+        .get(..slot_len)
+        .ok_or("mark file shorter than slot")?
+        .to_vec())
+}
+
+fn mark_slot_len(file_len: u64) -> u64 {
+    file_len.saturating_sub(SLOT_OFFSETS[1])
+}
+
+pub(crate) fn newer_superblock_after_journal_truncate_refuses_to_start() -> TestResult {
+    let (disk, _model) = build_db_with_txs(10, 4)?;
+    let mut db = Database::open(&disk)?;
+    let mut tx = Transaction::new("after reopen");
+    tx.put("z", "1");
+    let _id = db.commit(&tx)?;
+    db.checkpoint()?;
+    let newest_slot = active_superblock(&disk)?.generation.saturating_add(1) % 2;
+    drop(db);
+    let start = newest_slot.saturating_mul(PAGE_BYTES);
+    disk.corrupt(DATA_FILE, start..start.saturating_add(1))?;
+    let err = Database::open(&disk)
+        .err()
+        .ok_or("database opened with corrupt newer superblock")?;
+    if !matches!(
+        err,
+        DbError::ConfirmedDataLost {
+            recovered: 4,
+            confirmed: 5
+        }
+    ) {
+        return Err(format!("unexpected error: {err}").into());
+    }
+    Ok(())
+}
+
+pub(crate) fn both_superblocks_refuse_to_start() -> TestResult {
+    let (disk, _model) = build_db_with_txs(11, 2)?;
+    disk.corrupt(DATA_FILE, 0..1)?;
+    disk.corrupt(DATA_FILE, PAGE_BYTES..PAGE_BYTES.saturating_add(1))?;
+    let err = Database::open(&disk)
+        .err()
+        .ok_or("database opened with both superblocks damaged")?;
+    if !matches!(err, DbError::Store(StoreError::Superblock(_))) {
+        return Err(format!("unexpected error: {err}").into());
+    }
+    Ok(())
+}
+
+pub(crate) fn tree_page_refuses_to_start() -> TestResult {
+    let (disk, _model) = build_db_with_txs(12, 3)?;
+    let root = active_superblock(&disk)?.root_page_id;
+    let start = root.saturating_mul(PAGE_BYTES);
+    disk.corrupt(DATA_FILE, start..start.saturating_add(1))?;
+    let err = Database::open(&disk)
+        .err()
+        .ok_or("database opened with corrupt tree page")?;
+    if !matches!(err, DbError::Store(StoreError::DamagedPage { page_id, .. }) if page_id == root) {
+        return Err(format!("unexpected error: {err}").into());
+    }
+    Ok(())
+}
+
+pub(crate) fn confirmed_wal_record_refuses_to_start() -> TestResult {
+    let (disk, _model) = build_db_with_txs(13, 4)?;
+    let mut journal = read_file_bytes(&disk, WAL_FILE)?;
+    let offsets = wal_record_offsets(&disk, &journal)?;
+    let (_, tx2_start) = offsets
+        .iter()
+        .find(|(tx, _)| *tx == 2)
+        .ok_or("missing tx 2")?;
+    let byte = journal
+        .get_mut(tx2_start.saturating_add(12))
+        .ok_or("short record")?;
+    *byte ^= 1;
+    write_file_bytes(&disk, WAL_FILE, &journal)?;
+    let err = Database::open(&disk)
+        .err()
+        .ok_or("database opened with corrupt confirmed WAL record")?;
+    if !matches!(
+        err,
+        DbError::ConfirmedDataLost {
+            recovered: 1,
+            confirmed: 4
+        }
+    ) {
+        return Err(format!("unexpected error: {err}").into());
+    }
+    Ok(())
+}
+
+pub(crate) fn detected_via_later_begin_confirmed_through() -> TestResult {
+    let (disk, _model) = build_db_with_txs(14, 3)?;
+    let wal_id = active_superblock(&disk)?.wal_id;
+    let mut journal = read_file_bytes(&disk, WAL_FILE)?;
+    let offsets = wal_record_offsets(&disk, &journal)?;
+    let (_, tx2_start) = offsets
+        .iter()
+        .find(|(tx, _)| *tx == 2)
+        .ok_or("missing tx 2")?;
+    let (_, tx3_start) = offsets
+        .iter()
+        .find(|(tx, _)| *tx == 3)
+        .ok_or("missing tx 3")?;
+    let byte = journal
+        .get_mut(tx2_start.saturating_add(12))
+        .ok_or("short record")?;
+    *byte ^= 1;
+    let at = u64::try_from(*tx3_start)?;
+    let slice = journal.get(*tx3_start..).ok_or("past end")?;
+    let (mut record, len) = decode_record(slice, at, &wal_id)?;
+    if let RecordBody::Begin {
+        confirmed_through, ..
+    } = &mut record.body
+    {
+        *confirmed_through = 2;
+    }
+    journal
+        .get_mut(*tx3_start..tx3_start.saturating_add(len))
+        .ok_or("past end")?
+        .copy_from_slice(&record.encode(at, &wal_id)?);
+    write_file_bytes(&disk, WAL_FILE, &journal)?;
+    let slot_for_tx_1 = capture_mark_slot(1)?;
+    write_file_bytes(&disk, MARK_FILE, &slot_for_tx_1)?;
+    let err = Database::open(&disk)
+        .err()
+        .ok_or("database opened despite Begin.confirmed_through")?;
+    if !matches!(
+        err,
+        DbError::ConfirmedDataLost {
+            recovered: 1,
+            confirmed: 2
+        }
+    ) {
+        return Err(format!("unexpected error: {err}").into());
+    }
+    Ok(())
+}
+
+pub(crate) fn mark_starts_with_warning_and_repairs_mark() -> TestResult {
+    let (disk, model) = build_db_with_txs(15, 3)?;
+    disk.corrupt(MARK_FILE, 0..1)?;
+    let [_, second_offset] = SLOT_OFFSETS;
+    disk.corrupt(MARK_FILE, second_offset..second_offset.saturating_add(1))?;
+    let mut db = Database::open(&disk)?;
+    if db.mark_problem() != Some(MarkProblem::Damaged) {
+        return Err(format!("expected MarkProblem::Damaged, got {:?}", db.mark_problem()).into());
+    }
+    verify_exact_model(&mut db, &model, "corrupt mark")?;
+    drop(db);
+    let mut reopened = Database::open(&disk)?;
+    if reopened.mark_problem().is_some() {
+        return Err("mark problem persisted after repair".into());
+    }
+    verify_exact_model(&mut reopened, &model, "repaired mark")
+}
+
+fn overlaps_mark_slot(slot_len: u64, start: u64, end: u64) -> bool {
+    SLOT_OFFSETS
+        .into_iter()
+        .any(|offset| start < offset.saturating_add(slot_len) && end > offset)
+}
+
+#[derive(Debug, Default)]
+struct CorruptionReport {
+    scenarios: u64,
+    seeds: Vec<u64>,
+    refused: u64,
+    started_intact: u64,
+    mark_warnings: u64,
+}
+
+impl fmt::Display for CorruptionReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(
+            f,
+            "corruption report: {} scenarios ({}), {} refused, {} started intact, {} mark warnings, 0 silent corruptions",
+            self.scenarios,
+            format_seeds(&self.seeds),
+            self.refused,
+            self.started_intact,
+            self.mark_warnings
+        )
+    }
+}
+
+fn run_single_corruption_scenario(seed: u64, report: &mut CorruptionReport) -> TestResult {
+    let mut rng = Rng(seed ^ 0x517C_C1B7_2722_0A95);
+    let settings = random_settings(&mut rng);
+    let options = random_options(&mut rng);
+    let disk = SimDisk::new(seed);
+    let mut model = Model::new(settings);
+    let mut db = Database::create_with(&disk, settings, options)?;
+
+    let txs = rng.range(3, 10);
+    for idx in 0..txs {
+        let (tx, planned, _) = build_transaction(&mut rng, &model, false, false);
+        let id = db.commit(&tx)?;
+        let expected = model.apply(&planned);
+        if id != expected {
+            return Err(format!("seed {seed}: expected tx {expected}, got {id}").into());
+        }
+        if idx == txs / 2 && rng.coin() {
+            db.checkpoint()?;
+        }
+    }
+    drop(db);
+
+    let candidates = [DATA_FILE, WAL_FILE, MARK_FILE];
+    let target = candidates.get(rng.up_to(2)).copied().unwrap_or(DATA_FILE);
+    let file_len = disk.open(target)?.len()?;
+    let (file, len) = if file_len == 0 {
+        (DATA_FILE, disk.open(DATA_FILE)?.len()?)
+    } else {
+        (target, file_len)
+    };
+    let slot_len = if file == MARK_FILE {
+        mark_slot_len(len)
+    } else {
+        0
+    };
+    let (start, end) = if file == MARK_FILE && rng.coin() && slot_len > 0 {
+        let base = if rng.coin() {
+            SLOT_OFFSETS[1]
+        } else {
+            SLOT_OFFSETS[0]
+        };
+        let span = u64::try_from(rng.range(1, 8))?.min(slot_len);
+        let max_offset = usize::try_from(slot_len.saturating_sub(span)).unwrap_or(0);
+        let start = base.saturating_add(u64::try_from(rng.up_to(max_offset))?);
+        (start, start.saturating_add(span))
+    } else {
+        let span = u64::try_from(rng.range(1, 16))?.min(len);
+        let max_start = usize::try_from(len.saturating_sub(span)).unwrap_or(0);
+        let start = u64::try_from(rng.up_to(max_start))?;
+        (start, start.saturating_add(span))
+    };
+    disk.corrupt(file, start..end)?;
+
+    let ctx = format!("corruption seed {seed}, file {file}, range {start}..{end}");
+    match Database::open_with(&disk, options) {
+        Ok(mut db) => {
+            if file == MARK_FILE
+                && overlaps_mark_slot(slot_len, start, end)
+                && db.mark_problem().is_none()
+            {
+                return Err(format!("{ctx}: damaged mark slot was not reported").into());
+            }
+            if db.mark_problem().is_some() {
+                report.mark_warnings = report.mark_warnings.saturating_add(1);
+            }
+            verify_exact_model(&mut db, &model, &ctx)?;
+            report.started_intact = report.started_intact.saturating_add(1);
+        }
+        Err(err) => {
+            if file == MARK_FILE {
+                return Err(format!("{ctx}: corrupt mark blocked startup: {err}").into());
+            }
+            report.refused = report.refused.saturating_add(1);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn run_suite() -> TestResult {
+    let mut report = CorruptionReport::default();
+    if let Some(seed) = env_u64("CRASHDB_SEED")? {
+        report.seeds.push(seed);
+        report.scenarios = 1;
+        run_single_corruption_scenario(seed, &mut report)?;
+        eprint!("{report}");
+        return Ok(());
+    }
+
+    let total = env_u64("CRASHDB_CORRUPTION_SCENARIOS")?.unwrap_or(DEFAULT_CORRUPTION_SCENARIOS);
+    for seed in 0..total {
+        report.seeds.push(seed);
+        report.scenarios = report.scenarios.saturating_add(1);
+        run_single_corruption_scenario(seed, &mut report)?;
+    }
+    eprint!("{report}");
+    Ok(())
+}
