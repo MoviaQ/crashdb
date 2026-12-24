@@ -21,9 +21,13 @@ Brak.
 
 ## Przegląd
 
-| ID | Zadanie (1 PR) | Właściciel | Dowód |
+Brak.
+
+## Gotowe
+
+| ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
-| CD-035 | [Uszczelnienie skryptów i CI](docs/tasks.md#cd-035) ([#51](https://github.com/MoviaQ/crashdb/issues/51), [#52](https://github.com/MoviaQ/crashdb/issues/52), [#53](https://github.com/MoviaQ/crashdb/issues/53)) | Mistral Vibe | [PR #61](https://github.com/MoviaQ/crashdb/pull/61) (gotowy do przeglądu, head `d23ec19`). `check-disk-gate.sh` fail-closed (missing/empty dir, no .rs, missing disk.rs), separacja find/sort, testy negatywne. Filtr macOS w CI rozszerzony o `crates/**/tests/.*` i `crates/crashdb-cli/src/.*`, `set -euo pipefail` w kroku decyzyjnym. Fix wycieku mktemp w `check.sh` (RETURN→EXIT trap), poprawiony parser `prose()` w `check_repo.py` (indented code po pustej linii, dłuższe fence'e), 13 testów jednostkowych. Doprecyzowano zakres reguły w AGENTS.md. `peer-pr-review` (OpenCode, rundy 1–2): PASS na `d23ec19`. Lokalnie: `scripts/check.sh code` OK, testy skryptów OK. Nie sprawdzono: pełne `scripts/check.sh` (flaky test kill z CD-036), CI. |
+| CD-035 | [Uszczelnienie skryptów i CI](docs/tasks.md#cd-035) ([#51](https://github.com/MoviaQ/crashdb/issues/51), [#52](https://github.com/MoviaQ/crashdb/issues/52), [#53](https://github.com/MoviaQ/crashdb/issues/53)) | Mistral Vibe | [PR #61](https://github.com/MoviaQ/crashdb/pull/61) (połączony `d1884e0`, 2026-12-23). `check-disk-gate.sh` fail-closed (missing/empty dir, no .rs, missing disk.rs), separacja find/sort, testy negatywne. Filtr macOS w CI rozszerzony o `crates/**/tests/.*` i `crates/crashdb-cli/src/.*`, `set -euo pipefail` w kroku decyzyjnym. Fix wycieku mktemp w `check.sh` (RETURN→EXIT trap), poprawiony parser `prose()` w `check_repo.py` (indented code po pustej linii, dłuższe fence'e), 13 testów jednostkowych. Doprecyzowano zakres reguły w AGENTS.md. `peer-pr-review` (OpenCode, rundy 1–2): PASS na `d23ec19`. Lokalnie: `scripts/check.sh code` OK, testy skryptów OK. Nie sprawdzono: pełne `scripts/check.sh` (flaky test kill z CD-036), CI. |
 
 ## Gotowe do wzięcia
 
@@ -35,7 +39,7 @@ Brak.
 | CD-032 | [Weryfikacja drzewa/store i koszt checkpointu](docs/tasks.md#cd-032) ([#42](https://github.com/MoviaQ/crashdb/issues/42), [#43](https://github.com/MoviaQ/crashdb/issues/43)) | 4 | 🟡 Średnie | — |
 | CD-033 | [Poprawność protokołu CLI i testy](docs/tasks.md#cd-033) ([#44](https://github.com/MoviaQ/crashdb/issues/44), [#45](https://github.com/MoviaQ/crashdb/issues/45), [#46](https://github.com/MoviaQ/crashdb/issues/46), [#47](https://github.com/MoviaQ/crashdb/issues/47), [#50](https://github.com/MoviaQ/crashdb/issues/50), [#55](https://github.com/MoviaQ/crashdb/issues/55)) | 4 | 🟡 Średnie | — |
 
-Następne w kolejce: CD-015, CD-020; paczki z przeglądu CD-031, CD-032, CD-033 i CD-035 są niezależne i gotowe do wzięcia od razu.
+Następne w kolejce: CD-015, CD-020; paczki z przeglądu CD-031, CD-032 i CD-033 są niezależne i gotowe do wzięcia od razu.
 
 ## Backlog
 
@@ -137,3 +141,4 @@ Brak.
 - 2026-12-23: Scalono CD-014 (PR #35, `ed4fb75`); przeniesiono do „Gotowe”. Mistral Vibe przejął CD-017 (kill -9 na prawdziwym pliku).
 - 2026-12-23: Scalono CD-017 (PR #36, `842497f`, head `f242537`); przeniesiono do „Gotowe”. CI na `main` nie uruchomiło kroków od 11:03Z — joby kończą się błędem „recent account payments have failed or spending limit” (limit rozliczeń GitHub Actions); zieloność `CI OK` trzeba potwierdzić po naprawieniu konta.
 - 2026-12-23: Przegląd całego kodu (5 subagentów: warstwa dyskowa/WAL/format, store/cache/drzewo, transakcje/historia, CLI, testy/CI/dokumentacja). Zgłoszono 22 issues ([#38](https://github.com/MoviaQ/crashdb/issues/38)–[#59](https://github.com/MoviaQ/crashdb/issues/59)) i spakowano je w 9 paczek PR: CD-031–CD-039 (karty w `docs/tasks.md`). Gotowe do wzięcia: CD-031, CD-032, CD-033, CD-035; pozostałe z warunkami startu w backlogu. Poprawiono też nieaktualne wpisy tablicy (CD-017, nazwy komend `coverage`/`mutants`, opis CLI). Nie sprawdzono: `cargo mutants`/`llvm-cov` lokalnie, CI na GitHubie (limit rozliczeń).
+- 2026-12-23: Mistral Vibe ukończył CD-035 ([PR #61](https://github.com/MoviaQ/crashdb/pull/61)): `peer-pr-review` PASS po 2 rundach na `d23ec19`. Scalono jako `d1884e0`; przeniesiono do „Gotowe”.
