@@ -558,9 +558,17 @@ fn limits_and_reserved_keys_are_reported() {
 #[test]
 fn scan_range_is_exact_and_excludes_to() {
     let dir = create_cli_db("scan");
+    let output = cli()
+        .arg(&dir)
+        .arg("settings")
+        .arg("--require-goal")
+        .arg("false")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
     drop(ok_json(
         &dir,
-        r#"{"goal": "test", "changes": [{"put": "a/1", "value": "1"}, {"put": "a/2", "value": "2"}, {"put": "b/1", "value": "3"}]}"#,
+        r#"{"changes": [{"put": "a/1", "value": "1"}, {"put": "a/2", "value": "2"}, {"put": "b/1", "value": "3"}]}"#,
     ));
 
     assert_eq!(
@@ -594,7 +602,7 @@ fn scan_range_is_exact_and_excludes_to() {
                 {"key": "a/2", "value": "2"},
                 {"key": "b/1", "value": "3"}
             ],
-            "skipped": 1
+            "skipped": 0
         })
     );
     cleanup(&dir);
