@@ -1,6 +1,8 @@
 use std::error::Error;
 use std::fmt;
 
+#[cfg(feature = "test-breakage")]
+use crate::breakage::{self, Breakage};
 use crate::checksum::crc32c;
 
 pub const PAGE_SIZE: usize = 4096;
@@ -24,6 +26,16 @@ pub const DEFAULT_HISTORY_LEN: u64 = 100_000;
 pub const WAL_ID_LEN: usize = 16;
 
 const CHECKSUM_OFFSET: usize = PAGE_SIZE - CHECKSUM_SIZE;
+
+#[cfg(feature = "test-breakage")]
+fn omit_checksum() -> bool {
+    breakage::armed(Breakage::OmittedChecksum)
+}
+
+#[cfg(not(feature = "test-breakage"))]
+fn omit_checksum() -> bool {
+    false
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageType {
@@ -151,8 +163,10 @@ impl Page {
         out[20..28].copy_from_slice(&self.generation.to_le_bytes());
         out[PAGE_HEADER_SIZE..CHECKSUM_OFFSET].copy_from_slice(self.body.as_slice());
 
-        let checksum = crc32c(&out[..CHECKSUM_OFFSET]);
-        out[CHECKSUM_OFFSET..].copy_from_slice(&checksum.to_le_bytes());
+        if !omit_checksum() {
+            let checksum = crc32c(&out[..CHECKSUM_OFFSET]);
+            out[CHECKSUM_OFFSET..].copy_from_slice(&checksum.to_le_bytes());
+        }
     }
 
     pub fn encode(&self) -> [u8; PAGE_SIZE] {
@@ -250,8 +264,10 @@ impl Superblock {
         out[56..64].copy_from_slice(&self.settings.history_len.to_le_bytes());
         out[64..80].copy_from_slice(&self.wal_id);
 
-        let checksum = crc32c(&out[..CHECKSUM_OFFSET]);
-        out[CHECKSUM_OFFSET..].copy_from_slice(&checksum.to_le_bytes());
+        if !omit_checksum() {
+            let checksum = crc32c(&out[..CHECKSUM_OFFSET]);
+            out[CHECKSUM_OFFSET..].copy_from_slice(&checksum.to_le_bytes());
+        }
     }
 
     pub fn encode(&self) -> [u8; PAGE_SIZE] {
@@ -349,6 +365,9 @@ fn check_magic(slice: &[u8], expected: [u8; 4], kind: &'static str) -> Result<()
 }
 
 fn verify_checksum(buf: &[u8; PAGE_SIZE]) -> Result<(), FormatError> {
+    if omit_checksum() {
+        return Ok(());
+    }
     let expected = read_u32_le(&buf[CHECKSUM_OFFSET..]);
     let actual = crc32c(&buf[..CHECKSUM_OFFSET]);
     if actual == expected {

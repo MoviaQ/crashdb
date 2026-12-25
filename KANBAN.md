@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-016 | [Test samych testów](docs/tasks.md#cd-016) | Mistral Vibe | — |
 
 ## Przegląd
 
@@ -49,9 +51,7 @@ Następne w kolejce: CD-020 (CD-015 w przeglądzie).
 
 ### Etap 4: dowody
 
-| ID | Zadanie (1 PR) | Trudność | Warunek startu |
-|---|---|---|---|
-| CD-016 | [Test samych testów](docs/tasks.md#cd-016) | 🟡 Średnie | CD-015 |
+*(pusty)*
 
 ### Etap 5: szybkość
 

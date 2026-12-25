@@ -1,5 +1,7 @@
 use std::io::{self, ErrorKind};
 
+#[cfg(feature = "test-breakage")]
+use crate::breakage::{self, Breakage};
 use crate::checksum::crc32c;
 use crate::disk::{Disk, DiskFile};
 
@@ -11,6 +13,16 @@ const MAGIC: [u8; 4] = *b"CRMK";
 const VERSION: u32 = 1;
 const SLOT_LEN: usize = 20;
 const SLOT_BYTES: u64 = 20;
+
+#[cfg(feature = "test-breakage")]
+fn omit_checksum() -> bool {
+    breakage::armed(Breakage::OmittedChecksum)
+}
+
+#[cfg(not(feature = "test-breakage"))]
+fn omit_checksum() -> bool {
+    false
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarkProblem {
@@ -119,15 +131,23 @@ fn encode(confirmed_through: u64) -> [u8; SLOT_LEN] {
     for (target, byte) in bytes.iter_mut().zip(fields) {
         *target = byte;
     }
-    let (content, checksum) = bytes.split_at_mut(SLOT_LEN - 4);
-    checksum.copy_from_slice(&crc32c(content).to_le_bytes());
+    if !omit_checksum() {
+        let (content, checksum) = bytes.split_at_mut(SLOT_LEN - 4);
+        checksum.copy_from_slice(&crc32c(content).to_le_bytes());
+    }
     bytes
 }
 
 fn decode(bytes: &[u8; SLOT_LEN]) -> Option<u64> {
     let value = bytes.get(8..16)?.try_into().ok()?;
     let confirmed_through = u64::from_le_bytes(value);
-    (*bytes == encode(confirmed_through)).then_some(confirmed_through)
+    let expected = encode(confirmed_through);
+    let matches = if omit_checksum() {
+        bytes.get(..(SLOT_LEN - 4))? == expected.get(..(SLOT_LEN - 4))?
+    } else {
+        *bytes == expected
+    };
+    matches.then_some(confirmed_through)
 }
 
 #[cfg(test)]

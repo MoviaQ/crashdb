@@ -2,6 +2,8 @@ use std::fmt;
 
 use crashdb::db::{Database, DbError, Options, Transaction};
 use crashdb::disk::{Disk, DiskFile};
+#[cfg(feature = "test-breakage")]
+use crashdb::format::{PAGE_HEADER_SIZE, Page, PageType};
 use crashdb::format::{Settings, Superblock};
 use crashdb::mark::{MARK_FILE, MarkProblem, SLOT_OFFSETS};
 use crashdb::sim::SimDisk;
@@ -250,6 +252,53 @@ pub(crate) fn mark_starts_with_warning_and_repairs_mark() -> TestResult {
         return Err("mark problem persisted after repair".into());
     }
     verify_exact_model(&mut reopened, &model, "repaired mark")
+}
+
+#[cfg(feature = "test-breakage")]
+pub(crate) fn omitted_checksum_scenario() -> TestResult {
+    let settings = Settings {
+        require_goal: false,
+        history_len: 0,
+    };
+    let options = Options {
+        cache_frames: 8,
+        checkpoint_bytes: 1_000_000,
+    };
+    let disk = SimDisk::new(16);
+    let mut db = Database::create_with(&disk, settings, options)?;
+    let mut tx = Transaction::new("checksum scenario");
+    tx.put(b"k".to_vec(), b"value".to_vec());
+    let _tx_id = db.commit(&tx)?;
+    db.checkpoint()?;
+    drop(db);
+
+    let root = active_superblock(&disk)?.root_page_id;
+    let page_start = root.saturating_mul(PAGE_BYTES);
+    let mut bytes = vec![0; usize::try_from(PAGE_BYTES)?];
+    disk.open(DATA_FILE)?
+        .read_exact_at(page_start, &mut bytes)?;
+    let page = Page::decode(&bytes)?;
+    let prefix_len = usize::from(page.body.first().copied().unwrap_or(0));
+    if page.page_type != PageType::Leaf || page.entry_count != 1 || prefix_len != 1 {
+        return Err("checksum scenario expected one leaf entry with a one-byte prefix".into());
+    }
+    let value_in_body = 1_usize.saturating_add(prefix_len).saturating_add(3);
+    let value_offset = page_start.saturating_add(u64::try_from(
+        PAGE_HEADER_SIZE.saturating_add(value_in_body),
+    )?);
+    disk.corrupt(DATA_FILE, value_offset..value_offset.saturating_add(1))?;
+
+    match Database::open_with(&disk, options) {
+        Err(_) => Ok(()),
+        Ok(mut db) => {
+            let actual = db.get(b"k")?;
+            if actual.as_deref() == Some(b"value".as_slice()) {
+                Ok(())
+            } else {
+                Err("broken checksum handling returned a corrupted value".into())
+            }
+        }
+    }
 }
 
 fn overlaps_mark_slot(slot_len: u64, start: u64, end: u64) -> bool {

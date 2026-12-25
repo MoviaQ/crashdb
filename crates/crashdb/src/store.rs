@@ -4,6 +4,8 @@ use std::io::{self, ErrorKind};
 use std::num::NonZeroUsize;
 use std::ops::{Range, RangeBounds};
 
+#[cfg(feature = "test-breakage")]
+use crate::breakage::{self, Breakage};
 use crate::cache::CacheError;
 use crate::disk::{Disk, DiskFile};
 use crate::format::{
@@ -284,15 +286,6 @@ impl<F: DiskFile> Store<F> {
         let rebuilt = self
             .tree
             .rebuild_in_range(&mut self.file, generation, old_page_count)?;
-        if let Err(err) = self.tree.flush_pages(&mut self.file) {
-            self.tree.discard_uncommitted();
-            return Err(err);
-        }
-        if let Err(err) = self.file.sync() {
-            self.tree.discard_uncommitted();
-            return Err(err.into());
-        }
-
         let max_added = rebuilt.added.iter().copied().max();
         let page_count = max_added.map_or(old_page_count, |id| {
             old_page_count.max(id.saturating_add(1))
@@ -306,10 +299,31 @@ impl<F: DiskFile> Store<F> {
             settings,
             log.wal_id,
         );
-        self.needs_reopen = true;
-        if let Err(err) = write_superblock(&mut self.file, &superblock) {
+        #[cfg(feature = "test-breakage")]
+        let superblock_first = breakage::armed(Breakage::SuperblockBeforePages);
+        #[cfg(not(feature = "test-breakage"))]
+        let superblock_first = false;
+        if superblock_first {
+            self.needs_reopen = true;
+            if let Err(err) = write_superblock(&mut self.file, &superblock) {
+                self.tree.discard_uncommitted();
+                return Err(err);
+            }
+        }
+        if let Err(err) = self.tree.flush_pages(&mut self.file) {
             self.tree.discard_uncommitted();
             return Err(err);
+        }
+        if let Err(err) = self.file.sync() {
+            self.tree.discard_uncommitted();
+            return Err(err.into());
+        }
+        if !superblock_first {
+            self.needs_reopen = true;
+            if let Err(err) = write_superblock(&mut self.file, &superblock) {
+                self.tree.discard_uncommitted();
+                return Err(err);
+            }
         }
         self.needs_reopen = false;
 
