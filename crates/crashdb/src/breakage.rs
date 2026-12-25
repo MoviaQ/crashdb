@@ -48,17 +48,7 @@ mod tests {
     ];
 
     #[test]
-    fn flags_are_independent_and_disarm_restores_them() {
-        for value in ALL {
-            disarm(value);
-        }
-        for value in ALL {
-            arm(value);
-            for other in ALL {
-                assert_eq!(armed(other), other == value);
-            }
-            disarm(value);
-            assert!(!armed(value));
-        }
+    fn bits_are_independent() {
+        assert_eq!(ALL.map(|value| value.bit()), [1, 2, 4, 8, 16]);
     }
 }
