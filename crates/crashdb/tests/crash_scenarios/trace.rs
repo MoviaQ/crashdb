@@ -467,6 +467,10 @@ impl DiskFile for TracingFile {
         self.disk.after_ok(&self.name, OpKind::SyncSoon)
     }
 
+    fn check_sync(&self) -> io::Result<()> {
+        self.inner.check_sync()
+    }
+
     fn set_len(&mut self, len: u64) -> io::Result<()> {
         self.disk.before_op(&self.name, OpKind::SetLen(len))?;
         self.inner.set_len(len)?;

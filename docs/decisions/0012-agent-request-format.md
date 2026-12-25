@@ -101,6 +101,26 @@ Keys and values in JSON are strings, so UTF-8 text. Limits count bytes. The
 library itself accepts any bytes. Binary data in JSON comes later (for example a
 `value_base64` field); it is listed under version 2 in `KANBAN.md`.
 
+### Additions from CD-033 (approved by Maciej, 2026-12-25)
+
+- A scan skips entries whose key or value is not valid UTF-8 and always returns
+  the number of skipped entries:
+  `{"ok": true, "items": [...], "skipped": 1}`. `get` and `history` still return
+  `not_text` when the stored value is not UTF-8.
+- `condition_failed` keeps its fields when a stored value is not text:
+  `expected` and `actual` are a string, `null` (no such key), or
+  `{"not_text": true}`. Its message is `The value has changed. Nothing was
+  written.`
+- When opening found and repaired a missing or damaged confirmation mark, the
+  response gains `"mark_problem": "missing" | "damaged" | "unreadable: <kind>"`.
+  The `check` and `settings` text commands print a warning line instead.
+- `crashdb-cli` exit status: `0` only when the response has `"ok": true` or a
+  text command succeeds; `1` for every `"ok": false`, usage error or failed text
+  command. A closed stdout pipe exits `0` without a message.
+- A write request with an empty `changes` array is `invalid_request`.
+  `if_absent` may only be `true`; `false` or a non-boolean value is
+  `invalid_request`.
+
 ## Not covered
 
 - How the command line program receives a request and which JSON library it
