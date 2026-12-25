@@ -1,9 +1,14 @@
+use std::collections::HashSet;
+use std::fmt;
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 use crashdb::db::{Condition, Database, DbError, Transaction};
 use crashdb::disk::RealFs;
 use crashdb::format::Settings;
-use crashdb::history::HistoryAnswer;
+use crashdb::history::{HistoryAnswer, HistoryError};
+use crashdb::mark::MarkProblem;
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
 
 const USAGE: &str = r#"
@@ -21,6 +26,9 @@ Requests (JSON, see docs/decisions/0012-agent-request-format.md):
   Read:  {"get": "key"}
   Scan:  {"scan": {"from": "a", "to": "b"}}
   History: {"history": "key"}
+
+Exit status: 0 when the response has "ok": true (or a text command succeeds),
+1 for every "ok": false response, usage error or failed text command.
 "#;
 
 fn version_line() -> String {
@@ -28,16 +36,61 @@ fn version_line() -> String {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = match collect_args() {
+        Ok(args) => args,
+        Err(message) => return finish(&message, false),
+    };
     match run(&args) {
-        Ok(output) => {
-            println!("{output}");
-            ExitCode::SUCCESS
+        Ok(output) => finish(&output, true),
+        Err(output) => finish(&output, false),
+    }
+}
+
+fn collect_args() -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    for arg in std::env::args_os().skip(1) {
+        match arg.into_string() {
+            Ok(text) => args.push(text),
+            Err(_) => return Err("argument is not valid UTF-8".to_owned()),
         }
-        Err(response) => {
-            println!("{response}");
-            ExitCode::FAILURE
+    }
+    Ok(args)
+}
+
+fn finish(output: &str, success: bool) -> ExitCode {
+    match write_stdout(output) {
+        Ok(()) => {
+            if success {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
         }
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(err) => {
+            write_stderr(&format!("failed to write output: {err}"));
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn write_stdout(text: &str) -> io::Result<()> {
+    let stdout = io::stdout();
+    let mut handle = stdout.lock();
+    handle.write_all(text.as_bytes())?;
+    handle.write_all(b"\n")?;
+    handle.flush()
+}
+
+fn write_stderr(text: &str) {
+    let stderr = io::stderr();
+    let mut handle = stderr.lock();
+    match handle
+        .write_all(text.as_bytes())
+        .and_then(|()| handle.write_all(b"\n"))
+        .and_then(|()| handle.flush())
+    {
+        Ok(()) | Err(_) => {}
     }
 }
 
@@ -69,8 +122,30 @@ fn parse_bool(s: &str) -> Result<bool, String> {
     }
 }
 
-fn parse_flags(args: &[String], start: usize, settings: &mut Settings) -> Result<bool, String> {
-    let mut changed = false;
+#[derive(Default)]
+struct SettingsChanges {
+    require_goal: Option<bool>,
+    history_len: Option<u64>,
+}
+
+impl SettingsChanges {
+    fn changed(&self) -> bool {
+        self.require_goal.is_some() || self.history_len.is_some()
+    }
+
+    fn apply(&self, mut settings: Settings) -> Settings {
+        if let Some(require_goal) = self.require_goal {
+            settings.require_goal = require_goal;
+        }
+        if let Some(history_len) = self.history_len {
+            settings.history_len = history_len;
+        }
+        settings
+    }
+}
+
+fn parse_flags(args: &[String], start: usize) -> Result<SettingsChanges, String> {
+    let mut changes = SettingsChanges::default();
     let mut i = start;
     while i < args.len() {
         let Some(arg) = args.get(i) else {
@@ -81,32 +156,31 @@ fn parse_flags(args: &[String], start: usize, settings: &mut Settings) -> Result
                 let Some(val) = args.get(i.saturating_add(1)) else {
                     return Err("--require-goal: missing value".to_owned());
                 };
-                settings.require_goal = parse_bool(val)?;
-                changed = true;
+                changes.require_goal = Some(parse_bool(val)?);
                 i = i.saturating_add(2);
             }
             "--history-len" => {
                 let Some(val) = args.get(i.saturating_add(1)) else {
                     return Err("--history-len: missing value".to_owned());
                 };
-                settings.history_len = val
-                    .parse()
-                    .map_err(|e| format!("--history-len: invalid number: {val}: {e}"))?;
-                changed = true;
+                changes.history_len = Some(
+                    val.parse()
+                        .map_err(|e| format!("--history-len: invalid number: {val}: {e}"))?,
+                );
                 i = i.saturating_add(2);
             }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
-    Ok(changed)
+    Ok(changes)
 }
 
 fn cmd_create(args: &[String]) -> Result<String, String> {
     let Some(dir) = args.get(1) else {
         return Err("create: missing directory argument\n\n".to_owned() + USAGE);
     };
-    let mut settings = Settings::default();
-    let _changed = parse_flags(args, 2, &mut settings).map_err(|e| format!("create: {e}"))?;
+    let changes = parse_flags(args, 2).map_err(|e| format!("create: {e}"))?;
+    let settings = changes.apply(Settings::default());
     let disk = RealFs::new(dir).map_err(|e| format!("create: {e}"))?;
     let _db = Database::create(&disk, settings).map_err(|e| format!("create: {e}"))?;
     Ok(format!("Database created at {dir}"))
@@ -124,164 +198,172 @@ fn cmd_check(args: &[String]) -> Result<String, String> {
     }
     let disk = RealFs::new(dir).map_err(|e| format!("check: {e}"))?;
     let mut db = Database::open(&disk).map_err(|e| format!("check: {e}"))?;
-    db.check().map_err(|e| format!("check: {e}"))?;
-    Ok("OK".to_owned())
+    let problem = db.mark_problem();
+    match db.check() {
+        Ok(()) => Ok(with_mark_warning("OK".to_owned(), problem)),
+        Err(e) => Err(with_mark_warning(format!("check: {e}"), problem)),
+    }
 }
 
 fn cmd_settings(args: &[String]) -> Result<String, String> {
     let Some(dir) = args.first() else {
         return Err("settings: missing directory argument\n\n".to_owned() + USAGE);
     };
+    let changes = parse_flags(args, 2).map_err(|e| format!("settings: {e}"))?;
     let disk = RealFs::new(dir).map_err(|e| format!("settings: {e}"))?;
     let mut db = Database::open(&disk).map_err(|e| format!("settings: {e}"))?;
+    let problem = db.mark_problem();
     let current = db.superblock().settings;
-    let mut new_settings = current;
-    let changed = parse_flags(args, 2, &mut new_settings).map_err(|e| format!("settings: {e}"))?;
-    if changed {
-        db.set_settings(new_settings)
-            .map_err(|e| format!("settings: {e}"))?;
-        Ok(format!(
-            "Settings updated: require_goal={}, history_len={}",
-            new_settings.require_goal, new_settings.history_len
-        ))
+    if changes.changed() {
+        let new_settings = changes.apply(current);
+        match db.set_settings(new_settings) {
+            Ok(()) => Ok(with_mark_warning(
+                format!(
+                    "Settings updated: require_goal={}, history_len={}",
+                    new_settings.require_goal, new_settings.history_len
+                ),
+                problem,
+            )),
+            Err(e) => Err(with_mark_warning(format!("settings: {e}"), problem)),
+        }
     } else {
-        Ok(format!(
-            "Current settings: require_goal={}, history_len={}",
-            current.require_goal, current.history_len
+        Ok(with_mark_warning(
+            format!(
+                "Current settings: require_goal={}, history_len={}",
+                current.require_goal, current.history_len
+            ),
+            problem,
         ))
     }
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    clippy::collapsible_if,
-    reason = "JSON unescape: bounds are checked"
-)]
-fn unescape_json_key(raw: &str) -> String {
-    let chars: Vec<char> = raw.chars().collect();
-    let mut result = String::new();
-    let mut i = 0_usize;
-    while i < chars.len() {
-        if chars[i] == '\\' && i.saturating_add(1) < chars.len() {
-            let next = chars[i.saturating_add(1)];
-            match next {
-                '"' => {
-                    result.push('"');
-                    i = i.saturating_add(2);
-                }
-                '\\' => {
-                    result.push('\\');
-                    i = i.saturating_add(2);
-                }
-                '/' => {
-                    result.push('/');
-                    i = i.saturating_add(2);
-                }
-                'b' => {
-                    result.push('\u{0008}');
-                    i = i.saturating_add(2);
-                }
-                'f' => {
-                    result.push('\u{000C}');
-                    i = i.saturating_add(2);
-                }
-                'n' => {
-                    result.push('\n');
-                    i = i.saturating_add(2);
-                }
-                'r' => {
-                    result.push('\r');
-                    i = i.saturating_add(2);
-                }
-                't' => {
-                    result.push('\t');
-                    i = i.saturating_add(2);
-                }
-                'u' => {
-                    if i.saturating_add(5) < chars.len() {
-                        let hex: String = chars[i.saturating_add(2)..i.saturating_add(6)]
-                            .iter()
-                            .collect();
-                        if let Ok(code) = u32::from_str_radix(&hex, 16) {
-                            if let Some(c) = char::from_u32(code) {
-                                result.push(c);
-                                i = i.saturating_add(6);
-                                continue;
-                            }
-                        }
-                    }
-                    result.push(next);
-                    i = i.saturating_add(2);
-                }
-                _ => {
-                    result.push(next);
-                    i = i.saturating_add(2);
-                }
-            }
-        } else {
-            result.push(chars[i]);
-            i = i.saturating_add(1);
-        }
+fn mark_problem_code(problem: MarkProblem) -> String {
+    match problem {
+        MarkProblem::Missing => "missing".to_owned(),
+        MarkProblem::Damaged => "damaged".to_owned(),
+        MarkProblem::Unreadable(kind) => format!("unreadable: {kind:?}"),
     }
-    result
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    clippy::collapsible_if,
-    reason = "JSON scanner: bounds are checked in the loop"
-)]
-fn check_duplicate_keys(json_str: &str) -> Result<(), String> {
-    let chars: Vec<char> = json_str.chars().collect();
-    let mut stack: Vec<std::collections::HashSet<String>> = Vec::new();
-    let mut i = 0_usize;
-    while i < chars.len() {
-        let c = chars[i];
-        match c {
-            '"' => {
-                let start = i;
-                i = i.saturating_add(1);
-                while i < chars.len() {
-                    if chars[i] == '\\' {
-                        i = i.saturating_add(2);
-                        continue;
-                    }
-                    if chars[i] == '"' {
-                        break;
-                    }
-                    i = i.saturating_add(1);
-                }
-                if i >= chars.len() {
-                    return Err("Unterminated string".to_owned());
-                }
-                let raw_key: String = chars[start.saturating_add(1)..i].iter().collect();
-                let key = unescape_json_key(&raw_key);
-                i = i.saturating_add(1);
-                while i < chars.len() && chars[i].is_whitespace() {
-                    i = i.saturating_add(1);
-                }
-                if i < chars.len() && chars[i] == ':' {
-                    if let Some(top) = stack.last_mut() {
-                        if !top.insert(key.clone()) {
-                            return Err(format!("Duplicate key: {key:?}"));
-                        }
-                    }
-                }
-            }
-            '{' => {
-                stack.push(std::collections::HashSet::new());
-                i = i.saturating_add(1);
-            }
-            '}' => {
-                drop(stack.pop());
-                i = i.saturating_add(1);
-            }
-            _ => {
-                i = i.saturating_add(1);
-            }
+fn mark_problem_warning(problem: MarkProblem) -> String {
+    match problem {
+        MarkProblem::Missing => {
+            "warning: confirmation mark was missing; a new mark was written".to_owned()
+        }
+        MarkProblem::Damaged => {
+            "warning: confirmation mark was damaged; the mark was rewritten".to_owned()
+        }
+        MarkProblem::Unreadable(kind) => format!(
+            "warning: confirmation mark could not be read ({kind:?}); the mark was rewritten"
+        ),
+    }
+}
+
+fn with_mark_warning(output: String, problem: Option<MarkProblem>) -> String {
+    match problem {
+        Some(problem) => format!("{output}\n{}", mark_problem_warning(problem)),
+        None => output,
+    }
+}
+
+fn attach_mark_problem(mut response: Value, problem: Option<MarkProblem>) -> Value {
+    if let Some(problem) = problem
+        && let Some(obj) = response.as_object_mut()
+    {
+        drop(obj.insert(
+            "mark_problem".to_owned(),
+            Value::String(mark_problem_code(problem)),
+        ));
+    }
+    response
+}
+
+struct StrictValue(Value);
+
+impl<'de> Deserialize<'de> for StrictValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(StrictVisitor)
+    }
+}
+
+struct StrictVisitor;
+
+impl<'de> Visitor<'de> for StrictVisitor {
+    type Value = StrictValue;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON value without duplicate object keys")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<StrictValue, E> {
+        Ok(StrictValue(Value::Bool(value)))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<StrictValue, E> {
+        Ok(StrictValue(Value::Number(value.into())))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<StrictValue, E> {
+        Ok(StrictValue(Value::Number(value.into())))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<StrictValue, E>
+    where
+        E: de::Error,
+    {
+        match serde_json::Number::from_f64(value) {
+            Some(number) => Ok(StrictValue(Value::Number(number))),
+            None => Err(E::custom("non-finite number")),
         }
     }
-    Ok(())
+
+    fn visit_str<E>(self, value: &str) -> Result<StrictValue, E> {
+        Ok(StrictValue(Value::String(value.to_owned())))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<StrictValue, E> {
+        Ok(StrictValue(Value::String(value)))
+    }
+
+    fn visit_unit<E>(self) -> Result<StrictValue, E> {
+        Ok(StrictValue(Value::Null))
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<StrictValue, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let mut items = Vec::new();
+        while let Some(StrictValue(value)) = seq.next_element()? {
+            items.push(value);
+        }
+        Ok(StrictValue(Value::Array(items)))
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<StrictValue, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut object = serde_json::Map::new();
+        let mut seen = HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !seen.insert(key.clone()) {
+                return Err(de::Error::custom(format!("Duplicate key: {key:?}")));
+            }
+            let StrictValue(value) = map.next_value()?;
+            drop(object.insert(key, value));
+        }
+        Ok(StrictValue(Value::Object(object)))
+    }
+}
+
+fn parse_json_strict(text: &str) -> Result<Value, String> {
+    serde_json::from_str::<StrictValue>(text)
+        .map(|StrictValue(value)| value)
+        .map_err(|err| format!("Bad JSON: {err}"))
 }
 
 fn cmd_request(args: &[String]) -> Result<String, String> {
@@ -297,21 +379,13 @@ fn cmd_request(args: &[String]) -> Result<String, String> {
         };
         return Err(format!("unexpected argument: {extra}"));
     }
-    if let Err(dup_err) = check_duplicate_keys(request_str) {
-        return Err(json!({
-            "ok": false,
-            "error": "invalid_request",
-            "message": dup_err
-        })
-        .to_string());
-    }
-    let request: Value = match serde_json::from_str(request_str) {
+    let request: Value = match parse_json_strict(request_str) {
         Ok(v) => v,
-        Err(e) => {
+        Err(message) => {
             return Err(json!({
                 "ok": false,
                 "error": "invalid_request",
-                "message": format!("Bad JSON: {e}")
+                "message": message
             })
             .to_string());
         }
@@ -333,8 +407,13 @@ fn cmd_request(args: &[String]) -> Result<String, String> {
             return Err(db_error_response(&e).to_string());
         }
     };
-    let response = handle_request(&mut db, &request);
-    Ok(response.to_string())
+    let response = attach_mark_problem(handle_request(&mut db, &request), db.mark_problem());
+    let text = response.to_string();
+    if response.get("ok").and_then(Value::as_bool) == Some(true) {
+        Ok(text)
+    } else {
+        Err(text)
+    }
 }
 
 fn handle_request(db: &mut Database<crashdb::disk::RealFile>, request: &Value) -> Value {
@@ -437,21 +516,22 @@ fn handle_scan(
 
 fn collect_scan_items(iterator: crashdb::tree::Scan<'_, crashdb::disk::RealFile>) -> Value {
     let mut items: Vec<Value> = Vec::new();
+    let mut skipped = 0_u64;
     for item in iterator {
         match item {
             Ok((key, value)) => {
-                let Ok(key_str) = String::from_utf8(key) else {
-                    return error_response("not_text", "Stored key is not valid UTF-8");
-                };
-                let Ok(value_str) = String::from_utf8(value) else {
-                    return error_response("not_text", "Stored value is not valid UTF-8");
+                let (Ok(key_str), Ok(value_str)) =
+                    (String::from_utf8(key), String::from_utf8(value))
+                else {
+                    skipped = skipped.saturating_add(1);
+                    continue;
                 };
                 items.push(json!({"key": key_str, "value": value_str}));
             }
             Err(e) => return db_error_response(&e.into()),
         }
     }
-    json!({"ok": true, "items": items})
+    json!({"ok": true, "items": items, "skipped": skipped})
 }
 
 fn handle_history(
@@ -503,8 +583,14 @@ fn handle_write<'a>(
     let Some(changes) = obj.get("changes").and_then(Value::as_array) else {
         return error_response("invalid_request", "Write request must have a changes array");
     };
+    if changes.is_empty() {
+        return error_response(
+            "invalid_request",
+            "Write request must have at least one change",
+        );
+    }
     let mut tx = Transaction::new(goal);
-    let mut seen_keys: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
+    let mut seen_keys: HashSet<&'a str> = HashSet::new();
     for change in changes {
         match parse_change(change, &mut seen_keys, &mut tx) {
             Ok(()) => {}
@@ -519,7 +605,7 @@ fn handle_write<'a>(
 
 fn parse_change<'a>(
     change: &'a Value,
-    seen_keys: &mut std::collections::HashSet<&'a str>,
+    seen_keys: &mut HashSet<&'a str>,
     tx: &mut Transaction,
 ) -> Result<(), Value> {
     let Some(change_obj) = change.as_object() else {
@@ -599,11 +685,13 @@ fn parse_condition(
                 "if_absent must be a boolean",
             ));
         };
-        if b {
-            Ok(Some(Condition::Absent))
-        } else {
-            Ok(None)
+        if !b {
+            return Err(error_response(
+                "invalid_request",
+                "if_absent must be true when present",
+            ));
         }
+        Ok(Some(Condition::Absent))
     } else {
         Ok(None)
     }
@@ -672,40 +760,23 @@ fn db_error_response(err: &DbError) -> Value {
             key,
             expected,
             actual,
-        } => {
-            let expected_str = match expected.as_ref() {
-                Some(v) => match String::from_utf8(v.clone()) {
-                    Ok(s) => Value::String(s),
-                    Err(_) => {
-                        return error_response("not_text", "Expected value is not valid UTF-8");
-                    }
-                },
-                None => Value::Null,
-            };
-            let actual_str = match actual.as_ref() {
-                Some(v) => match String::from_utf8(v.clone()) {
-                    Ok(s) => Value::String(s),
-                    Err(_) => {
-                        return error_response("not_text", "Actual value is not valid UTF-8");
-                    }
-                },
-                None => Value::Null,
-            };
-            json!({
-                "ok": false,
-                "error": "condition_failed",
-                "key": String::from_utf8_lossy(key),
-                "expected": expected_str,
-                "actual": actual_str,
-                "message": message
-            })
-        }
+        } => json!({
+            "ok": false,
+            "error": "condition_failed",
+            "key": String::from_utf8_lossy(key),
+            "expected": condition_value(expected.as_deref()),
+            "actual": condition_value(actual.as_deref()),
+            "message": "The value has changed. Nothing was written."
+        }),
         DbError::ReservedKey { key } => json!({
             "ok": false,
             "error": "reserved_key",
             "key": String::from_utf8_lossy(key),
             "message": message
         }),
+        DbError::History(HistoryError::InvalidUtf8) => {
+            error_response("not_text", "Stored history goal is not valid UTF-8")
+        }
         DbError::ReadOnly => {
             json!({"ok": false, "error": "read_only", "message": message})
         }
@@ -713,6 +784,16 @@ fn db_error_response(err: &DbError) -> Value {
             json!({"ok": false, "error": "commit_unknown", "message": message})
         }
         _ => json!({"ok": false, "error": "storage_error", "message": message}),
+    }
+}
+
+fn condition_value(bytes: Option<&[u8]>) -> Value {
+    match bytes {
+        None => Value::Null,
+        Some(bytes) => match std::str::from_utf8(bytes) {
+            Ok(text) => Value::String(text.to_owned()),
+            Err(_) => json!({"not_text": true}),
+        },
     }
 }
 
@@ -726,51 +807,27 @@ fn format_iso8601(unix_secs: u64) -> String {
     let hours = rem / 3_600;
     let minutes = (rem % 3_600) / 60;
     let seconds = rem % 60;
-    let (year, month, day) = unix_days_to_ymd(days);
+    let (year, month, day) = civil_from_days(days);
     format!("{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}Z")
 }
 
-fn unix_days_to_ymd(days: u64) -> (u64, u64, u64) {
-    let mut remaining = days;
-    let mut year = 1970_u64;
-    loop {
-        let days_in_year = if is_leap_year(year) { 366 } else { 365 };
-        if remaining < days_in_year {
-            break;
-        }
-        remaining = remaining.saturating_sub(days_in_year);
-        year = year.saturating_add(1);
-    }
-    let days_in_months: [u64; 12] = if is_leap_year(year) {
-        [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-    } else {
-        [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-    };
-    let mut month = 1_u64;
-    for days_in_month in days_in_months {
-        if remaining < days_in_month {
-            break;
-        }
-        remaining = remaining.saturating_sub(days_in_month);
-        month = month.saturating_add(1);
-    }
-    let day = remaining.saturating_add(1);
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "days is at most u64::MAX / 86400, so every intermediate value fits in u64"
+)]
+fn civil_from_days(days: u64) -> (u64, u64, u64) {
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
     (year, month, day)
 }
 
-fn is_leap_year(year: u64) -> bool {
-    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
-}
-
 #[cfg(test)]
-mod tests {
-    use super::version_line;
-
-    #[test]
-    fn lists_program_name_and_version() {
-        assert_eq!(
-            version_line(),
-            format!("crashdb {}", env!("CARGO_PKG_VERSION"))
-        );
-    }
-}
+mod tests;

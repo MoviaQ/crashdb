@@ -1,22 +1,81 @@
-use std::process::Command;
+use std::ffi::OsString;
+use std::io::{Seek, Write};
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use crashdb::db::{Database, Transaction};
+use crashdb::disk::RealFs;
+use crashdb::format::Settings;
+use crashdb::history::NOT_FOUND_MESSAGE;
+use crashdb::mark::{MARK_FILE, SLOT_OFFSETS};
+use serde_json::{Value, json};
 
 fn cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_crashdb-cli"))
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "test helper: temp dir creation must succeed"
-)]
-fn temp_dir(name: &str) -> std::path::PathBuf {
+#[expect(clippy::unwrap_used, reason = "test helper: temp dir setup")]
+fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("crashdb-cli-test-{name}-{}", std::process::id()));
     drop(std::fs::remove_dir_all(&dir));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-fn cleanup(dir: &std::path::Path) {
+#[expect(clippy::unwrap_used, reason = "test helper: database setup")]
+fn create_cli_db(name: &str) -> PathBuf {
+    let dir = temp_dir(name);
+    let output = cli().arg("create").arg(&dir).output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "create failed: {text}");
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    dir
+}
+
+fn cleanup(dir: &Path) {
     drop(std::fs::remove_dir_all(dir));
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "test helper: run the CLI and parse JSON"
+)]
+fn run_json(dir: &Path, request: &str) -> (Output, Value) {
+    let output = cli().arg(dir).arg(request).output().unwrap();
+    assert_eq!(
+        output.stderr,
+        Vec::<u8>::new(),
+        "stderr was not empty: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout.clone()).unwrap();
+    let value: Value = serde_json::from_str(&stdout).unwrap();
+    (output, value)
+}
+
+fn ok_json(dir: &Path, request: &str) -> Value {
+    let (output, value) = run_json(dir, request);
+    assert!(output.status.success(), "request failed: {value}");
+    assert_eq!(value.get("ok"), Some(&Value::Bool(true)));
+    value
+}
+
+fn err_json(dir: &Path, request: &str, code: &str) -> Value {
+    let (output, value) = run_json(dir, request);
+    assert_eq!(output.status.code(), Some(1), "wrong exit code: {value}");
+    assert_eq!(value.get("ok"), Some(&Value::Bool(false)));
+    assert_eq!(value.get("error").and_then(Value::as_str), Some(code));
+    value
+}
+
+fn write_tx(dir: &Path, goal: &str, key: &str, value: &str) -> Value {
+    let request = json!({
+        "goal": goal,
+        "changes": [{"put": key, "value": value}]
+    })
+    .to_string();
+    ok_json(dir, &request)
 }
 
 #[test]
@@ -24,6 +83,7 @@ fn prints_version_and_exits_successfully() {
     let output = cli().arg("--version").output().unwrap();
 
     assert!(output.status.success());
+    assert_eq!(output.stderr, Vec::<u8>::new());
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         format!("crashdb {}\n", env!("CARGO_PKG_VERSION"))
@@ -36,9 +96,11 @@ fn create_makes_a_database() {
     let output = cli().arg("create").arg(&dir).output().unwrap();
 
     assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("Database created at"));
-
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("Database created at {}\n", dir.display())
+    );
     assert!(dir.join("data.db").exists());
     assert!(dir.join("data.wal").exists());
     assert!(dir.join("data.mark").exists());
@@ -47,8 +109,26 @@ fn create_makes_a_database() {
 }
 
 #[test]
-fn create_with_settings() {
-    let dir = temp_dir("create-settings");
+fn create_fails_on_missing_directory_and_existing_database() {
+    let missing = temp_dir("create-missing").join("absent");
+    let output = cli().arg("create").arg(&missing).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.starts_with("create: "), "{stdout}");
+
+    let dir = create_cli_db("create-existing");
+    let output = cli().arg("create").arg(&dir).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.starts_with("create: "), "{stdout}");
+    assert!(stdout.contains("already exists"), "{stdout}");
+
+    cleanup(&dir);
+}
+
+#[test]
+fn create_with_settings_and_settings_commands() {
+    let dir = temp_dir("settings");
     let output = cli()
         .arg("create")
         .arg(&dir)
@@ -58,402 +138,731 @@ fn create_with_settings() {
         .arg("500")
         .output()
         .unwrap();
-
     assert!(output.status.success());
 
     let output = cli().arg(&dir).arg("settings").output().unwrap();
     assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("require_goal=false"));
-    assert!(stdout.contains("history_len=500"));
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Current settings: require_goal=false, history_len=500\n"
+    );
+
+    let output = cli()
+        .arg(&dir)
+        .arg("settings")
+        .arg("--require-goal")
+        .arg("true")
+        .arg("--history-len")
+        .arg("1000")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Settings updated: require_goal=true, history_len=1000\n"
+    );
+
+    let output = cli().arg(&dir).arg("settings").output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Current settings: require_goal=true, history_len=1000\n"
+    );
 
     cleanup(&dir);
 }
 
 #[test]
-fn write_and_read() {
-    let dir = temp_dir("write-read");
+fn usage_and_argument_errors_exit_one() {
+    let dir = create_cli_db("usage");
+    let cases: Vec<Vec<&str>> = vec![
+        vec![],
+        vec!["create"],
+        vec!["create", dir.to_str().unwrap(), "--unknown"],
+        vec!["create", dir.to_str().unwrap(), "--require-goal", "maybe"],
+        vec!["create", dir.to_str().unwrap(), "--history-len", "many"],
+        vec!["create", dir.to_str().unwrap(), "--require-goal"],
+        vec![dir.to_str().unwrap()],
+        vec![dir.to_str().unwrap(), r#"{"get":"k"}"#, "extra"],
+        vec![dir.to_str().unwrap(), "check", "extra"],
+        vec!["check"],
+        vec!["settings"],
+        vec![dir.to_str().unwrap(), "settings", "--history-len", "x"],
+        vec![dir.to_str().unwrap(), "settings", "--nope"],
+    ];
+    for args in cases {
+        let output = cli().args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "args: {args:?}");
+        assert!(!output.stdout.is_empty(), "args: {args:?}");
+    }
+    cleanup(&dir);
+}
 
-    let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
+#[test]
+fn non_utf8_argument_is_rejected_without_panicking() {
+    let bad = OsString::from_vec(vec![b'd', b'b', 0xff]);
+    let output = cli().arg(bad).arg(r#"{"get":"k"}"#).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "argument is not valid UTF-8\n"
+    );
+}
 
-    let output = cli()
-        .arg(&dir)
-        .arg(r#"{"goal": "test goal", "changes": [{"put": "key1", "value": "value1"}]}"#)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("\"ok\":true"));
-    assert!(stdout.contains("\"tx\":1"));
+#[test]
+fn write_read_delete_and_tx_numbers() {
+    let dir = create_cli_db("write-read");
 
-    let output = cli().arg(&dir).arg(r#"{"get": "key1"}"#).output().unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("\"ok\":true"));
-    assert!(stdout.contains("\"value\":\"value1\""));
+    assert_eq!(
+        write_tx(&dir, "test goal", "key1", "value1"),
+        json!({"ok": true, "tx": 1})
+    );
+    assert_eq!(
+        ok_json(&dir, r#"{"get": "key1"}"#),
+        json!({"ok": true, "value": "value1"})
+    );
+    assert_eq!(
+        ok_json(&dir, r#"{"get": "missing"}"#),
+        json!({"ok": true, "value": null})
+    );
+    assert_eq!(
+        write_tx(&dir, "second", "key2", "value2"),
+        json!({"ok": true, "tx": 2})
+    );
+    assert_eq!(
+        ok_json(&dir, r#"{"get": "key2"}"#),
+        json!({"ok": true, "value": "value2"})
+    );
+    assert_eq!(
+        ok_json(
+            &dir,
+            r#"{"goal": "delete", "changes": [{"delete": "key1"}]}"#
+        ),
+        json!({"ok": true, "tx": 3})
+    );
+    assert_eq!(
+        ok_json(&dir, r#"{"get": "key1"}"#),
+        json!({"ok": true, "value": null})
+    );
+
+    let error = err_json(
+        &dir,
+        r#"{"changes": [{"put": "key", "value": "value"}]}"#,
+        "goal_required",
+    );
+    assert_eq!(
+        error,
+        json!({
+            "ok": false,
+            "error": "goal_required",
+            "message": "this database requires a goal. Nothing was written."
+        })
+    );
 
     cleanup(&dir);
 }
 
 #[test]
-fn write_with_condition() {
-    let dir = temp_dir("condition");
+fn conditions_reported_and_enforced() {
+    let dir = create_cli_db("conditions");
+    drop(write_tx(&dir, "initial", "key", "100"));
 
-    let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
-
-    let output = cli()
-        .arg(&dir)
-        .arg(r#"{"goal": "initial", "changes": [{"put": "key", "value": "100"}]}"#)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-
-    let output = cli()
-        .arg(&dir)
-        .arg(
+    assert_eq!(
+        ok_json(
+            &dir,
             r#"{"goal": "update", "changes": [{"put": "key", "value": "200", "if_value": "100"}]}"#,
-        )
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("\"ok\":true"));
+        ),
+        json!({"ok": true, "tx": 2})
+    );
+    assert_eq!(
+        ok_json(&dir, r#"{"get": "key"}"#),
+        json!({"ok": true, "value": "200"})
+    );
 
-    let output = cli()
-        .arg(&dir)
-        .arg(
-            r#"{"goal": "update2", "changes": [{"put": "key", "value": "300", "if_value": "100"}]}"#,
-        )
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("\"ok\":false"));
-    assert!(stdout.contains("\"error\":\"condition_failed\""));
+    let failed = err_json(
+        &dir,
+        r#"{"goal": "update2", "changes": [{"put": "key", "value": "300", "if_value": "100"}]}"#,
+        "condition_failed",
+    );
+    assert_eq!(
+        failed,
+        json!({
+            "ok": false,
+            "error": "condition_failed",
+            "key": "key",
+            "expected": "100",
+            "actual": "200",
+            "message": "The value has changed. Nothing was written."
+        })
+    );
 
-    cleanup(&dir);
-}
-
-#[test]
-fn delete_key() {
-    let dir = temp_dir("delete");
-
-    let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
-
-    let output = cli()
-        .arg(&dir)
-        .arg(r#"{"goal": "test", "changes": [{"put": "key", "value": "value"}]}"#)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-
-    let output = cli()
-        .arg(&dir)
-        .arg(r#"{"goal": "delete", "changes": [{"delete": "key"}]}"#)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("\"ok\":true"));
-
-    let output = cli().arg(&dir).arg(r#"{"get": "key"}"#).output().unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("\"value\":null"));
-
-    cleanup(&dir);
-}
-
-#[test]
-fn scan_range() {
-    let dir = temp_dir("scan");
-
-    let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
-
-    let output = cli()
-        .arg(&dir)
-        .arg(r#"{"goal": "test", "changes": [{"put": "a/1", "value": "1"}, {"put": "a/2", "value": "2"}, {"put": "b/1", "value": "3"}]}"#)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-
-    let output = cli()
-        .arg(&dir)
-        .arg(r#"{"scan": {"from": "a/", "to": "b"}}"#)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("\"ok\":true"));
-    assert!(stdout.contains("a/1"));
-    assert!(stdout.contains("a/2"));
-    assert!(!stdout.contains("b/1"));
+    assert_eq!(
+        ok_json(
+            &dir,
+            r#"{"goal": "only new", "changes": [{"put": "new", "value": "v", "if_absent": true}]}"#,
+        ),
+        json!({"ok": true, "tx": 3})
+    );
+    let failed = err_json(
+        &dir,
+        r#"{"goal": "only new again", "changes": [{"put": "new", "value": "w", "if_absent": true}]}"#,
+        "condition_failed",
+    );
+    assert_eq!(
+        failed,
+        json!({
+            "ok": false,
+            "error": "condition_failed",
+            "key": "new",
+            "expected": null,
+            "actual": "v",
+            "message": "The value has changed. Nothing was written."
+        })
+    );
 
     cleanup(&dir);
 }
 
 #[test]
-fn history_query() {
-    let dir = temp_dir("history");
+fn delete_conditions_and_if_absent_validation() {
+    let dir = create_cli_db("conditions-delete");
+    drop(write_tx(&dir, "initial", "key", "200"));
+    drop(ok_json(
+        &dir,
+        r#"{"goal": "new", "changes": [{"put": "new", "value": "v"}]}"#,
+    ));
+    assert_eq!(
+        ok_json(
+            &dir,
+            r#"{"goal": "delete guarded", "changes": [{"delete": "key", "if_value": "200"}]}"#,
+        ),
+        json!({"ok": true, "tx": 3})
+    );
+    let failed = err_json(
+        &dir,
+        r#"{"goal": "delete guarded", "changes": [{"delete": "key", "if_value": "200"}]}"#,
+        "condition_failed",
+    );
+    assert_eq!(
+        failed,
+        json!({
+            "ok": false,
+            "error": "condition_failed",
+            "key": "key",
+            "expected": "200",
+            "actual": null,
+            "message": "The value has changed. Nothing was written."
+        })
+    );
 
-    let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
-
-    let output = cli()
-        .arg(&dir)
-        .arg(r#"{"goal": "my goal", "changes": [{"put": "key", "value": "value"}]}"#)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-
-    let output = cli()
-        .arg(&dir)
-        .arg(r#"{"history": "key"}"#)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("\"ok\":true"));
-    assert!(stdout.contains("\"found\":true"));
-    assert!(stdout.contains("my goal"));
+    let rejected = err_json(
+        &dir,
+        r#"{"goal": "typo", "changes": [{"put": "new", "value": "written", "if_absent": false}]}"#,
+        "invalid_request",
+    );
+    assert_eq!(
+        rejected,
+        json!({
+            "ok": false,
+            "error": "invalid_request",
+            "message": "if_absent must be true when present"
+        })
+    );
+    assert_eq!(
+        ok_json(&dir, r#"{"get": "new"}"#),
+        json!({"ok": true, "value": "v"})
+    );
+    let rejected = err_json(
+        &dir,
+        r#"{"goal": "bad type", "changes": [{"put": "new", "value": "written", "if_absent": "true"}]}"#,
+        "invalid_request",
+    );
+    assert_eq!(rejected["message"], json!("if_absent must be a boolean"));
+    drop(err_json(
+        &dir,
+        r#"{"goal": "both", "changes": [{"put": "new", "value": "written", "if_value": "v", "if_absent": true}]}"#,
+        "invalid_request",
+    ));
 
     cleanup(&dir);
 }
 
 #[test]
-fn check_database() {
-    let dir = temp_dir("check");
-
-    let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
-
-    let output = cli().arg(&dir).arg("check").output().unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("OK"));
-
+fn write_request_validation_errors() {
+    let dir = create_cli_db("write-validation");
+    let cases: Vec<(&str, &str)> = vec![
+        (
+            r#"{"goal":"g","changes":[]}"#,
+            "Write request must have at least one change",
+        ),
+        (r#"{"goal":"g"}"#, "Write request must have a changes array"),
+        (
+            r#"{"goal":"g","changes":{}}"#,
+            "Write request must have a changes array",
+        ),
+        (
+            r#"{"goal":"g","changes":[{"put":"k","value":"v","if_vaule":"x"}]}"#,
+            "Unknown field",
+        ),
+        (
+            r#"{"goal":"g","changes":[{"delete":"k","value":"v"}]}"#,
+            "delete: value field is not allowed",
+        ),
+        (
+            r#"{"goal":"g","changes":[{"put":"k"}]}"#,
+            "put: missing value field",
+        ),
+        (
+            r#"{"goal":"g","changes":[{"put":"k","value":5}]}"#,
+            "put: value must be a string",
+        ),
+        (
+            r#"{"goal":"g","changes":[{"put":"k","delete":"k"}]}"#,
+            "exactly one of: put or delete",
+        ),
+        (
+            r#"{"goal":"g","changes":[{"value":"v"}]}"#,
+            "exactly one of: put or delete",
+        ),
+        (
+            r#"{"goal":"g","changes":[{"put":"k","value":"v"},{"delete":"k"}]}"#,
+            "appears more than once",
+        ),
+        (
+            r#"{"goal":"g","changes":["x"]}"#,
+            "Each change must be an object",
+        ),
+        (
+            r#"{"goal":"g","changes":[{"put":5,"value":"v"}]}"#,
+            "Change key must be a string",
+        ),
+        (
+            r#"{"goal":5,"changes":[{"put":"k","value":"v"}]}"#,
+            "goal must be a string",
+        ),
+        (r#"{"get":5}"#, "get: key must be a string"),
+        (r#"{"scan":5}"#, "scan: expected an object"),
+        (r#"{"scan":{"from":5}}"#, "scan.from must be a string"),
+        (r#"{"scan":{"to":5}}"#, "scan.to must be a string"),
+        (r#"{"scan":{"from":"a","nope":1}}"#, "Unknown field"),
+        (r#"{"history":5}"#, "history: key must be a string"),
+        (r#"{"nope":1}"#, "Unknown request type"),
+        (r"[1,2]", "Request must be a JSON object"),
+        (r#"{"get":"a","nope":1}"#, "Unknown field"),
+        (
+            r#"{"goal":"g","changes":[{"put":"k","value":"v","delete":"k2"}]}"#,
+            "exactly one of: put or delete",
+        ),
+    ];
+    for (request, expected) in cases {
+        let value = err_json(&dir, request, "invalid_request");
+        let message = value["message"].as_str().unwrap();
+        assert!(
+            message.contains(expected),
+            "request {request}: {message:?} does not contain {expected:?}"
+        );
+    }
+    assert_eq!(
+        write_tx(&dir, "first valid", "k", "v"),
+        json!({"ok": true, "tx": 1})
+    );
     cleanup(&dir);
 }
 
 #[test]
-fn settings_get_and_set() {
-    let dir = temp_dir("settings");
+fn duplicate_and_escaped_keys_are_handled_by_json_rules() {
+    let dir = create_cli_db("duplicates");
+    for request in [
+        r#"{"get":"k","get":"nope"}"#,
+        r#"{"get":"k","\u0067et":"nope"}"#,
+        r#"{"goal":"g","changes":[{"put":"k","value":"a","value":"b"}]}"#,
+        r#"{"😀":1,"\uD83D\uDE00":2}"#,
+    ] {
+        let value = err_json(&dir, request, "invalid_request");
+        let message = value["message"].as_str().unwrap();
+        assert!(message.contains("Duplicate key"), "{request}: {message}");
+    }
+    let value = err_json(
+        &dir,
+        r#"{"get":"k","uD83DuDE00":1,"\uD83D\uDE00":2}"#,
+        "invalid_request",
+    );
+    let message = value["message"].as_str().unwrap();
+    assert!(message.contains("Unknown field"), "{message}");
+    assert!(!message.contains("Duplicate key"), "{message}");
 
-    let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
+    let value = err_json(&dir, "{not json", "invalid_request");
+    assert!(value["message"].as_str().unwrap().starts_with("Bad JSON:"));
+    cleanup(&dir);
+}
 
-    let output = cli().arg(&dir).arg("settings").output().unwrap();
+#[test]
+fn limits_and_reserved_keys_are_reported() {
+    let dir = create_cli_db("limits");
+    let long_key = "k".repeat(129);
+    let request = json!({
+        "goal": "g",
+        "changes": [{"put": long_key, "value": "v"}]
+    })
+    .to_string();
+    let error = err_json(&dir, &request, "limit_exceeded");
+    assert_eq!(
+        error,
+        json!({
+            "ok": false,
+            "error": "limit_exceeded",
+            "message": "key has 129 bytes, the limit is 128 (1 over). Nothing was written."
+        })
+    );
+
+    let long_value = "v".repeat(1025);
+    let request = json!({
+        "goal": "g",
+        "changes": [{"put": "k", "value": long_value}]
+    })
+    .to_string();
+    let error = err_json(&dir, &request, "limit_exceeded");
+    assert_eq!(
+        error["message"],
+        json!("value has 1025 bytes, the limit is 1024 (1 over). Nothing was written.")
+    );
+
+    let changes: Vec<Value> = (0..1001)
+        .map(|i| json!({"put": format!("k{i}"), "value": "v"}))
+        .collect();
+    let request = json!({"goal": "g", "changes": changes}).to_string();
+    let error = err_json(&dir, &request, "limit_exceeded");
+    assert_eq!(
+        error["message"],
+        json!("transaction has 1001 changes, the limit is 1000 (1 over). Nothing was written.")
+    );
+
+    let error = err_json(
+        &dir,
+        r#"{"goal":"test","changes":[{"put":"_history/foo","value":"bar"}]}"#,
+        "reserved_key",
+    );
+    assert_eq!(
+        error,
+        json!({
+            "ok": false,
+            "error": "reserved_key",
+            "key": "_history/foo",
+            "message": "key \"_history/foo\" is under _history/; history is written only by the database. Nothing was written."
+        })
+    );
+    cleanup(&dir);
+}
+
+#[test]
+fn scan_range_is_exact_and_excludes_to() {
+    let dir = create_cli_db("scan");
+    let output = cli()
+        .arg(&dir)
+        .arg("settings")
+        .arg("--require-goal")
+        .arg("false")
+        .output()
+        .unwrap();
     assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("require_goal=true"));
-    assert!(stdout.contains("history_len=100000"));
+    drop(ok_json(
+        &dir,
+        r#"{"changes": [{"put": "a/1", "value": "1"}, {"put": "a/2", "value": "2"}, {"put": "b/1", "value": "3"}]}"#,
+    ));
+
+    assert_eq!(
+        ok_json(&dir, r#"{"scan": {"from": "a/", "to": "b"}}"#),
+        json!({
+            "ok": true,
+            "items": [
+                {"key": "a/1", "value": "1"},
+                {"key": "a/2", "value": "2"}
+            ],
+            "skipped": 0
+        })
+    );
+    assert_eq!(
+        ok_json(&dir, r#"{"scan": {"from": "a/2", "to": "b/1"}}"#),
+        json!({
+            "ok": true,
+            "items": [{"key": "a/2", "value": "2"}],
+            "skipped": 0
+        })
+    );
+    assert_eq!(
+        ok_json(&dir, r#"{"scan": {}}"#),
+        json!({
+            "ok": true,
+            "items": [
+                {"key": "_history/00000000000000000001/0001", "value": "a/1"},
+                {"key": "_history/00000000000000000001/0002", "value": "a/2"},
+                {"key": "_history/00000000000000000001/0003", "value": "b/1"},
+                {"key": "a/1", "value": "1"},
+                {"key": "a/2", "value": "2"},
+                {"key": "b/1", "value": "3"}
+            ],
+            "skipped": 0
+        })
+    );
+    cleanup(&dir);
+}
+
+#[test]
+fn scan_skips_binary_entries_and_conditions_keep_fields() {
+    let dir = temp_dir("scan-binary");
+    let disk = RealFs::new(&dir).unwrap();
+    let settings = Settings {
+        require_goal: false,
+        ..Settings::default()
+    };
+    let mut db = Database::create(&disk, settings).unwrap();
+    let mut tx = Transaction::new("");
+    tx.put(vec![b'b', 0xff], b"text".to_vec());
+    tx.put(b"bin".to_vec(), vec![0xff, 0xfe]);
+    assert_eq!(db.commit(&tx).unwrap(), 1);
+    drop(db);
+
+    assert_eq!(
+        ok_json(&dir, r#"{"scan": {}}"#),
+        json!({
+            "ok": true,
+            "items": [
+                {"key": "_history/00000000000000000001/0002", "value": "bin"}
+            ],
+            "skipped": 3
+        })
+    );
+    let error = err_json(&dir, r#"{"get": "bin"}"#, "not_text");
+    assert_eq!(
+        error,
+        json!({
+            "ok": false,
+            "error": "not_text",
+            "message": "Stored value is not valid UTF-8"
+        })
+    );
+    let error = err_json(
+        &dir,
+        r#"{"goal":"g","changes":[{"put":"bin","value":"new","if_value":"text"}]}"#,
+        "condition_failed",
+    );
+    assert_eq!(
+        error,
+        json!({
+            "ok": false,
+            "error": "condition_failed",
+            "key": "bin",
+            "expected": "text",
+            "actual": {"not_text": true},
+            "message": "The value has changed. Nothing was written."
+        })
+    );
+    cleanup(&dir);
+}
+
+#[test]
+fn history_reports_found_not_found_and_time() {
+    let dir = create_cli_db("history");
+    drop(write_tx(&dir, "my goal", "key", "value"));
+
+    let found = ok_json(&dir, r#"{"history": "key"}"#);
+    assert_eq!(found["ok"], json!(true));
+    assert_eq!(found["found"], json!(true));
+    assert_eq!(found["tx"], json!(1));
+    assert_eq!(found["goal_declared_by_agent"], json!("my goal"));
+    let time = found["time"].as_str().unwrap();
+    assert_eq!(time.len(), 20, "{time}");
+    assert_eq!(time.as_bytes()[4], b'-');
+    assert_eq!(time.as_bytes()[7], b'-');
+    assert_eq!(time.as_bytes()[10], b'T');
+    assert_eq!(time.as_bytes()[13], b':');
+    assert_eq!(time.as_bytes()[16], b':');
+    assert_eq!(time.as_bytes()[19], b'Z');
+    assert!(time.as_bytes()[..4].iter().all(u8::is_ascii_digit));
+
+    assert_eq!(
+        ok_json(&dir, r#"{"history": "missing"}"#),
+        json!({
+            "ok": true,
+            "found": false,
+            "message": NOT_FOUND_MESSAGE
+        })
+    );
 
     let output = cli()
         .arg(&dir)
         .arg("settings")
         .arg("--require-goal")
         .arg("false")
-        .arg("--history-len")
-        .arg("1000")
         .output()
         .unwrap();
     assert!(output.status.success());
+    drop(ok_json(
+        &dir,
+        r#"{"goal":"","changes":[{"put":"nogoal","value":"v"}]}"#,
+    ));
+    assert_eq!(
+        ok_json(&dir, r#"{"history": "nogoal"}"#),
+        json!({
+            "ok": true,
+            "found": false,
+            "message": NOT_FOUND_MESSAGE
+        })
+    );
+    cleanup(&dir);
+}
+
+#[test]
+fn check_reports_ok_and_corrupt_database_errors() {
+    let dir = create_cli_db("check");
+    let output = cli().arg(&dir).arg("check").output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "OK\n");
+
+    let data = dir.join("data.db");
+    let mut file = std::fs::OpenOptions::new().write(true).open(&data).unwrap();
+    file.write_all(&vec![0_u8; 8192]).unwrap();
+    drop(file);
+
+    let output = cli().arg(&dir).arg("check").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("Settings updated"));
+    assert!(stdout.starts_with("check: "), "{stdout}");
+
+    let error = err_json(&dir, r#"{"get": "k"}"#, "storage_error");
+    assert_eq!(error["ok"], json!(false));
+    cleanup(&dir);
+}
+
+#[test]
+fn missing_mark_is_reported_and_repaired() {
+    let dir = create_cli_db("mark-missing");
+    std::fs::remove_file(dir.join(MARK_FILE)).unwrap();
+
+    assert_eq!(
+        ok_json(&dir, r#"{"get": "k"}"#),
+        json!({"ok": true, "value": null, "mark_problem": "missing"})
+    );
+    assert_eq!(
+        ok_json(&dir, r#"{"get": "k"}"#),
+        json!({"ok": true, "value": null})
+    );
+
+    std::fs::remove_file(dir.join(MARK_FILE)).unwrap();
+    let output = cli().arg(&dir).arg("check").output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "OK\nwarning: confirmation mark was missing; a new mark was written\n"
+    );
+
+    std::fs::remove_file(dir.join(MARK_FILE)).unwrap();
+    let output = cli().arg(&dir).arg("settings").output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Current settings: require_goal=true, history_len=100000\nwarning: confirmation mark was missing; a new mark was written\n"
+    );
+    cleanup(&dir);
+}
+
+#[test]
+fn invalid_settings_flags_do_not_open_or_repair_the_database() {
+    let dir = create_cli_db("settings-invalid-mark");
+    drop(write_tx(&dir, "g", "a", "1"));
+    std::fs::remove_file(dir.join(MARK_FILE)).unwrap();
+
+    let output = cli()
+        .arg(&dir)
+        .arg("settings")
+        .arg("--bogus")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "settings: unknown argument: --bogus\n"
+    );
+    assert!(!dir.join(MARK_FILE).exists());
 
     let output = cli().arg(&dir).arg("settings").output().unwrap();
     assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("require_goal=false"));
-    assert!(stdout.contains("history_len=1000"));
-
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Current settings: require_goal=true, history_len=100000\nwarning: confirmation mark was missing; a new mark was written\n"
+    );
     cleanup(&dir);
 }
 
 #[test]
-fn goal_required_error() {
-    let dir = temp_dir("goal-required");
-
-    let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
-
-    let output = cli()
-        .arg(&dir)
-        .arg(r#"{"changes": [{"put": "key", "value": "value"}]}"#)
-        .output()
+fn damaged_mark_slot_is_reported() {
+    let dir = create_cli_db("mark-damaged");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join(MARK_FILE))
         .unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("\"ok\":false"));
-    assert!(stdout.contains("\"error\":\"goal_required\""));
+    file.write_all(&[0_u8; 20]).unwrap();
+    drop(file);
 
+    assert_eq!(
+        ok_json(&dir, r#"{"get": "k"}"#),
+        json!({"ok": true, "value": null, "mark_problem": "damaged"})
+    );
+    assert!(SLOT_OFFSETS[1] > SLOT_OFFSETS[0]);
+    assert_eq!(
+        ok_json(&dir, r#"{"get": "k"}"#),
+        json!({"ok": true, "value": null})
+    );
+
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join(MARK_FILE))
+        .unwrap();
+    let _position = file
+        .seek(std::io::SeekFrom::Start(SLOT_OFFSETS[1]))
+        .unwrap();
+    file.write_all(&[0_u8; 20]).unwrap();
+    drop(file);
+    let output = cli().arg(&dir).arg("check").output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "OK\nwarning: confirmation mark was damaged; the mark was rewritten\n"
+    );
     cleanup(&dir);
 }
 
 #[test]
-fn reserved_key_error() {
-    let dir = temp_dir("reserved-key");
+fn broken_stdout_pipe_exits_quietly() {
+    let dir = temp_dir("broken-pipe");
+    let disk = RealFs::new(&dir).unwrap();
+    let settings = Settings {
+        require_goal: false,
+        ..Settings::default()
+    };
+    let mut db = Database::create(&disk, settings).unwrap();
+    let mut tx = Transaction::new("");
+    for i in 0..1000 {
+        tx.put(
+            format!("key-{i:04}").into_bytes(),
+            "x".repeat(500).into_bytes(),
+        );
+    }
+    let _tx = db.commit(&tx).unwrap();
+    drop(db);
 
-    let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
-
-    let output = cli()
+    let mut child = cli()
         .arg(&dir)
-        .arg(r#"{"goal": "test", "changes": [{"put": "_history/foo", "value": "bar"}]}"#)
-        .output()
+        .arg(r#"{"scan": {}}"#)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("\"ok\":false"));
-    assert!(stdout.contains("\"error\":\"reserved_key\""));
-
-    cleanup(&dir);
-}
-
-#[test]
-fn invalid_json_error() {
-    let dir = temp_dir("invalid-json");
-
-    let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
-
-    let output = cli().arg(&dir).arg("not json").output().unwrap();
-    assert!(!output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("invalid_request"));
-    assert!(stdout.contains("Bad JSON"));
-
-    cleanup(&dir);
-}
-
-#[test]
-fn unknown_field_rejected() {
-    let dir = temp_dir("unknown-field");
-
-    let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
-
-    let output = cli()
-        .arg(&dir)
-        .arg(r#"{"goal":"g","changes":[{"put":"k","value":"v","if_vaule":"wrong"}]}"#)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("invalid_request"));
-    assert!(stdout.contains("Unknown field"));
-
-    cleanup(&dir);
-}
-
-#[test]
-fn wrong_type_rejected() {
-    let dir = temp_dir("wrong-type");
-
-    let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
-
-    let output = cli()
-        .arg(&dir)
-        .arg(r#"{"scan":{"from":"a","to":5}}"#)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("invalid_request"));
-    assert!(stdout.contains("scan.to must be a string"));
-
-    cleanup(&dir);
-}
-
-#[test]
-fn delete_with_value_rejected() {
-    let dir = temp_dir("delete-value");
-
-    let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
-
-    let output = cli()
-        .arg(&dir)
-        .arg(r#"{"goal":"g","changes":[{"delete":"k","value":"ignored"}]}"#)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("invalid_request"));
-    assert!(stdout.contains("value field is not allowed"));
-
-    cleanup(&dir);
-}
-
-#[test]
-fn history_time_is_iso8601() {
-    let dir = temp_dir("history-time");
-
-    let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
-
-    let output = cli()
-        .arg(&dir)
-        .arg(r#"{"goal":"test","changes":[{"put":"key","value":"value"}]}"#)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-
-    let output = cli()
-        .arg(&dir)
-        .arg(r#"{"history":"key"}"#)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("\"found\":true"));
-    assert!(stdout.contains('T'));
-    assert!(stdout.contains('Z'));
-
-    cleanup(&dir);
-}
-
-#[test]
-fn duplicate_keys_rejected() {
-    let dir = temp_dir("duplicate-keys");
-
-    let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
-
-    let output = cli()
-        .arg(&dir)
-        .arg(r#"{"get":"k","get":"nope"}"#)
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("invalid_request"));
-    assert!(stdout.contains("Duplicate key"));
-
-    cleanup(&dir);
-}
-
-#[test]
-fn escaped_duplicate_keys_rejected() {
-    let dir = temp_dir("escaped-duplicate-keys");
-
-    let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
-
-    let output = cli()
-        .arg(&dir)
-        .arg(r#"{"get":"k","\u0067et":"nope"}"#)
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("invalid_request"));
-    assert!(stdout.contains("Duplicate key"));
-
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{:?}", output.status.code());
+    assert_eq!(output.stderr, Vec::<u8>::new());
     cleanup(&dir);
 }

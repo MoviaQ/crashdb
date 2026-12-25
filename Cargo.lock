@@ -11,6 +11,7 @@ name = "crashdb-cli"
 version = "0.1.0"
 dependencies = [
  "crashdb",
+ "serde",
  "serde_json",
 ]
 
