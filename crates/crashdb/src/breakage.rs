@@ -34,3 +34,31 @@ pub fn disarm(value: Breakage) {
 pub fn armed(value: Breakage) -> bool {
     ARMED.load(Ordering::SeqCst) & value.bit() != 0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [Breakage; 5] = [
+        Breakage::NoCommitSync,
+        Breakage::SuperblockBeforePages,
+        Breakage::EarlyJournalTruncate,
+        Breakage::EarlyOldPageReuse,
+        Breakage::OmittedChecksum,
+    ];
+
+    #[test]
+    fn flags_are_independent_and_disarm_restores_them() {
+        for value in ALL {
+            disarm(value);
+        }
+        for value in ALL {
+            arm(value);
+            for other in ALL {
+                assert_eq!(armed(other), other == value);
+            }
+            disarm(value);
+            assert!(!armed(value));
+        }
+    }
+}
