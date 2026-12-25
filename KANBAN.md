@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-033 | [Poprawność protokołu CLI i testy](docs/tasks.md#cd-033) ([#44](https://github.com/MoviaQ/crashdb/issues/44), [#45](https://github.com/MoviaQ/crashdb/issues/45), [#46](https://github.com/MoviaQ/crashdb/issues/46), [#47](https://github.com/MoviaQ/crashdb/issues/47), [#50](https://github.com/MoviaQ/crashdb/issues/50), [#55](https://github.com/MoviaQ/crashdb/issues/55)) | OpenCode | w toku |
 
 ## Przegląd
 
@@ -37,9 +39,8 @@ Brak.
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
-| CD-033 | [Poprawność protokołu CLI i testy](docs/tasks.md#cd-033) ([#44](https://github.com/MoviaQ/crashdb/issues/44), [#45](https://github.com/MoviaQ/crashdb/issues/45), [#46](https://github.com/MoviaQ/crashdb/issues/46), [#47](https://github.com/MoviaQ/crashdb/issues/47), [#50](https://github.com/MoviaQ/crashdb/issues/50), [#55](https://github.com/MoviaQ/crashdb/issues/55)) | 4 | 🟡 Średnie | — |
 
-Następne w kolejce: CD-020, CD-031, CD-033 (CD-015 w przeglądzie).
+Następne w kolejce: CD-020 (CD-015 w przeglądzie).
 
 ## Backlog
 
