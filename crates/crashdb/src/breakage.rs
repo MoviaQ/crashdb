@@ -12,7 +12,7 @@ pub enum Breakage {
 impl Breakage {
     const fn bit(self) -> u8 {
         match self {
-            Self::NoCommitSync => 1 << 0,
+            Self::NoCommitSync => 1,
             Self::SuperblockBeforePages => 1 << 1,
             Self::EarlyJournalTruncate => 1 << 2,
             Self::EarlyOldPageReuse => 1 << 3,
