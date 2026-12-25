@@ -268,6 +268,8 @@ fn assert_zero_checksum(bytes: &[u8], len: usize) -> TestResult {
 
 #[cfg(feature = "test-breakage")]
 pub(crate) fn checksum_encoding_scenario() -> TestResult {
+    const SLOT_LEN: usize = 20;
+
     let page = Page::new(PageType::Leaf, 2, 0, 1);
     assert_zero_checksum(&page.encode(), CHECKSUM_SIZE)?;
     let superblock = Superblock::new(1, 2, 3, 0, 0, Settings::default(), [0; WAL_ID_LEN]);
@@ -288,7 +290,6 @@ pub(crate) fn checksum_encoding_scenario() -> TestResult {
     let db = Database::create_with(&disk, Settings::default(), options)?;
     drop(db);
     let mark = read_file_bytes(&disk, MARK_FILE)?;
-    const SLOT_LEN: usize = 20;
     for offset in SLOT_OFFSETS {
         let start = usize::try_from(offset)?;
         let slot = mark
