@@ -769,6 +769,34 @@ fn missing_mark_is_reported_and_repaired() {
 }
 
 #[test]
+fn invalid_settings_flags_do_not_open_or_repair_the_database() {
+    let dir = create_cli_db("settings-invalid-mark");
+    drop(write_tx(&dir, "g", "a", "1"));
+    std::fs::remove_file(dir.join(MARK_FILE)).unwrap();
+
+    let output = cli()
+        .arg(&dir)
+        .arg("settings")
+        .arg("--bogus")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "settings: unknown argument: --bogus\n"
+    );
+    assert!(!dir.join(MARK_FILE).exists());
+
+    let output = cli().arg(&dir).arg("settings").output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Current settings: require_goal=true, history_len=100000\nwarning: confirmation mark was missing; a new mark was written\n"
+    );
+    cleanup(&dir);
+}
+
+#[test]
 fn damaged_mark_slot_is_reported() {
     let dir = create_cli_db("mark-damaged");
     let mut file = std::fs::OpenOptions::new()

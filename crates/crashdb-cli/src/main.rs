@@ -122,8 +122,30 @@ fn parse_bool(s: &str) -> Result<bool, String> {
     }
 }
 
-fn parse_flags(args: &[String], start: usize, settings: &mut Settings) -> Result<bool, String> {
-    let mut changed = false;
+#[derive(Default)]
+struct SettingsChanges {
+    require_goal: Option<bool>,
+    history_len: Option<u64>,
+}
+
+impl SettingsChanges {
+    fn changed(&self) -> bool {
+        self.require_goal.is_some() || self.history_len.is_some()
+    }
+
+    fn apply(&self, mut settings: Settings) -> Settings {
+        if let Some(require_goal) = self.require_goal {
+            settings.require_goal = require_goal;
+        }
+        if let Some(history_len) = self.history_len {
+            settings.history_len = history_len;
+        }
+        settings
+    }
+}
+
+fn parse_flags(args: &[String], start: usize) -> Result<SettingsChanges, String> {
+    let mut changes = SettingsChanges::default();
     let mut i = start;
     while i < args.len() {
         let Some(arg) = args.get(i) else {
@@ -134,32 +156,31 @@ fn parse_flags(args: &[String], start: usize, settings: &mut Settings) -> Result
                 let Some(val) = args.get(i.saturating_add(1)) else {
                     return Err("--require-goal: missing value".to_owned());
                 };
-                settings.require_goal = parse_bool(val)?;
-                changed = true;
+                changes.require_goal = Some(parse_bool(val)?);
                 i = i.saturating_add(2);
             }
             "--history-len" => {
                 let Some(val) = args.get(i.saturating_add(1)) else {
                     return Err("--history-len: missing value".to_owned());
                 };
-                settings.history_len = val
-                    .parse()
-                    .map_err(|e| format!("--history-len: invalid number: {val}: {e}"))?;
-                changed = true;
+                changes.history_len = Some(
+                    val.parse()
+                        .map_err(|e| format!("--history-len: invalid number: {val}: {e}"))?,
+                );
                 i = i.saturating_add(2);
             }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
-    Ok(changed)
+    Ok(changes)
 }
 
 fn cmd_create(args: &[String]) -> Result<String, String> {
     let Some(dir) = args.get(1) else {
         return Err("create: missing directory argument\n\n".to_owned() + USAGE);
     };
-    let mut settings = Settings::default();
-    let _changed = parse_flags(args, 2, &mut settings).map_err(|e| format!("create: {e}"))?;
+    let changes = parse_flags(args, 2).map_err(|e| format!("create: {e}"))?;
+    let settings = changes.apply(Settings::default());
     let disk = RealFs::new(dir).map_err(|e| format!("create: {e}"))?;
     let _db = Database::create(&disk, settings).map_err(|e| format!("create: {e}"))?;
     Ok(format!("Database created at {dir}"))
@@ -177,33 +198,43 @@ fn cmd_check(args: &[String]) -> Result<String, String> {
     }
     let disk = RealFs::new(dir).map_err(|e| format!("check: {e}"))?;
     let mut db = Database::open(&disk).map_err(|e| format!("check: {e}"))?;
-    db.check().map_err(|e| format!("check: {e}"))?;
-    Ok(with_mark_warning("OK".to_owned(), db.mark_problem()))
+    let problem = db.mark_problem();
+    match db.check() {
+        Ok(()) => Ok(with_mark_warning("OK".to_owned(), problem)),
+        Err(e) => Err(with_mark_warning(format!("check: {e}"), problem)),
+    }
 }
 
 fn cmd_settings(args: &[String]) -> Result<String, String> {
     let Some(dir) = args.first() else {
         return Err("settings: missing directory argument\n\n".to_owned() + USAGE);
     };
+    let changes = parse_flags(args, 2).map_err(|e| format!("settings: {e}"))?;
     let disk = RealFs::new(dir).map_err(|e| format!("settings: {e}"))?;
     let mut db = Database::open(&disk).map_err(|e| format!("settings: {e}"))?;
+    let problem = db.mark_problem();
     let current = db.superblock().settings;
-    let mut new_settings = current;
-    let changed = parse_flags(args, 2, &mut new_settings).map_err(|e| format!("settings: {e}"))?;
-    let output = if changed {
-        db.set_settings(new_settings)
-            .map_err(|e| format!("settings: {e}"))?;
-        format!(
-            "Settings updated: require_goal={}, history_len={}",
-            new_settings.require_goal, new_settings.history_len
-        )
+    if changes.changed() {
+        let new_settings = changes.apply(current);
+        match db.set_settings(new_settings) {
+            Ok(()) => Ok(with_mark_warning(
+                format!(
+                    "Settings updated: require_goal={}, history_len={}",
+                    new_settings.require_goal, new_settings.history_len
+                ),
+                problem,
+            )),
+            Err(e) => Err(with_mark_warning(format!("settings: {e}"), problem)),
+        }
     } else {
-        format!(
-            "Current settings: require_goal={}, history_len={}",
-            current.require_goal, current.history_len
-        )
-    };
-    Ok(with_mark_warning(output, db.mark_problem()))
+        Ok(with_mark_warning(
+            format!(
+                "Current settings: require_goal={}, history_len={}",
+                current.require_goal, current.history_len
+            ),
+            problem,
+        ))
+    }
 }
 
 fn mark_problem_code(problem: MarkProblem) -> String {
