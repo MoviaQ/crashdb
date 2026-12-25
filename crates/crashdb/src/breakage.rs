@@ -49,6 +49,6 @@ mod tests {
 
     #[test]
     fn bits_are_independent() {
-        assert_eq!(ALL.map(|value| value.bit()), [1, 2, 4, 8, 16]);
+        assert_eq!(ALL.map(Breakage::bit), [1, 2, 4, 8, 16]);
     }
 }
