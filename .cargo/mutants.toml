@@ -1,8 +1,6 @@
 cap_lints = true
 exclude_re = [
     'replace sync_file',
-    # These functions exist only without test-breakage, so the all-features run
-    # cannot execute them. Their active counterparts have detection tests.
     'crates/crashdb/src/format\.rs:37:.*replace omit_checksum -> bool with true',
     'crates/crashdb/src/mark\.rs:24:.*replace omit_checksum -> bool with true',
     'crates/crashdb/src/wal\.rs:45:.*replace omit_checksum -> bool with true',
