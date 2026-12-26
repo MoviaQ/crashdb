@@ -255,6 +255,15 @@ that every moment from the table really occurred.
 including: without `fsync` before the answer, superblock before pages, journal
 shortened too early, old pages returned too early, omitted checksum.
 
+**Review findings for [PR #66](https://github.com/MoviaQ/crashdb/pull/66), to fix
+before merge:**
+- CI must still compile and test the engine without `test-breakage`; today every
+  step in `scripts/check.sh` uses `--all-features`.
+- Keep `breakage::armed()` available in every build, returning `false` without the
+  feature, so the duplicated `cfg` branches and the three `omit_checksum` copies go.
+- Do not exclude mutants by line number in `.cargo/mutants.toml`.
+- A new scenario test must not become flaky when it forgets the global lock.
+
 **Acceptance:** tests detect every broken version, and the report gives the seed.
 
 ## CD-017
@@ -657,3 +666,24 @@ mask scan order violations, and several engine edge cases are untested
   `python3 scripts/check_repo.py` at 0 errors (issue #59).
 
 **Acceptance:** README matches `main` and the cards; repo checks pass.
+
+## CD-040
+
+**CLI defects found after CD-033** · 🟡 Medium · after CD-033
+
+**Why:** the review of [PR #65](https://github.com/MoviaQ/crashdb/pull/65) on
+2026-12-26 found defects that remain on `main`.
+
+**Requirements:**
+- A refusal must not exit 0 when the reader closes stdout (reproduced: exit 1
+  normally, 0 with `| true`). Decision 0012 contradicts itself here; changing it
+  needs Maciej's approval.
+- `scan` must not show or count the internal history header `_history/<tx>/0000`
+  (reproduced: after 20 writes with a goal, 12 headers shown, `skipped` = 8).
+- Cover the `cargo mutants` misses that PR #65 was merged with (`CI OK` and
+  `Test quality` were red).
+- Check and fix or reject: the `data.mark` warning may be lost when the checkpoint
+  on open fails; decision 0012 promises `not_text` for `history`; a repeated JSON
+  key is reported as "Bad JSON".
+
+**Acceptance:** a test fails before each fix and passes after it; `CI OK` is green.
