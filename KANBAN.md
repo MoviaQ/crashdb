@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-034 | [Wejście i użycie CLI](docs/tasks.md#cd-034) ([#48](https://github.com/MoviaQ/crashdb/issues/48), [#49](https://github.com/MoviaQ/crashdb/issues/49)) | OpenCode | w toku |
 
 ## Przegląd
 
@@ -38,7 +40,6 @@ Brak.
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
 | CD-040 | [Błędy CLI po CD-033](docs/tasks.md#cd-040) | Poprawki | 🟡 Średnie | — |
-| CD-034 | [Wejście i użycie CLI](docs/tasks.md#cd-034) ([#48](https://github.com/MoviaQ/crashdb/issues/48), [#49](https://github.com/MoviaQ/crashdb/issues/49)) | Poprawki | 🟢 Łatwe | — |
 | CD-039 | [Status README i szybki start CLI](docs/tasks.md#cd-039) ([#59](https://github.com/MoviaQ/crashdb/issues/59)) | Poprawki | 🟢 Łatwe | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 

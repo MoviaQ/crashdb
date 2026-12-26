@@ -39,6 +39,34 @@ fn cleanup(dir: &Path) {
 
 #[expect(
     clippy::unwrap_used,
+    reason = "test helper: run the CLI with piped stdin and capture output"
+)]
+fn run_with_stdin(args: &[&str], input: &[u8]) -> Output {
+    let mut child = cli()
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input).unwrap();
+    }
+    child.wait_with_output().unwrap()
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "test helper: parse a captured stdout response as JSON"
+)]
+fn parse_stdout_json(output: &Output) -> Value {
+    let stdout = String::from_utf8(output.stdout.clone()).unwrap();
+    serde_json::from_str(&stdout).unwrap()
+}
+
+#[expect(
+    clippy::unwrap_used,
     reason = "test helper: run the CLI and parse JSON"
 )]
 fn run_json(dir: &Path, request: &str) -> (Output, Value) {
@@ -109,21 +137,46 @@ fn create_makes_a_database() {
 }
 
 #[test]
-fn create_fails_on_missing_directory_and_existing_database() {
-    let missing = temp_dir("create-missing").join("absent");
+fn create_makes_missing_directories_and_rejects_existing_database() {
+    let parent = temp_dir("create-new-path");
+    let missing = parent.join("absent").join("nested");
+    let output = cli().arg("create").arg(&missing).output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("Database created at {}\n", missing.display())
+    );
+    assert!(missing.join("data.db").exists());
+    assert!(missing.join("data.wal").exists());
+    assert!(missing.join("data.mark").exists());
+
     let output = cli().arg("create").arg(&missing).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.starts_with("create: "), "{stdout}");
+    assert_eq!(output.stdout, Vec::<u8>::new());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.starts_with("create: "), "{stderr}");
+    assert!(stderr.contains("already exists"), "{stderr}");
 
-    let dir = create_cli_db("create-existing");
-    let output = cli().arg("create").arg(&dir).output().unwrap();
+    let file_path = parent.join("not-a-directory");
+    std::fs::write(&file_path, b"x").unwrap();
+    let output = cli().arg("create").arg(&file_path).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.starts_with("create: "), "{stdout}");
-    assert!(stdout.contains("already exists"), "{stdout}");
+    assert_eq!(output.stdout, Vec::<u8>::new());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.starts_with("create: "), "{stderr}");
 
-    cleanup(&dir);
+    let untouched = parent.join("not-created");
+    let output = cli()
+        .args(["create", "--require-goal", "maybe"])
+        .arg(&untouched)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, Vec::<u8>::new());
+    assert_ne!(output.stderr, Vec::<u8>::new());
+    assert!(!untouched.exists());
+    cleanup(&parent);
 }
 
 #[test]
@@ -173,28 +226,43 @@ fn create_with_settings_and_settings_commands() {
 }
 
 #[test]
-fn usage_and_argument_errors_exit_one() {
+fn usage_and_argument_errors_exit_one_on_stderr() {
     let dir = create_cli_db("usage");
+    let dir_arg = dir.to_str().unwrap();
     let cases: Vec<Vec<&str>> = vec![
         vec![],
         vec!["create"],
-        vec!["create", dir.to_str().unwrap(), "--unknown"],
-        vec!["create", dir.to_str().unwrap(), "--require-goal", "maybe"],
-        vec!["create", dir.to_str().unwrap(), "--history-len", "many"],
-        vec!["create", dir.to_str().unwrap(), "--require-goal"],
-        vec![dir.to_str().unwrap()],
-        vec![dir.to_str().unwrap(), r#"{"get":"k"}"#, "extra"],
-        vec![dir.to_str().unwrap(), "check", "extra"],
+        vec!["create", dir_arg, "--unknown"],
+        vec!["create", dir_arg, "--require-goal", "maybe"],
+        vec!["create", dir_arg, "--history-len", "many"],
+        vec!["create", dir_arg, "--require-goal"],
+        vec![dir_arg, r#"{"get":"k"}"#, "extra"],
+        vec![dir_arg, "check", "extra"],
+        vec!["check", "extra", dir_arg],
         vec!["check"],
         vec!["settings"],
-        vec![dir.to_str().unwrap(), "settings", "--history-len", "x"],
-        vec![dir.to_str().unwrap(), "settings", "--nope"],
+        vec![dir_arg, "settings", "--history-len", "x"],
+        vec![dir_arg, "settings", "--nope"],
+        vec![dir_arg, "settings", "--require-goal"],
+        vec![dir_arg, "--nope"],
+        vec!["--version", "extra"],
+        vec!["-V", "extra"],
+        vec!["--unknown"],
+        vec!["--file"],
+        vec!["--file", "req.json"],
     ];
     for args in cases {
         let output = cli().args(&args).output().unwrap();
         assert_eq!(output.status.code(), Some(1), "args: {args:?}");
-        assert!(!output.stdout.is_empty(), "args: {args:?}");
+        assert!(output.stdout.is_empty(), "args: {args:?}");
+        assert!(!output.stderr.is_empty(), "args: {args:?}");
     }
+    let output = cli().arg("check").output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("check: missing directory argument"),
+        "{stderr}"
+    );
     cleanup(&dir);
 }
 
@@ -203,9 +271,9 @@ fn non_utf8_argument_is_rejected_without_panicking() {
     let bad = OsString::from_vec(vec![b'd', b'b', 0xff]);
     let output = cli().arg(bad).arg(r#"{"get":"k"}"#).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(output.stderr, Vec::<u8>::new());
+    assert_eq!(output.stdout, Vec::<u8>::new());
     assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
         "argument is not valid UTF-8\n"
     );
 }
@@ -728,8 +796,9 @@ fn check_reports_ok_and_corrupt_database_errors() {
 
     let output = cli().arg(&dir).arg("check").output().unwrap();
     assert_eq!(output.status.code(), Some(1));
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.starts_with("check: "), "{stdout}");
+    assert_eq!(output.stdout, Vec::<u8>::new());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.starts_with("check: "), "{stderr}");
 
     let error = err_json(&dir, r#"{"get": "k"}"#, "storage_error");
     assert_eq!(error["ok"], json!(false));
@@ -753,9 +822,10 @@ fn missing_mark_is_reported_and_repaired() {
     std::fs::remove_file(dir.join(MARK_FILE)).unwrap();
     let output = cli().arg(&dir).arg("check").output().unwrap();
     assert!(output.status.success());
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "OK\n");
     assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        "OK\nwarning: confirmation mark was missing; a new mark was written\n"
+        String::from_utf8(output.stderr).unwrap(),
+        "warning: confirmation mark was missing; a new mark was written\n"
     );
 
     std::fs::remove_file(dir.join(MARK_FILE)).unwrap();
@@ -763,7 +833,11 @@ fn missing_mark_is_reported_and_repaired() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "Current settings: require_goal=true, history_len=100000\nwarning: confirmation mark was missing; a new mark was written\n"
+        "Current settings: require_goal=true, history_len=100000\n"
+    );
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "warning: confirmation mark was missing; a new mark was written\n"
     );
     cleanup(&dir);
 }
@@ -781,8 +855,9 @@ fn invalid_settings_flags_do_not_open_or_repair_the_database() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, Vec::<u8>::new());
     assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
         "settings: unknown argument: --bogus\n"
     );
     assert!(!dir.join(MARK_FILE).exists());
@@ -791,7 +866,11 @@ fn invalid_settings_flags_do_not_open_or_repair_the_database() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "Current settings: require_goal=true, history_len=100000\nwarning: confirmation mark was missing; a new mark was written\n"
+        "Current settings: require_goal=true, history_len=100000\n"
+    );
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "warning: confirmation mark was missing; a new mark was written\n"
     );
     cleanup(&dir);
 }
@@ -827,9 +906,10 @@ fn damaged_mark_slot_is_reported() {
     drop(file);
     let output = cli().arg(&dir).arg("check").output().unwrap();
     assert!(output.status.success());
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "OK\n");
     assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        "OK\nwarning: confirmation mark was damaged; the mark was rewritten\n"
+        String::from_utf8(output.stderr).unwrap(),
+        "warning: confirmation mark was damaged; the mark was rewritten\n"
     );
     cleanup(&dir);
 }
@@ -865,4 +945,253 @@ fn broken_stdout_pipe_exits_quietly() {
     assert!(output.status.success(), "{:?}", output.status.code());
     assert_eq!(output.stderr, Vec::<u8>::new());
     cleanup(&dir);
+}
+
+#[test]
+fn help_prints_usage_to_stdout_and_exits_zero() {
+    for args in [
+        vec!["--help"],
+        vec!["-h"],
+        vec!["create", "--help"],
+        vec!["check", "-h"],
+        vec!["settings", "--help"],
+        vec!["--help", "extra"],
+    ] {
+        let output = cli().args(&args).output().unwrap();
+        assert!(output.status.success(), "args: {args:?}");
+        assert_eq!(output.stderr, Vec::<u8>::new(), "args: {args:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        for expected in [
+            "Usage:",
+            "crashdb-cli --help",
+            "--require-goal",
+            "--history-len",
+            "--file",
+            "if_value",
+            "if_absent",
+            "true/yes/1",
+            "false/no/0",
+            "End option parsing",
+            "Exit status:",
+        ] {
+            assert!(
+                stdout.contains(expected),
+                "args {args:?}: help misses {expected:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn version_rejects_extra_arguments() {
+    let output = cli().args(["--version", "extra"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, Vec::<u8>::new());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("--version: unexpected argument: extra"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn request_reads_stdin_with_dash_or_no_argument_and_from_file() {
+    let dir = create_cli_db("stdin-file");
+    let dir_arg = dir.to_str().unwrap();
+
+    let output = run_with_stdin(
+        &[dir_arg, "-"],
+        br#"{"goal":"stdin dash","changes":[{"put":"a","value":"1"}]}"#,
+    );
+    assert!(output.status.success(), "{:?}", output.status.code());
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    assert_eq!(parse_stdout_json(&output), json!({"ok": true, "tx": 1}));
+
+    let output = run_with_stdin(&[dir_arg], br#"{"get":"a"}"#);
+    assert!(output.status.success());
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    assert_eq!(
+        parse_stdout_json(&output),
+        json!({"ok": true, "value": "1"})
+    );
+
+    let request_file = dir.join("request.json");
+    std::fs::write(
+        &request_file,
+        r#"{"goal":"from file","changes":[{"put":"b","value":"2"}]}"#,
+    )
+    .unwrap();
+    let request_file_arg = request_file.to_str().unwrap();
+    let output = cli()
+        .args([dir_arg, "--file", request_file_arg])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    assert_eq!(parse_stdout_json(&output), json!({"ok": true, "tx": 2}));
+
+    let output = cli()
+        .args(["--file", request_file_arg, dir_arg])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    assert_eq!(parse_stdout_json(&output), json!({"ok": true, "tx": 3}));
+
+    let output = run_with_stdin(&[dir_arg, "--file", "-"], br#"{"get":"b"}"#);
+    assert!(output.status.success());
+    assert_eq!(
+        parse_stdout_json(&output),
+        json!({"ok": true, "value": "2"})
+    );
+
+    let missing = dir.join("missing.json");
+    let output = cli()
+        .args([dir_arg, "--file", missing.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    let value = parse_stdout_json(&output);
+    assert_eq!(value["ok"], json!(false));
+    assert_eq!(value["error"], json!("invalid_request"));
+    let message = value["message"].as_str().unwrap();
+    assert!(message.contains("failed to read request file"), "{message}");
+
+    let output = run_with_stdin(&[dir_arg, "-"], &[0xff]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    let value = parse_stdout_json(&output);
+    assert_eq!(value["ok"], json!(false));
+    assert_eq!(value["error"], json!("invalid_request"));
+    let message = value["message"].as_str().unwrap();
+    assert!(
+        message.contains("failed to read request from stdin"),
+        "{message}"
+    );
+    cleanup(&dir);
+}
+
+#[test]
+fn maximum_size_transaction_is_accepted_via_stdin() {
+    let dir = create_cli_db("max-stdin");
+    let changes: Vec<Value> = (0..1000)
+        .map(|i| json!({"put": format!("key-{i:04}"), "value": "x".repeat(1024)}))
+        .collect();
+    let request = json!({"goal": "max size", "changes": changes}).to_string();
+    assert!(
+        request.len() > 1_000_000,
+        "request is too small: {}",
+        request.len()
+    );
+
+    let output = run_with_stdin(&[dir.to_str().unwrap(), "-"], request.as_bytes());
+    assert!(output.status.success(), "{:?}", output.status.code());
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    assert_eq!(parse_stdout_json(&output), json!({"ok": true, "tx": 1}));
+
+    let output = run_with_stdin(&[dir.to_str().unwrap()], br#"{"get":"key-0999"}"#);
+    assert!(output.status.success());
+    assert_eq!(
+        parse_stdout_json(&output),
+        json!({"ok": true, "value": "x".repeat(1024)})
+    );
+    cleanup(&dir);
+}
+
+#[test]
+fn flags_work_before_and_after_operands() {
+    let parent = temp_dir("flags-order");
+    let db = parent.join("db");
+
+    let output = cli()
+        .args(["create", "--require-goal", "false", "--history-len", "12"])
+        .arg(&db)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    assert!(db.join("data.db").exists());
+
+    let db_arg = db.to_str().unwrap();
+    let output = cli()
+        .args([
+            "settings",
+            "--require-goal",
+            "yes",
+            "--history-len",
+            "7",
+            db_arg,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Settings updated: require_goal=true, history_len=7\n"
+    );
+
+    let output = cli()
+        .args([
+            db_arg,
+            "--require-goal",
+            "no",
+            "--history-len",
+            "9",
+            "settings",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Settings updated: require_goal=false, history_len=9\n"
+    );
+
+    let output = cli().args(["check", db_arg]).output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "OK\n");
+    assert_eq!(output.stderr, Vec::<u8>::new());
+
+    let output = cli()
+        .args(["settings", db_arg, "--history-len", "11"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Settings updated: require_goal=false, history_len=11\n"
+    );
+    cleanup(&parent);
+}
+
+#[test]
+fn double_dash_reaches_directories_named_like_commands_or_options() {
+    let parent = temp_dir("double-dash");
+    for name in ["create", "--version", "check"] {
+        let output = cli()
+            .current_dir(&parent)
+            .args(["create", "--", name])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "create {name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let output = cli()
+            .current_dir(&parent)
+            .args(["--", name, "check"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "check {name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), "OK\n");
+    }
+    cleanup(&parent);
 }

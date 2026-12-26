@@ -5,8 +5,9 @@ use crashdb::mark::MarkProblem;
 use serde_json::{Value, json};
 
 use super::{
-    attach_mark_problem, condition_value, db_error_response, format_iso8601, mark_problem_code,
-    mark_problem_warning, parse_condition, parse_json_strict, version_line, with_mark_warning,
+    append_stderr, attach_mark_problem, condition_value, db_error_response, format_iso8601,
+    mark_problem_code, mark_problem_warning, parse_bool, parse_condition, parse_json_strict,
+    version_line, warning_line,
 };
 
 #[test]
@@ -260,11 +261,28 @@ fn describes_mark_problems() {
         mark_problem_warning(MarkProblem::Unreadable(io::ErrorKind::PermissionDenied)),
         "warning: confirmation mark could not be read (PermissionDenied); the mark was rewritten"
     );
-    assert_eq!(with_mark_warning("OK".to_owned(), None), "OK");
+    assert_eq!(warning_line(None), "");
     assert_eq!(
-        with_mark_warning("OK".to_owned(), Some(MarkProblem::Missing)),
-        "OK\nwarning: confirmation mark was missing; a new mark was written"
+        warning_line(Some(MarkProblem::Missing)),
+        "warning: confirmation mark was missing; a new mark was written"
     );
+    assert_eq!(append_stderr(String::new(), "warn"), "warn");
+    assert_eq!(append_stderr("error".to_owned(), ""), "error");
+    assert_eq!(append_stderr("error".to_owned(), "warn"), "error\nwarn");
+}
+
+#[test]
+fn parses_booleans_and_reports_accepted_forms() {
+    for value in ["true", "1", "yes"] {
+        assert_eq!(parse_bool(value), Ok(true));
+    }
+    for value in ["false", "0", "no"] {
+        assert_eq!(parse_bool(value), Ok(false));
+    }
+    let error = parse_bool("maybe").unwrap_err();
+    assert!(error.contains("true/false"), "{error}");
+    assert!(error.contains("yes/no"), "{error}");
+    assert!(error.contains("1/0"), "{error}");
 }
 
 #[test]
