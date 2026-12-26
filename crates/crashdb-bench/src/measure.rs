@@ -230,7 +230,8 @@ fn profile(operation: &'static str, elapsed: Duration, costs: Costs) -> Profile 
         })
         .collect();
     parts.push(Part {
-        name: "engine code (CPU and memory, outside disk calls)".to_owned(),
+        name: "outside timed disk calls (engine, benchmark loop, timer, background sync)"
+            .to_owned(),
         calls: 0,
         millis: millis(elapsed.saturating_sub(inside)),
     });
@@ -265,6 +266,7 @@ fn profiles(config: &Config) -> Result<Vec<Profile>> {
 
     let started = Instant::now();
     let mut db = Database::open(&disk)?;
+    let _first = db.get(&key(0))?;
     measured("startup", started);
 
     let started = Instant::now();

@@ -199,3 +199,19 @@ fn a_wrong_argument_fails_the_program_with_its_usage() {
     assert!(text.contains(cli::USAGE), "{text}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn lmdb_settings_describe_the_system_they_run_on() {
+    let full = Kind::Lmdb.settings();
+    assert_eq!(
+        full.contains("`force_sync`"),
+        cfg!(target_os = "macos"),
+        "{full}"
+    );
+    let shipped = Kind::LmdbAsShipped.settings();
+    assert_eq!(
+        shipped.contains("weaker"),
+        cfg!(target_os = "macos"),
+        "{shipped}"
+    );
+}

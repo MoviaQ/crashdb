@@ -117,7 +117,7 @@ fn losses(out: &mut String, config: &Config, results: &Results) -> Result<()> {
 fn breakdown(out: &mut String, results: &Results) -> Result<()> {
     writeln!(
         out,
-        "\n## Where crashdb spends its time\n\nOne extra run of `crashdb` with every disk call timed. `data.mark sync request` only hands the sync to a background thread.\n"
+        "\n## Where crashdb spends its time\n\nOne extra run of `crashdb` with every disk call timed. `data.mark sync request` only hands the sync to a background thread. The row outside timed disk calls is what is left of the total: it is not engine time alone, it also holds the benchmark making keys and checking answers, the timer itself and the background sync of the mark.\n"
     )?;
     for profile in &results.profiles {
         writeln!(

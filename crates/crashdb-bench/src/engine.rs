@@ -15,6 +15,19 @@ pub type Pair = (Vec<u8>, Vec<u8>);
 const VALUE_LEN: usize = 100;
 const LMDB_MAP_BYTES: usize = 1 << 30;
 const GOAL: &str = "bench";
+const LMDB_META_NEEDS_SYNC: bool = cfg!(target_os = "macos");
+
+#[cfg(target_os = "macos")]
+const LMDB_FULL_SETTINGS: &str = "default flags plus `force_sync` after every commit, because on macOS LMDB writes its meta page with `O_DSYNC` only";
+#[cfg(not(target_os = "macos"))]
+const LMDB_FULL_SETTINGS: &str =
+    "default flags, which are fully durable on this system, so no extra sync";
+
+#[cfg(target_os = "macos")]
+const LMDB_SHIPPED_SETTINGS: &str =
+    "default flags; on macOS weaker than the others: a power loss may drop the last commit";
+#[cfg(not(target_os = "macos"))]
+const LMDB_SHIPPED_SETTINGS: &str = "default flags, the same configuration as `LMDB, full sync`";
 
 pub fn key(number: u64) -> Vec<u8> {
     format!("key/{number:012}").into_bytes()
@@ -86,12 +99,8 @@ impl Kind {
             Self::Sqlite => {
                 "journal_mode=WAL, synchronous=FULL, fullfsync=1, checkpoint_fullfsync=1, cache_size=-4096 (4 MiB), default autocheckpoint, `WITHOUT ROWID` table, prepared statements"
             }
-            Self::Lmdb => {
-                "default flags plus `force_sync` after every commit, because on macOS LMDB writes its meta page with `O_DSYNC` only"
-            }
-            Self::LmdbAsShipped => {
-                "default flags; on macOS weaker than the others: a power loss may drop the last commit"
-            }
+            Self::Lmdb => LMDB_FULL_SETTINGS,
+            Self::LmdbAsShipped => LMDB_SHIPPED_SETTINGS,
         }
     }
 
@@ -112,7 +121,7 @@ impl Kind {
                 )?;
                 Box::new(sqlite)
             }
-            Self::Lmdb => Box::new(Lmdb::open(dir, true)?),
+            Self::Lmdb => Box::new(Lmdb::open(dir, LMDB_META_NEEDS_SYNC)?),
             Self::LmdbAsShipped => Box::new(Lmdb::open(dir, false)?),
         })
     }
@@ -121,7 +130,7 @@ impl Kind {
         Ok(match self {
             Self::Crashdb | Self::CrashdbNoHistory => Box::new(Database::open(&RealFs::new(dir)?)?),
             Self::Sqlite => Box::new(Sqlite::open(dir)?),
-            Self::Lmdb => Box::new(Lmdb::open(dir, true)?),
+            Self::Lmdb => Box::new(Lmdb::open(dir, LMDB_META_NEEDS_SYNC)?),
             Self::LmdbAsShipped => Box::new(Lmdb::open(dir, false)?),
         })
     }
