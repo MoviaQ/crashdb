@@ -6,6 +6,8 @@ use std::io::{self, ErrorKind};
 use std::ops::RangeBounds;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(feature = "test-breakage")]
+use crate::breakage::{self, Breakage};
 use crate::disk::{Disk, DiskFile};
 use crate::format::{Settings, Superblock, WAL_ID_LEN};
 use crate::history::{self, HistoryAnswer, HistoryEntry, HistoryError};
@@ -541,10 +543,16 @@ impl<F: DiskFile> Database<F> {
         let written = u64::try_from(bytes.len()).map_err(io::Error::other)?;
 
         self.read_only = true;
+        #[cfg(feature = "test-breakage")]
+        let skip_sync = breakage::armed(Breakage::NoCommitSync);
+        #[cfg(not(feature = "test-breakage"))]
+        let skip_sync = false;
         self.journal
             .write_at(self.journal_len, &bytes)
-            .and_then(|()| self.journal.sync())
             .map_err(DbError::CommitUnknown)?;
+        if !skip_sync {
+            self.journal.sync().map_err(DbError::CommitUnknown)?;
+        }
         if let Err(err) = apply_committed(
             &mut self.store,
             tx_id,
@@ -610,6 +618,15 @@ impl<F: DiskFile> Database<F> {
             return Err((false, DbError::ReadOnly));
         }
         self.read_only = true;
+        #[cfg(feature = "test-breakage")]
+        let early_truncate = breakage::armed(Breakage::EarlyJournalTruncate);
+        #[cfg(not(feature = "test-breakage"))]
+        let early_truncate = false;
+        if early_truncate {
+            self.journal.set_len(0).map_err(|err| (true, err.into()))?;
+            self.journal.sync().map_err(|err| (true, err.into()))?;
+            self.journal_len = 0;
+        }
         if let Err(err) = self.store.checkpoint_with_settings(
             LogPosition {
                 tx_id: self.last_tx,
@@ -623,8 +640,10 @@ impl<F: DiskFile> Database<F> {
         self.mark
             .secure(self.last_tx)
             .map_err(|err| (true, err.into()))?;
-        self.journal.set_len(0).map_err(|err| (true, err.into()))?;
-        self.journal.sync().map_err(|err| (true, err.into()))?;
+        if !early_truncate {
+            self.journal.set_len(0).map_err(|err| (true, err.into()))?;
+            self.journal.sync().map_err(|err| (true, err.into()))?;
+        }
         self.journal_len = 0;
         self.read_only = false;
         Ok(())

@@ -38,7 +38,7 @@ mutants() {
   changes=$(mktemp)
   trap 'rm -f "$changes"' EXIT
   git diff "${BASE:-origin/main}...HEAD" > "$changes"
-  step cargo mutants --in-diff "$changes" --no-shuffle -- --locked
+  step cargo mutants --in-diff "$changes" --no-shuffle -C --all-features -- --locked
   rm -f "$changes"
   trap - EXIT
 }
