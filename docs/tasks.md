@@ -680,8 +680,8 @@ mask scan order violations, and several engine edge cases are untested
   needs Maciej's approval.
 - `scan` must not show or count the internal history header `_history/<tx>/0000`
   (reproduced: after 20 writes with a goal, 12 headers shown, `skipped` = 8).
-- Cover the `cargo mutants` misses that PR #65 was merged with (`CI OK` and
-  `Test quality` were red).
+- Cover the `cargo mutants` misses from PR #65 (it was merged before `CI OK` and
+  `Test quality` finished; both failed).
 - Check and fix or reject: the `data.mark` warning may be lost when the checkpoint
   on open fails; decision 0012 promises `not_text` for `history`; a repeated JSON
   key is reported as "Bad JSON".
