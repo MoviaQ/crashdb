@@ -1,0 +1,309 @@
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use crashdb::db::Database;
+use crashdb::disk::RealFs;
+use crashdb::format::Settings;
+
+use crate::config::Config;
+use crate::engine::{Engine, Kind, Pair, Result, key, value};
+use crate::stats::percentile;
+use crate::timed::{Costs, Ledger, TimedDisk};
+
+const LOAD_BATCH: u64 = 1000;
+const SCATTER_STRIDE: u64 = 7919;
+
+#[derive(Debug)]
+pub struct CommitRun {
+    pub elapsed: Duration,
+    pub latencies: Vec<Duration>,
+}
+
+pub fn commits(
+    engine: &mut dyn Engine,
+    threads: u64,
+    total: u64,
+    keys: u64,
+    generation: u64,
+) -> Result<CommitRun> {
+    let first_value = generation.checked_mul(total).ok_or("too many commits")?;
+    let step = usize::try_from(threads)?;
+    let started = Instant::now();
+    let latencies = std::thread::scope(|scope| {
+        let (requests, queue) = mpsc::channel::<(Pair, mpsc::Sender<()>)>();
+        let workers: Vec<_> = (0..threads)
+            .map(|first| {
+                let requests = requests.clone();
+                scope.spawn(move || -> Result<Vec<Duration>> {
+                    let mut latencies = Vec::new();
+                    for number in (first..total).step_by(step) {
+                        let seed = first_value.checked_add(number).ok_or("too many commits")?;
+                        let pair = (key(scattered(number, keys)?), value(seed));
+                        let (done, answer) = mpsc::channel();
+                        let started = Instant::now();
+                        requests.send((pair, done))?;
+                        answer.recv()?;
+                        latencies.push(started.elapsed());
+                    }
+                    Ok(latencies)
+                })
+            })
+            .collect();
+        drop(requests);
+        for (pair, done) in queue {
+            engine.write(&[pair])?;
+            done.send(())?;
+        }
+        let mut all = Vec::new();
+        for worker in workers {
+            all.extend(
+                worker
+                    .join()
+                    .map_err(|_panic| "a writer thread panicked")??,
+            );
+        }
+        Result::Ok(all)
+    })?;
+    Ok(CommitRun {
+        elapsed: started.elapsed(),
+        latencies,
+    })
+}
+
+fn scattered(number: u64, keys: u64) -> Result<u64> {
+    number
+        .wrapping_mul(SCATTER_STRIDE)
+        .checked_rem(keys)
+        .ok_or_else(|| "the benchmark needs at least one key".into())
+}
+
+fn load(engine: &mut dyn Engine, keys: u64) -> Result<()> {
+    let mut batch: Vec<Pair> = Vec::new();
+    for number in 0..keys {
+        batch.push((key(number), value(number)));
+        if u64::try_from(batch.len())? == LOAD_BATCH {
+            engine.write(&batch)?;
+            batch.clear();
+        }
+    }
+    if !batch.is_empty() {
+        engine.write(&batch)?;
+    }
+    Ok(())
+}
+
+fn reads(engine: &mut dyn Engine, count: u64, keys: u64) -> Result<Duration> {
+    let started = Instant::now();
+    for number in 0..count {
+        let wanted = scattered(number, keys)?;
+        if engine.get(&key(wanted))? != Some(value(wanted)) {
+            return Err(format!("wrong value for key number {wanted}").into());
+        }
+    }
+    Ok(started.elapsed())
+}
+
+fn scan(engine: &mut dyn Engine, keys: u64) -> Result<Duration> {
+    let started = Instant::now();
+    let scanned = engine.scan()?;
+    let elapsed = started.elapsed();
+    if scanned.entries != keys {
+        return Err(format!("scan saw {} entries, wanted {keys}", scanned.entries).into());
+    }
+    Ok(elapsed)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Metric {
+    Load,
+    Startup,
+    Reads,
+    Scan,
+    Commits(u64),
+    CommitP50(u64),
+    CommitP99(u64),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Sample {
+    pub kind: Kind,
+    pub metric: Metric,
+    pub value: f64,
+}
+
+fn millis(time: Duration) -> f64 {
+    time.as_secs_f64() * 1e3
+}
+
+fn per_second(count: u64, time: Duration) -> Result<f64> {
+    Ok(f64::from(u32::try_from(count)?) / time.as_secs_f64())
+}
+
+fn fresh(dir: &PathBuf) -> Result<()> {
+    if dir.exists() {
+        std::fs::remove_dir_all(dir)?;
+    }
+    std::fs::create_dir_all(dir)?;
+    Ok(())
+}
+
+fn one(config: &Config, kind: Kind, samples: &mut Vec<Sample>) -> Result<()> {
+    let dir = config.dir.join("run");
+    fresh(&dir)?;
+    let mut record = |metric, value| {
+        samples.push(Sample {
+            kind,
+            metric,
+            value,
+        });
+    };
+
+    let mut engine = kind.create(&dir)?;
+    let started = Instant::now();
+    load(engine.as_mut(), config.keys)?;
+    record(Metric::Load, millis(started.elapsed()));
+    drop(engine);
+
+    let started = Instant::now();
+    let mut engine = kind.open(&dir)?;
+    let found = engine.get(&key(0))?;
+    record(Metric::Startup, millis(started.elapsed()));
+    if found != Some(value(0)) {
+        return Err("the first key is wrong after a reopen".into());
+    }
+
+    let time = reads(engine.as_mut(), config.reads, config.keys)?;
+    record(Metric::Reads, per_second(config.reads, time)?);
+    record(Metric::Scan, millis(scan(engine.as_mut(), config.keys)?));
+
+    for (generation, &threads) in (1_u64..).zip(&config.threads) {
+        let run = commits(
+            engine.as_mut(),
+            threads,
+            config.commits,
+            config.keys,
+            generation,
+        )?;
+        record(
+            Metric::Commits(threads),
+            per_second(config.commits, run.elapsed)?,
+        );
+        for (metric, percent) in [
+            (Metric::CommitP50(threads), 50),
+            (Metric::CommitP99(threads), 99),
+        ] {
+            let latency = percentile(&run.latencies, percent).ok_or("no commits")?;
+            record(metric, millis(latency));
+        }
+    }
+    drop(engine);
+    std::fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+#[derive(Debug)]
+pub struct Part {
+    pub name: String,
+    pub calls: u64,
+    pub millis: f64,
+}
+
+#[derive(Debug)]
+pub struct Profile {
+    pub operation: &'static str,
+    pub millis: f64,
+    pub parts: Vec<Part>,
+}
+
+fn profile(operation: &'static str, elapsed: Duration, costs: Costs) -> Profile {
+    let mut inside = Duration::ZERO;
+    let mut parts: Vec<Part> = costs
+        .into_iter()
+        .map(|(name, cost)| {
+            inside = inside.saturating_add(cost.time);
+            Part {
+                name,
+                calls: cost.calls,
+                millis: millis(cost.time),
+            }
+        })
+        .collect();
+    parts.push(Part {
+        name: "engine code (CPU and memory, outside disk calls)".to_owned(),
+        calls: 0,
+        millis: millis(elapsed.saturating_sub(inside)),
+    });
+    parts.sort_by(|left, right| right.millis.total_cmp(&left.millis));
+    Profile {
+        operation,
+        millis: millis(elapsed),
+        parts,
+    }
+}
+
+fn profiles(config: &Config) -> Result<Vec<Profile>> {
+    let dir = config.dir.join("profile");
+    fresh(&dir)?;
+    let ledger = Ledger::default();
+    let disk = TimedDisk {
+        inner: RealFs::new(&dir)?,
+        ledger: ledger.clone(),
+    };
+    let mut result = Vec::new();
+    let mut measured = |operation, started: Instant| {
+        result.push(profile(operation, started.elapsed(), ledger.take()));
+    };
+
+    let mut db = Database::create(&disk, Settings::default())?;
+    let _creation = ledger.take();
+    let started = Instant::now();
+    load(&mut db, config.keys)?;
+    measured("load", started);
+    drop(db);
+    let _closing = ledger.take();
+
+    let started = Instant::now();
+    let mut db = Database::open(&disk)?;
+    measured("startup", started);
+
+    let started = Instant::now();
+    let _elapsed = reads(&mut db, config.reads, config.keys)?;
+    measured("point reads", started);
+
+    let started = Instant::now();
+    let _elapsed = scan(&mut db, config.keys)?;
+    measured("full scan", started);
+
+    let started = Instant::now();
+    let _run = commits(&mut db, 1, config.commits, config.keys, 1)?;
+    measured("commits, 1 thread", started);
+
+    drop(db);
+    std::fs::remove_dir_all(&dir)?;
+    Ok(result)
+}
+
+#[derive(Debug)]
+pub struct Results {
+    pub samples: Vec<Sample>,
+    pub profiles: Vec<Profile>,
+}
+
+pub fn all(config: &Config) -> Result<Results> {
+    let mut samples = Vec::new();
+    for repetition in 1..=config.repetitions {
+        for kind in Kind::ALL {
+            eprintln!(
+                "repetition {repetition}/{}: {}",
+                config.repetitions,
+                kind.name()
+            );
+            one(config, kind, &mut samples)?;
+        }
+    }
+    Ok(Results {
+        samples,
+        profiles: profiles(config)?,
+    })
+}

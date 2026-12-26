@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie | Właściciel |
+|---|---|---|
+| CD-018 | [Benchmark z SQLite i LMDB](docs/tasks.md#cd-018) | Claude Code |
 
 ## Przegląd
 
@@ -56,7 +58,6 @@ Następne w kolejce: CD-020 (CD-015 w przeglądzie).
 
 | ID | Zadanie (1 PR) | Trudność | Warunek startu |
 |---|---|---|---|
-| CD-018 | [Benchmark z SQLite i LMDB](docs/tasks.md#cd-018) | 🟡 Średnie | CD-016 |
 | CD-019 | [Zatwierdzanie grupowe i ponowny pomiar](docs/tasks.md#cd-019) | 🔴 Trudne | CD-018 |
 
 ### Etap 6: pokaz
