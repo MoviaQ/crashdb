@@ -72,8 +72,8 @@ and all refusal codes.
 Limits: key up to 128 bytes, value up to 1 KB, up to 1000 changes per transaction,
 goal up to 500 characters and 1000 bytes ([decision 0009](docs/decisions/0009-size-limits.md)).
 JSON carries text only; binary values in JSON are planned for version 2. One
-program holds the database lock at a time ([decision 0014](docs/decisions/0014-data-file-layout.md));
-a second open fails with "already open" and writes nothing. The crash tests prove
+program holds the database lock at a time ([card CD-029](docs/tasks.md#cd-029));
+a second open fails with "the database is already open" and writes nothing. The crash tests prove
 the promises on the simulated disk and on `kill -9`; they do not check real power
 loss, and the known gaps are listed in
 [section 5 of the project document](docs/PROJEKT.md#5-startup-after-a-crash).
