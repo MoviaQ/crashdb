@@ -5,8 +5,8 @@ use crashdb::mark::MarkProblem;
 use serde_json::{Value, json};
 
 use super::{
-    append_stderr, attach_mark_problem, condition_value, db_error_response, format_iso8601,
-    mark_problem_code, mark_problem_warning, parse_bool, parse_condition, parse_json_strict,
+    append_stderr, args::parse_bool, attach_mark_problem, condition_value, db_error_response,
+    format_iso8601, mark_problem_code, mark_problem_warning, parse_condition, parse_json_strict,
     version_line, warning_line,
 };
 

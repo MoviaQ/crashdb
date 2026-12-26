@@ -1038,6 +1038,32 @@ fn request_reads_stdin_with_dash_or_no_argument_and_from_file() {
     assert_eq!(output.stderr, Vec::<u8>::new());
     assert_eq!(parse_stdout_json(&output), json!({"ok": true, "tx": 3}));
 
+    for args in [
+        vec![
+            dir_arg,
+            "--file",
+            request_file_arg,
+            "--file",
+            request_file_arg,
+        ],
+        vec![
+            "--file",
+            request_file_arg,
+            dir_arg,
+            "--file",
+            request_file_arg,
+        ],
+    ] {
+        let output = cli().args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "args: {args:?}");
+        assert_eq!(output.stdout, Vec::<u8>::new(), "args: {args:?}");
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            "request: --file: given more than once\n",
+            "args: {args:?}"
+        );
+    }
+
     let output = run_with_stdin(&[dir_arg, "--file", "-"], br#"{"get":"b"}"#);
     assert!(output.status.success());
     assert_eq!(
