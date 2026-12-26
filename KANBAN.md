@@ -78,6 +78,24 @@ Następne w kolejce: CD-020 (CD-015 w przeglądzie).
 | CD-038 | [Ergonomia API biblioteki](docs/tasks.md#cd-038) ([#58](https://github.com/MoviaQ/crashdb/issues/58)) | 🟡 Średnie | CD-031 |
 | CD-039 | [Status README i szybki start CLI](docs/tasks.md#cd-039) ([#59](https://github.com/MoviaQ/crashdb/issues/59)) | 🟢 Łatwe | CD-033 |
 
+## Błędy z przeglądu 2026-12-26 (jeszcze bez kart)
+
+CLI na `main` po [PR #65](https://github.com/MoviaQ/crashdb/pull/65) (CD-033, OpenCode):
+
+- Odmowa (`"ok": false`) kończy się kodem 0, gdy odbiorca zamknie potok. Odtworzone: normalnie 1, z `| true` 0. Decyzja 0012 opisuje to sprzecznie.
+- `scan` czasem pokazuje binarny nagłówek historii `_history/<tx>/0000` jako tekst, zależnie od godziny zapisu; pominięte nagłówki zawyżają `skipped`. Odtworzone: 20 zapisów z celem, 12 nagłówków widocznych, `skipped` = 8.
+- PR scalono przy czerwonym `CI OK` i `Test quality` (`gh pr checks 65`); przegląd zgłosił 5 mutantów `MISSED`.
+- Z przeglądu, nie sprawdzone osobno: ostrzeżenie o braku `data.mark` może zginąć po nieudanym checkpoincie; decyzja 0012 obiecuje `not_text` dla `history`; powtórzony klucz JSON jest opisany jako „Bad JSON”.
+
+[PR #66](https://github.com/MoviaQ/crashdb/pull/66) (CD-016, Mistral Vibe), do poprawy przed scaleniem:
+
+- `check.sh` wszędzie używa `--all-features`, więc domyślna wersja silnika (bez `test-breakage`) nie jest kompilowana ani testowana w CI.
+- Zdublowane gałęzie `cfg` i trzy kopie `omit_checksum`; prościej, gdy `breakage::armed()` istnieje zawsze i bez tej opcji zwraca `false`.
+- Wyjątki w `.cargo/mutants.toml` wskazują numery linii i pękną po edycji.
+- Globalny przełącznik usterek wymaga blokady w każdym teście scenariuszy.
+
+Porządek: issues #44–#47, #50 i #55 są nadal otwarte mimo scalonego PR #65; przed zamknięciem sprawdzić każde.
+
 ## Wersja 2 (poza MVP)
 
 - Dane binarne w JSON, np. `value_base64` ([decyzja 0012](docs/decisions/0012-agent-request-format.md)).
