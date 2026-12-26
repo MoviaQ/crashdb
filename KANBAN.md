@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-039 | [Status README i szybki start CLI](docs/tasks.md#cd-039) ([#59](https://github.com/MoviaQ/crashdb/issues/59)) | OpenCode | w toku |
 
 ## Przegląd
 
@@ -75,7 +77,6 @@ Następne w kolejce: CD-020 (CD-015 w przeglądzie).
 | CD-036 | [Wzmocnienie testów](docs/tasks.md#cd-036) ([#54](https://github.com/MoviaQ/crashdb/issues/54), [#56](https://github.com/MoviaQ/crashdb/issues/56)) | 🟡 Średnie | CD-031, CD-032 |
 | CD-037 | [Wydajność zapytań historii](docs/tasks.md#cd-037) ([#57](https://github.com/MoviaQ/crashdb/issues/57)) | 🟡 Średnie | CD-031 (zmiana formatu wymaga decyzji Macieja) |
 | CD-038 | [Ergonomia API biblioteki](docs/tasks.md#cd-038) ([#58](https://github.com/MoviaQ/crashdb/issues/58)) | 🟡 Średnie | CD-031 |
-| CD-039 | [Status README i szybki start CLI](docs/tasks.md#cd-039) ([#59](https://github.com/MoviaQ/crashdb/issues/59)) | 🟢 Łatwe | CD-033 |
 
 ## Wersja 2 (poza MVP)
 
