@@ -1,10 +1,12 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crashdb::db::Database;
+use crashdb::disk::RealFs;
 use crashdb_bench::config::Config;
 use crashdb_bench::engine::{Kind, key, value};
 use crashdb_bench::stats::{Spread, percentile};
-use crashdb_bench::{measure, report};
+use crashdb_bench::{cli, measure, report};
 
 #[expect(clippy::unwrap_used, reason = "test helper: temp dir setup")]
 fn temp_dir(name: &str) -> PathBuf {
@@ -113,4 +115,76 @@ fn report_has_every_measurement_and_the_time_breakdown() {
         assert!(text.contains(kind.name()), "missing {kind:?}");
     }
     std::fs::remove_dir_all(&config.dir).unwrap();
+}
+
+#[test]
+fn only_the_history_off_engine_turns_history_off() {
+    for (kind, history_len) in [(Kind::Crashdb, 100_000), (Kind::CrashdbNoHistory, 0)] {
+        let dir = temp_dir(&format!("history-{kind:?}"));
+        drop(kind.create(&dir).unwrap());
+        let db = Database::open(&RealFs::new(&dir).unwrap()).unwrap();
+        assert_eq!(
+            db.superblock().settings.history_len,
+            history_len,
+            "{kind:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[test]
+fn lmdb_has_room_for_more_than_its_default_map() {
+    let dir = temp_dir("lmdb-map");
+    let mut engine = Kind::Lmdb.create(&dir).unwrap();
+    engine.write(&[(key(1), vec![1; 32 << 20])]).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn arguments_choose_the_size_and_the_report_file() {
+    let parse =
+        |arguments: &[&str]| cli::parse(arguments.iter().map(Into::into), PathBuf::from("data"));
+    let (full, target) = parse(&[]).unwrap();
+    assert_eq!(full, Config::full(PathBuf::from("data")));
+    assert_eq!(target, None);
+    let (quick, target) = parse(&["--quick", "out.md"]).unwrap();
+    assert_eq!(
+        quick,
+        Config {
+            dir: PathBuf::from("data"),
+            keys: 2000,
+            reads: 2000,
+            commits: 100,
+            threads: vec![1, 8, 50],
+            repetitions: 2,
+        }
+    );
+    assert_eq!(target, Some(PathBuf::from("out.md")));
+    assert!(parse(&["a.md", "b.md"]).is_err());
+    assert!(parse(&["--help"]).is_err());
+}
+
+#[test]
+fn the_report_is_written_to_the_file_and_the_data_is_removed() {
+    let config = tiny("execute");
+    let target = config.dir.with_extension("md");
+    cli::execute(&config, Some(&target)).unwrap();
+    assert!(
+        std::fs::read_to_string(&target)
+            .unwrap()
+            .contains("## Results")
+    );
+    assert!(!config.dir.exists());
+    std::fs::remove_file(&target).unwrap();
+}
+
+#[test]
+fn a_wrong_argument_fails_the_program_with_its_usage() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_crashdb-bench"))
+        .arg("--nope")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.contains(cli::USAGE), "{text}");
 }

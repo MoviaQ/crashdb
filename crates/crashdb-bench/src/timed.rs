@@ -109,3 +109,98 @@ impl<F: DiskFile> DiskFile for TimedFile<F> {
             .timed(&self.name, "lock", || self.inner.try_lock())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crashdb::disk::RealFs;
+
+    #[test]
+    fn every_call_reaches_the_file_and_is_counted() {
+        let dir = std::env::temp_dir().join(format!("crashdb-bench-timed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        drop(std::fs::remove_file(dir.join("f")));
+        let disk = TimedDisk {
+            inner: RealFs::new(&dir).unwrap(),
+            ledger: Ledger::default(),
+        };
+        let mut file = disk.create("f").unwrap();
+        let mut other = disk.open("f").unwrap();
+
+        file.write_at(0, b"abc").unwrap();
+        file.sync().unwrap();
+        file.check_sync().unwrap();
+        file.sync_soon().unwrap();
+        file.set_len(2).unwrap();
+        assert_eq!(file.len().unwrap(), 2);
+        let mut read = [0; 2];
+        assert_eq!(file.read_at(0, &mut read).unwrap(), 2);
+        assert_eq!(&read, b"ab");
+        assert!(file.try_lock().unwrap());
+        assert!(!other.try_lock().unwrap());
+
+        let costs = disk.ledger.take();
+        let calls: Vec<_> = costs
+            .iter()
+            .map(|(name, cost)| (name.as_str(), cost.calls))
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                ("f create", 1),
+                ("f length", 1),
+                ("f lock", 2),
+                ("f open", 1),
+                ("f read", 1),
+                ("f sync", 1),
+                ("f sync check", 1),
+                ("f sync request", 1),
+                ("f truncate", 1),
+                ("f write", 1),
+            ]
+        );
+        assert!(costs.values().any(|cost| cost.time > Duration::ZERO));
+        assert!(disk.ledger.take().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_background_sync_is_passed_on() {
+        struct Failing;
+
+        impl DiskFile for Failing {
+            fn read_at(&self, _offset: u64, _buf: &mut [u8]) -> io::Result<usize> {
+                Ok(0)
+            }
+            fn write_at(&mut self, _offset: u64, _buf: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+            fn sync(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+            fn sync_soon(&mut self) -> io::Result<()> {
+                Err(io::Error::other("soon"))
+            }
+            fn check_sync(&self) -> io::Result<()> {
+                Err(io::Error::other("check"))
+            }
+            fn set_len(&mut self, _len: u64) -> io::Result<()> {
+                Ok(())
+            }
+            fn len(&self) -> io::Result<u64> {
+                Ok(0)
+            }
+            fn try_lock(&mut self) -> io::Result<bool> {
+                Ok(false)
+            }
+        }
+
+        let mut file = TimedFile {
+            inner: Failing,
+            name: "f".to_owned(),
+            ledger: Ledger::default(),
+        };
+        assert!(file.sync_soon().is_err());
+        assert!(file.check_sync().is_err());
+    }
+}

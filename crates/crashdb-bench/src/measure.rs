@@ -307,3 +307,71 @@ pub fn all(config: &Config) -> Result<Results> {
         profiles: profiles(config)?,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Scanned;
+
+    #[derive(Default)]
+    struct Fake {
+        batches: Vec<usize>,
+        entries: u64,
+    }
+
+    impl Engine for Fake {
+        fn write(&mut self, batch: &[Pair]) -> Result<()> {
+            self.batches.push(batch.len());
+            Ok(())
+        }
+
+        fn get(&mut self, _key: &[u8]) -> Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+
+        fn scan(&mut self) -> Result<Scanned> {
+            std::thread::sleep(Duration::from_millis(2));
+            Ok(Scanned {
+                entries: self.entries,
+                bytes: 0,
+            })
+        }
+    }
+
+    #[test]
+    fn units_are_milliseconds_and_per_second() {
+        assert!((millis(Duration::from_millis(1500)) - 1500.0).abs() < 1e-9);
+        let rate = per_second(10, Duration::from_millis(500)).unwrap();
+        assert!((rate - 20.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn load_writes_full_batches_and_then_the_rest() {
+        let mut engine = Fake::default();
+        load(&mut engine, 2500).unwrap();
+        assert_eq!(engine.batches, [1000, 1000, 500]);
+    }
+
+    #[test]
+    fn a_wrong_read_or_a_short_scan_stops_the_benchmark() {
+        let mut engine = Fake {
+            entries: 4,
+            ..Fake::default()
+        };
+        let wrong = reads(&mut engine, 1, 10).unwrap_err().to_string();
+        assert_eq!(wrong, "wrong value for key number 0");
+        let short = scan(&mut engine, 5).unwrap_err().to_string();
+        assert_eq!(short, "scan saw 4 entries, wanted 5");
+        assert!(scan(&mut engine, 4).unwrap() >= Duration::from_millis(2));
+    }
+
+    #[test]
+    fn reads_report_the_time_they_took() {
+        let dir = std::env::temp_dir().join(format!("crashdb-bench-reads-{}", std::process::id()));
+        fresh(&dir).unwrap();
+        let mut engine = Kind::Sqlite.create(&dir).unwrap();
+        load(engine.as_mut(), 10).unwrap();
+        assert!(reads(engine.as_mut(), 10, 10).unwrap() > Duration::ZERO);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
