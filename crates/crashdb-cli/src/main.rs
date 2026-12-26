@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fmt;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
 use crashdb::db::{Condition, Database, DbError, Transaction};
@@ -11,25 +11,9 @@ use crashdb::mark::MarkProblem;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
 
-const USAGE: &str = r#"
-crashdb-cli — command-line interface for crashdb
+mod args;
 
-Usage:
-  crashdb-cli --version
-  crashdb-cli create <dir> [--require-goal <bool>] [--history-len <n>]
-  crashdb-cli <dir> '<json request>'
-  crashdb-cli <dir> check
-  crashdb-cli <dir> settings [--require-goal <bool>] [--history-len <n>]
-
-Requests (JSON, see docs/decisions/0012-agent-request-format.md):
-  Write: {"goal": "...", "changes": [{"put": "k", "value": "v", "if_value": "x"}, {"delete": "k2"}]}
-  Read:  {"get": "key"}
-  Scan:  {"scan": {"from": "a", "to": "b"}}
-  History: {"history": "key"}
-
-Exit status: 0 when the response has "ok": true (or a text command succeeds),
-1 for every "ok": false response, usage error or failed text command.
-"#;
+use args::{CliOutput, Command, RequestInput, SettingsChanges, USAGE, parse_command};
 
 fn version_line() -> String {
     format!("crashdb {}", crashdb::VERSION)
@@ -38,12 +22,9 @@ fn version_line() -> String {
 fn main() -> ExitCode {
     let args = match collect_args() {
         Ok(args) => args,
-        Err(message) => return finish(&message, false),
+        Err(message) => return finish(&CliOutput::fail(message)),
     };
-    match run(&args) {
-        Ok(output) => finish(&output, true),
-        Err(output) => finish(&output, false),
-    }
+    finish(&run(&args))
 }
 
 fn collect_args() -> Result<Vec<String>, String> {
@@ -57,20 +38,28 @@ fn collect_args() -> Result<Vec<String>, String> {
     Ok(args)
 }
 
-fn finish(output: &str, success: bool) -> ExitCode {
-    match write_stdout(output) {
-        Ok(()) => {
-            if success {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(1)
+fn finish(output: &CliOutput) -> ExitCode {
+    let mut broken_pipe = false;
+    if !output.stdout.is_empty() {
+        match write_stdout(&output.stdout) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::BrokenPipe => broken_pipe = true,
+            Err(err) => {
+                write_stderr(&format!("failed to write output: {err}"));
+                return ExitCode::from(1);
             }
         }
-        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-        Err(err) => {
-            write_stderr(&format!("failed to write output: {err}"));
-            ExitCode::from(1)
-        }
+    }
+    if !output.stderr.is_empty() {
+        write_stderr(&output.stderr);
+    }
+    if broken_pipe {
+        return ExitCode::SUCCESS;
+    }
+    if output.success {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
     }
 }
 
@@ -94,146 +83,95 @@ fn write_stderr(text: &str) {
     }
 }
 
-fn run(args: &[String]) -> Result<String, String> {
-    let Some(first) = args.first() else {
-        return Err(USAGE.to_owned());
+fn run(args: &[String]) -> CliOutput {
+    let command = match parse_command(args) {
+        Ok(command) => command,
+        Err(message) => return CliOutput::fail(message),
     };
-    match first.as_str() {
-        "--version" | "-V" => Ok(version_line()),
-        "create" => cmd_create(args),
-        _ => {
-            let Some(second) = args.get(1) else {
-                return Err(USAGE.to_owned());
-            };
-            match second.as_str() {
-                "check" => cmd_check(args),
-                "settings" => cmd_settings(args),
-                _ => cmd_request(args),
-            }
-        }
+    match command {
+        Command::Help => CliOutput::ok(USAGE),
+        Command::Version => CliOutput::ok(version_line()),
+        Command::Create { dir, changes } => cmd_create(&dir, &changes),
+        Command::Check { dir } => cmd_check(&dir),
+        Command::Settings { dir, changes } => cmd_settings(&dir, &changes),
+        Command::Request { dir, input } => cmd_request(&dir, &input),
     }
 }
 
-fn parse_bool(s: &str) -> Result<bool, String> {
-    match s {
-        "true" | "1" | "yes" => Ok(true),
-        "false" | "0" | "no" => Ok(false),
-        _ => Err(format!("invalid boolean: {s} (expected true/false)")),
+fn cmd_create(dir: &str, changes: &SettingsChanges) -> CliOutput {
+    if let Err(err) = std::fs::create_dir_all(dir) {
+        return CliOutput::fail(format!("create: failed to create directory {dir}: {err}"));
     }
-}
-
-#[derive(Default)]
-struct SettingsChanges {
-    require_goal: Option<bool>,
-    history_len: Option<u64>,
-}
-
-impl SettingsChanges {
-    fn changed(&self) -> bool {
-        self.require_goal.is_some() || self.history_len.is_some()
-    }
-
-    fn apply(&self, mut settings: Settings) -> Settings {
-        if let Some(require_goal) = self.require_goal {
-            settings.require_goal = require_goal;
-        }
-        if let Some(history_len) = self.history_len {
-            settings.history_len = history_len;
-        }
-        settings
-    }
-}
-
-fn parse_flags(args: &[String], start: usize) -> Result<SettingsChanges, String> {
-    let mut changes = SettingsChanges::default();
-    let mut i = start;
-    while i < args.len() {
-        let Some(arg) = args.get(i) else {
-            break;
-        };
-        match arg.as_str() {
-            "--require-goal" => {
-                let Some(val) = args.get(i.saturating_add(1)) else {
-                    return Err("--require-goal: missing value".to_owned());
-                };
-                changes.require_goal = Some(parse_bool(val)?);
-                i = i.saturating_add(2);
-            }
-            "--history-len" => {
-                let Some(val) = args.get(i.saturating_add(1)) else {
-                    return Err("--history-len: missing value".to_owned());
-                };
-                changes.history_len = Some(
-                    val.parse()
-                        .map_err(|e| format!("--history-len: invalid number: {val}: {e}"))?,
-                );
-                i = i.saturating_add(2);
-            }
-            other => return Err(format!("unknown argument: {other}")),
-        }
-    }
-    Ok(changes)
-}
-
-fn cmd_create(args: &[String]) -> Result<String, String> {
-    let Some(dir) = args.get(1) else {
-        return Err("create: missing directory argument\n\n".to_owned() + USAGE);
-    };
-    let changes = parse_flags(args, 2).map_err(|e| format!("create: {e}"))?;
     let settings = changes.apply(Settings::default());
-    let disk = RealFs::new(dir).map_err(|e| format!("create: {e}"))?;
-    let _db = Database::create(&disk, settings).map_err(|e| format!("create: {e}"))?;
-    Ok(format!("Database created at {dir}"))
+    let disk = match RealFs::new(dir) {
+        Ok(disk) => disk,
+        Err(e) => return CliOutput::fail(format!("create: {e}")),
+    };
+    match Database::create(&disk, settings) {
+        Ok(_db) => CliOutput::ok(format!("Database created at {dir}")),
+        Err(e) => CliOutput::fail(format!("create: {e}")),
+    }
 }
 
-fn cmd_check(args: &[String]) -> Result<String, String> {
-    let Some(dir) = args.first() else {
-        return Err("check: missing directory argument\n\n".to_owned() + USAGE);
-    };
-    if args.len() > 2 {
-        let Some(extra) = args.get(2) else {
-            return Err("check: unexpected argument".to_owned());
-        };
-        return Err(format!("check: unexpected argument: {extra}"));
+fn warning_line(problem: Option<MarkProblem>) -> String {
+    problem.map_or_default(mark_problem_warning)
+}
+
+fn append_stderr(first: String, second: &str) -> String {
+    if second.is_empty() {
+        first
+    } else if first.is_empty() {
+        second.to_owned()
+    } else {
+        format!("{first}\n{second}")
     }
-    let disk = RealFs::new(dir).map_err(|e| format!("check: {e}"))?;
-    let mut db = Database::open(&disk).map_err(|e| format!("check: {e}"))?;
-    let problem = db.mark_problem();
+}
+
+fn cmd_check(dir: &str) -> CliOutput {
+    let disk = match RealFs::new(dir) {
+        Ok(disk) => disk,
+        Err(e) => return CliOutput::fail(format!("check: {e}")),
+    };
+    let mut db = match Database::open(&disk) {
+        Ok(db) => db,
+        Err(e) => return CliOutput::fail(format!("check: {e}")),
+    };
+    let warning = warning_line(db.mark_problem());
     match db.check() {
-        Ok(()) => Ok(with_mark_warning("OK".to_owned(), problem)),
-        Err(e) => Err(with_mark_warning(format!("check: {e}"), problem)),
+        Ok(()) => CliOutput::ok("OK").with_stderr(warning),
+        Err(e) => CliOutput::fail(append_stderr(format!("check: {e}"), &warning)),
     }
 }
 
-fn cmd_settings(args: &[String]) -> Result<String, String> {
-    let Some(dir) = args.first() else {
-        return Err("settings: missing directory argument\n\n".to_owned() + USAGE);
+fn cmd_settings(dir: &str, changes: &SettingsChanges) -> CliOutput {
+    let disk = match RealFs::new(dir) {
+        Ok(disk) => disk,
+        Err(e) => return CliOutput::fail(format!("settings: {e}")),
     };
-    let changes = parse_flags(args, 2).map_err(|e| format!("settings: {e}"))?;
-    let disk = RealFs::new(dir).map_err(|e| format!("settings: {e}"))?;
-    let mut db = Database::open(&disk).map_err(|e| format!("settings: {e}"))?;
-    let problem = db.mark_problem();
+    let mut db = match Database::open(&disk) {
+        Ok(db) => db,
+        Err(e) => return CliOutput::fail(format!("settings: {e}")),
+    };
+    let warning = warning_line(db.mark_problem());
     let current = db.superblock().settings;
-    if changes.changed() {
+    let result = if changes.changed() {
         let new_settings = changes.apply(current);
         match db.set_settings(new_settings) {
-            Ok(()) => Ok(with_mark_warning(
-                format!(
-                    "Settings updated: require_goal={}, history_len={}",
-                    new_settings.require_goal, new_settings.history_len
-                ),
-                problem,
+            Ok(()) => Ok(format!(
+                "Settings updated: require_goal={}, history_len={}",
+                new_settings.require_goal, new_settings.history_len
             )),
-            Err(e) => Err(with_mark_warning(format!("settings: {e}"), problem)),
+            Err(e) => Err(format!("settings: {e}")),
         }
     } else {
-        Ok(with_mark_warning(
-            format!(
-                "Current settings: require_goal={}, history_len={}",
-                current.require_goal, current.history_len
-            ),
-            problem,
+        Ok(format!(
+            "Current settings: require_goal={}, history_len={}",
+            current.require_goal, current.history_len
         ))
+    };
+    match result {
+        Ok(text) => CliOutput::ok(text).with_stderr(warning),
+        Err(text) => CliOutput::fail(append_stderr(text, &warning)),
     }
 }
 
@@ -256,13 +194,6 @@ fn mark_problem_warning(problem: MarkProblem) -> String {
         MarkProblem::Unreadable(kind) => format!(
             "warning: confirmation mark could not be read ({kind:?}); the mark was rewritten"
         ),
-    }
-}
-
-fn with_mark_warning(output: String, problem: Option<MarkProblem>) -> String {
-    match problem {
-        Some(problem) => format!("{output}\n{}", mark_problem_warning(problem)),
-        None => output,
     }
 }
 
@@ -366,53 +297,64 @@ fn parse_json_strict(text: &str) -> Result<Value, String> {
         .map_err(|err| format!("Bad JSON: {err}"))
 }
 
-fn cmd_request(args: &[String]) -> Result<String, String> {
-    let Some(dir) = args.first() else {
-        return Err(USAGE.to_owned());
-    };
-    let Some(request_str) = args.get(1) else {
-        return Err("missing JSON request\n\n".to_owned() + USAGE);
-    };
-    if args.len() > 2 {
-        let Some(extra) = args.get(2) else {
-            return Err("unexpected argument".to_owned());
-        };
-        return Err(format!("unexpected argument: {extra}"));
-    }
-    let request: Value = match parse_json_strict(request_str) {
-        Ok(v) => v,
+fn cmd_request(dir: &str, input: &RequestInput) -> CliOutput {
+    let request_str = match read_request(input) {
+        Ok(text) => text,
         Err(message) => {
-            return Err(json!({
-                "ok": false,
-                "error": "invalid_request",
-                "message": message
-            })
-            .to_string());
+            return CliOutput::refused(error_response("invalid_request", &message).to_string());
+        }
+    };
+    let request: Value = match parse_json_strict(&request_str) {
+        Ok(value) => value,
+        Err(message) => {
+            return CliOutput::refused(
+                json!({
+                    "ok": false,
+                    "error": "invalid_request",
+                    "message": message
+                })
+                .to_string(),
+            );
         }
     };
     let disk = match RealFs::new(dir) {
-        Ok(d) => d,
+        Ok(disk) => disk,
         Err(e) => {
-            return Err(json!({
-                "ok": false,
-                "error": "storage_error",
-                "message": e.to_string()
-            })
-            .to_string());
+            return CliOutput::refused(
+                json!({
+                    "ok": false,
+                    "error": "storage_error",
+                    "message": e.to_string()
+                })
+                .to_string(),
+            );
         }
     };
     let mut db = match Database::open(&disk) {
         Ok(db) => db,
-        Err(e) => {
-            return Err(db_error_response(&e).to_string());
-        }
+        Err(e) => return CliOutput::refused(db_error_response(&e).to_string()),
     };
     let response = attach_mark_problem(handle_request(&mut db, &request), db.mark_problem());
     let text = response.to_string();
     if response.get("ok").and_then(Value::as_bool) == Some(true) {
-        Ok(text)
+        CliOutput::ok(text)
     } else {
-        Err(text)
+        CliOutput::refused(text)
+    }
+}
+
+fn read_request(input: &RequestInput) -> Result<String, String> {
+    match input {
+        RequestInput::Inline(text) => Ok(text.clone()),
+        RequestInput::File(path) => std::fs::read_to_string(path)
+            .map_err(|e| format!("failed to read request file {path}: {e}")),
+        RequestInput::Stdin => {
+            let mut text = String::new();
+            let _bytes = io::stdin()
+                .read_to_string(&mut text)
+                .map_err(|e| format!("failed to read request from stdin: {e}"))?;
+            Ok(text)
+        }
     }
 }
 
