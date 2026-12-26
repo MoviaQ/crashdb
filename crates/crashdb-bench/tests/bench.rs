@@ -160,8 +160,11 @@ fn arguments_choose_the_size_and_the_report_file() {
         }
     );
     assert_eq!(target, Some(PathBuf::from("out.md")));
-    assert!(parse(&["a.md", "b.md"]).is_err());
-    assert!(parse(&["--help"]).is_err());
+    assert_eq!(
+        parse(&["a.md", "b.md"]).unwrap_err().to_string(),
+        cli::USAGE
+    );
+    assert_eq!(parse(&["--help"]).unwrap_err().to_string(), cli::USAGE);
 }
 
 #[test]
@@ -180,11 +183,19 @@ fn the_report_is_written_to_the_file_and_the_data_is_removed() {
 
 #[test]
 fn a_wrong_argument_fails_the_program_with_its_usage() {
+    let dir = temp_dir("usage");
+    std::fs::write(
+        dir.join("target"),
+        "a file, so a benchmark cannot start here",
+    )
+    .unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_crashdb-bench"))
         .arg("--nope")
+        .current_dir(&dir)
         .output()
         .unwrap();
     assert!(!output.status.success());
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(text.contains(cli::USAGE), "{text}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

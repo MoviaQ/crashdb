@@ -124,5 +124,6 @@ fn a_missing_measurement_is_an_error() {
         samples: Vec::new(),
         profiles: Vec::new(),
     };
-    assert!(report::render(&config(), &measured, "machine").is_err());
+    let error = report::render(&config(), &measured, "machine").unwrap_err();
+    assert!(error.to_string().starts_with("no samples of "), "{error}");
 }
