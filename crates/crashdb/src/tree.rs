@@ -1410,6 +1410,25 @@ mod tests {
     }
 
     #[test]
+    fn a_page_newer_than_the_superblock_is_reported_before_the_walk() {
+        let mut newer = leaf(2, &[(b"a", b"1")]);
+        newer.generation = 2;
+        let mut fixture = unwalked(2, [newer]);
+        let is_expected = |err: Option<StoreError>| {
+            matches!(
+                err,
+                Some(StoreError::PageNewerThanSuperblock {
+                    page_id: 2,
+                    page: 2,
+                    superblock: 1
+                })
+            )
+        };
+        assert!(is_expected(fixture.get(b"a").err()));
+        assert!(is_expected(fixture.scan_from(b"a").err()));
+    }
+
+    #[test]
     fn a_tree_that_is_too_deep_is_reported_before_the_walk() {
         let last = u64::try_from(MAX_DEPTH).unwrap() + 3;
         let chain = (2..last).map(|page_id| internal(page_id, &[(b"", page_id + 1)]));
