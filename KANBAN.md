@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-041 | [Szybsze odczyty po kluczu](docs/tasks.md#cd-041) | Claude Code | Gałąź `cd-041-point-reads`. Profil i poprawka w toku. |
 
 ## Przegląd
 
@@ -42,7 +44,6 @@ Brak.
 |---|---|---|---|---|
 | CD-040 | [Błędy CLI po CD-033](docs/tasks.md#cd-040) | Poprawki | 🟡 Średnie | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
-| CD-041 | [Szybsze odczyty po kluczu](docs/tasks.md#cd-041) | 5 | 🔴 Trudne | — |
 | CD-042 | [Szybsze przeglądanie kluczy (skan)](docs/tasks.md#cd-042) | 5 | 🔴 Trudne | — |
 | CD-043 | [Szybszy start bazy](docs/tasks.md#cd-043) | 5 | 🔴 Trudne | — |
 | CD-019 | [Zatwierdzanie grupowe i ponowny pomiar](docs/tasks.md#cd-019) | 5 | 🔴 Trudne | — |
