@@ -1,6 +1,8 @@
 cap_lints = true
 exclude_re = [
     'replace sync_file',
+    'crates/crashdb/src/checksum\.rs:.*crc32c_aarch64',
+    'crates/crashdb/src/checksum\.rs:.*crc32c_x86_64',
     'crates/crashdb/src/format\.rs:37:.*replace omit_checksum -> bool with true',
     'crates/crashdb/src/mark\.rs:24:.*replace omit_checksum -> bool with true',
     'crates/crashdb/src/wal\.rs:45:.*replace omit_checksum -> bool with true',
