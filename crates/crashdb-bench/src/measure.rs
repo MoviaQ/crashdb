@@ -163,7 +163,7 @@ fn one(config: &Config, kind: Kind, samples: &mut Vec<Sample>) -> Result<()> {
     let started = Instant::now();
     load(engine.as_mut(), config.keys)?;
     record(Metric::Load, millis(started.elapsed()));
-    drop(engine);
+    engine.close()?;
 
     let started = Instant::now();
     let mut engine = kind.open(&dir)?;
@@ -197,7 +197,7 @@ fn one(config: &Config, kind: Kind, samples: &mut Vec<Sample>) -> Result<()> {
             record(metric, millis(latency));
         }
     }
-    drop(engine);
+    engine.close()?;
     std::fs::remove_dir_all(&dir)?;
     Ok(())
 }
@@ -261,7 +261,7 @@ fn profiles(config: &Config) -> Result<Vec<Profile>> {
     let started = Instant::now();
     load(&mut db, config.keys)?;
     measured("load", started);
-    drop(db);
+    db.close()?;
     let _closing = ledger.take();
 
     let started = Instant::now();
@@ -337,6 +337,10 @@ mod tests {
                 entries: self.entries,
                 bytes: 0,
             })
+        }
+
+        fn close(self: Box<Self>) -> Result<()> {
+            Ok(())
         }
     }
 

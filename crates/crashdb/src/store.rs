@@ -161,6 +161,7 @@ pub struct Store<F> {
     file: F,
     superblock: Superblock,
     tree: Tree,
+    superblock_is_durable: bool,
     needs_reopen: bool,
 }
 
@@ -210,6 +211,7 @@ impl<F: DiskFile> Store<F> {
             file,
             superblock,
             tree: Tree::new(FIRST_PAGE_ID, cache_frames),
+            superblock_is_durable: true,
             needs_reopen: false,
         })
     }
@@ -219,6 +221,15 @@ impl<F: DiskFile> Store<F> {
     }
 
     pub fn open_with_cache<D: Disk<File = F>>(
+        disk: &D,
+        cache_frames: usize,
+    ) -> Result<Self, StoreError> {
+        let mut store = Self::open_unwalked(disk, cache_frames)?;
+        store.secure()?;
+        Ok(store)
+    }
+
+    pub(crate) fn open_unwalked<D: Disk<File = F>>(
         disk: &D,
         cache_frames: usize,
     ) -> Result<Self, StoreError> {
@@ -249,20 +260,27 @@ impl<F: DiskFile> Store<F> {
             });
         }
         let tree = Tree::open(
-            &mut file,
             superblock.root_page_id,
             superblock.generation,
             superblock.page_count,
             cache_frames,
-        )?;
-
-        write_superblock(&mut file, &superblock)?;
+        );
         Ok(Self {
             file,
             superblock,
             tree,
+            superblock_is_durable: false,
             needs_reopen: false,
         })
+    }
+
+    fn secure(&mut self) -> Result<(), StoreError> {
+        self.tree.walk(&self.file)?;
+        if !self.superblock_is_durable {
+            write_superblock(&mut self.file, &self.superblock)?;
+            self.superblock_is_durable = true;
+        }
+        Ok(())
     }
 
     pub fn checkpoint(&mut self, log: LogPosition) -> Result<(), StoreError> {
@@ -282,6 +300,7 @@ impl<F: DiskFile> Store<F> {
             .generation
             .checked_add(1)
             .ok_or(StoreError::GenerationsExhausted)?;
+        self.secure()?;
         let old_page_count = self.superblock.page_count;
         let rebuilt = self
             .tree

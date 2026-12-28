@@ -316,7 +316,8 @@ struct Recovery<F> {
 }
 
 impl<F: DiskFile> Recovery<F> {
-    fn replay(&mut self, journal: &F, journal_id: &[u8; WAL_ID_LEN]) -> Result<(), DbError> {
+    fn replay(&mut self, journal: &F, journal_id: &[u8; WAL_ID_LEN]) -> Result<bool, DbError> {
+        let mut is_damaged = false;
         let mut expected_lsn = self.last_lsn.checked_add(1);
         let mut open: Option<OpenTransaction> = None;
         wal::scan(journal, journal_id, |found| {
@@ -326,7 +327,10 @@ impl<F: DiskFile> Recovery<F> {
                     self.confirm(&found.record.body);
                     return Ok(());
                 }
-                Found::Damage(_) => return Ok(()),
+                Found::Damage(_) => {
+                    is_damaged = true;
+                    return Ok(());
+                }
             };
             self.confirm(&body);
             let inconsistent = || DbError::InconsistentJournal { lsn };
@@ -387,7 +391,8 @@ impl<F: DiskFile> Recovery<F> {
                 }
             }
             Ok(())
-        })
+        })?;
+        Ok(!is_damaged && open.is_none())
     }
 
     fn confirm(&mut self, body: &RecordBody) {
@@ -455,7 +460,7 @@ impl<F: DiskFile> Database<F> {
     }
 
     pub fn open_with<D: Disk<File = F>>(disk: &D, options: Options) -> Result<Self, DbError> {
-        let store = Store::open_with_cache(disk, options.cache_frames)?;
+        let store = Store::open_unwalked(disk, options.cache_frames)?;
         let superblock = *store.superblock();
         let journal = match disk.open(WAL_FILE) {
             Ok(journal) => journal,
@@ -472,7 +477,7 @@ impl<F: DiskFile> Database<F> {
             last_lsn: superblock.checkpoint_lsn,
             confirmed: loaded.confirmed_through,
         };
-        recovery.replay(&journal, &superblock.wal_id)?;
+        let ends_cleanly = recovery.replay(&journal, &superblock.wal_id)?;
         if recovery.confirmed > recovery.last_tx {
             return Err(DbError::ConfirmedDataLost {
                 recovered: recovery.last_tx,
@@ -485,20 +490,32 @@ impl<F: DiskFile> Database<F> {
         };
         let mut db = Self {
             store: recovery.store,
+            journal_len: journal.len()?,
             journal,
             mark,
             mark_problem: loaded.problem,
-            journal_len: 0,
             checkpoint_bytes: options.checkpoint_bytes,
             last_tx: recovery.last_tx,
             last_lsn: recovery.last_lsn,
             read_only: false,
         };
-        db.checkpoint()?;
         if db.mark_problem.is_some() {
+            db.checkpoint()?;
             db.mark.secure(db.last_tx)?;
+        } else if !ends_cleanly {
+            db.checkpoint()?;
+        } else if db.journal_len > 0 {
+            wal::rewrite(&mut db.journal)?;
+            db.mark.advance(db.last_tx)?;
         }
         Ok(db)
+    }
+
+    pub fn close(mut self) -> Result<(), DbError> {
+        if self.journal_len == 0 && !self.read_only {
+            return Ok(());
+        }
+        self.checkpoint()
     }
 
     pub fn commit(&mut self, transaction: &Transaction) -> Result<u64, DbError> {
@@ -695,6 +712,10 @@ impl<F: DiskFile> Database<F> {
             Some(entry) => Ok(Some(HistoryMatch::Goal(entry))),
             None => Ok(Some(HistoryMatch::NoGoal)),
         }
+    }
+
+    pub fn last_tx(&self) -> u64 {
+        self.last_tx
     }
 
     pub fn superblock(&self) -> &Superblock {
