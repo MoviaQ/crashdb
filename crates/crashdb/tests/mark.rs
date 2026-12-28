@@ -250,6 +250,21 @@ fn closing_makes_the_mark_durable() {
 }
 
 #[test]
+fn opening_marks_a_recovered_transaction_as_confirmed() {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    let mark = disk.operations().unwrap() + 3;
+    disk.inject(mark, Fault::Error(ErrorKind::Other)).unwrap();
+    let _err = db.commit(&put("a")).unwrap_err();
+    drop(db);
+    assert_eq!(marked(&disk).unwrap(), 0);
+    let db = Database::open(&disk).unwrap();
+    assert_eq!(db.last_tx(), 1);
+    drop(db);
+    assert_eq!(marked(&disk).unwrap(), 1);
+}
+
+#[test]
 fn a_plain_crash_never_refuses_the_start() {
     let run = |disk: &SimDisk, confirmed: &mut u64| -> Result<(), DbError> {
         let options = Options {

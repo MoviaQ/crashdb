@@ -163,7 +163,7 @@ fn one(config: &Config, kind: Kind, samples: &mut Vec<Sample>) -> Result<()> {
     let started = Instant::now();
     load(engine.as_mut(), config.keys)?;
     record(Metric::Load, millis(started.elapsed()));
-    drop(engine);
+    engine.close()?;
 
     let started = Instant::now();
     let mut engine = kind.open(&dir)?;
@@ -197,7 +197,7 @@ fn one(config: &Config, kind: Kind, samples: &mut Vec<Sample>) -> Result<()> {
             record(metric, millis(latency));
         }
     }
-    drop(engine);
+    engine.close()?;
     std::fs::remove_dir_all(&dir)?;
     Ok(())
 }
@@ -261,7 +261,7 @@ fn profiles(config: &Config) -> Result<Vec<Profile>> {
     let started = Instant::now();
     load(&mut db, config.keys)?;
     measured("load", started);
-    drop(db);
+    db.close()?;
     let _closing = ledger.take();
 
     let started = Instant::now();
@@ -374,6 +374,18 @@ mod tests {
         let mut engine = Kind::Sqlite.create(&dir).unwrap();
         load(engine.as_mut(), 10).unwrap();
         assert!(reads(engine.as_mut(), 10, 10).unwrap() > Duration::ZERO);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn closing_crashdb_leaves_no_journal_to_replay() {
+        let dir = std::env::temp_dir().join(format!("crashdb-bench-close-{}", std::process::id()));
+        fresh(&dir).unwrap();
+        let mut engine = Kind::Crashdb.create(&dir).unwrap();
+        load(engine.as_mut(), 10).unwrap();
+        let journal = dir.join("data.wal");
+        assert!(std::fs::metadata(&journal).unwrap().len() > 0);
+        engine.close().unwrap();
+        assert_eq!(std::fs::metadata(&journal).unwrap().len(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

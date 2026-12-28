@@ -107,6 +107,13 @@ A checkpoint happens only between groups of transactions.
    `fsync` it.
 6. Return old pages for reuse.
 
+The first checkpoint after startup begins with a walk of the whole tree, which
+checks every page and finds the free ones, and then writes the current superblock
+again. When a page is corrupt or has a generation newer than the superblock,
+nothing is written and the database stops accepting writes
+([decision 0020](decisions/0020-fast-start.md)). Closing the database makes a
+checkpoint when the journal is not empty.
+
 Until the end of step 4 the old tree version and the full journal are valid. From
 that moment the new version is valid. There is no moment when both are missing.
 
@@ -114,9 +121,10 @@ that moment the new version is valid. There is no moment when both are missing.
 
 1. Pick the valid superblock with the higher generation. When both are corrupt,
    refuse to start.
-2. Walk the whole tree and check page checksums. Pages the tree does not lead to
-   are free. Refuse to start when a tree page is corrupt or has a generation newer
-   than the superblock (that is, someone already overwrote it).
+2. Do not walk the tree. Every page is checked when it is read from disk: its
+   checksum, number and generation, and on the first visit also its key range and
+   place in the tree. A corrupt page gives an error, never a wrong value
+   ([decision 0020](decisions/0020-fast-start.md)).
 3. Replay transactions from the journal in order, up to the first corrupt record.
    Do not execute anything after it, but **scan the rest byte by byte** for
    valid records. The length stored in a corrupt record may also be wrong, so it
@@ -127,7 +135,11 @@ that moment the new version is valid. There is no moment when both are missing.
    found in the journal.
 5. **If P is greater than R, confirmed data was lost: refuse to start** and say
    which transactions are missing.
-6. Otherwise, make a checkpoint, clear the journal and start working.
+6. Otherwise start working. With an empty journal and a healthy mark, nothing is
+   written. A journal that ends cleanly is written again in place, synchronised
+   with `fsync` and continued. The first commit after startup writes the current
+   superblock again with `fsync` before it touches the journal. In the remaining cases make a checkpoint and clear
+   the journal.
 
 Example: the database recovered transactions up to 56, record 57 is corrupt.
 
@@ -200,7 +212,9 @@ beginning of a group that was being committed: in order and without gaps.
 | During recovery | The next startup gives the same result |
 
 Separate tests corrupt confirmed data, including the newer superblock after the
-journal was shortened, and check that the database refuses to start.
+journal was shortened, and check that the database refuses to start. For a
+corrupt tree page they check that the database reports it when the page is needed
+and never returns a wrong value.
 
 **Tests of the tests themselves.** We deliberately break the engine, for example
 remove `fsync` before the answer or swap checkpoint steps 2 and 3. The tests must
@@ -230,9 +244,10 @@ They came out when assembling the decisions into one document. Approved on
 2. **Only committed transactions go into the journal.** An abandoned one leaves no
    trace in it, so `Abort` and `Checkpoint` records are unnecessary. The player
    knows an abandoned transaction's goal from the event journal.
-3. **Every startup checks the whole tree and ends with a checkpoint.** There is no
-   need to keep a list of free pages, and damage becomes visible right away. Cost:
-   startup takes longer, the larger the database.
+3. **The first checkpoint after startup checks the whole tree.** There is no need
+   to keep a list of free pages. Until 2026-12-28 every startup did this and ended
+   with a checkpoint; [decision 0020](decisions/0020-fast-start.md) moved it,
+   because startup took longer, the larger the database.
 4. A **journal identifier** protects against confusing records, and a **mark
    saved before shortening the journal** lets us detect a corrupt superblock.
 5. **Settings live in the superblock** and are changed while the database is

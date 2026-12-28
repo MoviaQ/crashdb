@@ -340,6 +340,18 @@ pub fn scan<E: From<io::Error>>(
     walk(source, wal_id, visit)
 }
 
+pub(crate) fn rewrite(file: &mut impl DiskFile) -> io::Result<()> {
+    let len = file.len()?;
+    let mut bytes = vec![0; CHUNK_LEN];
+    for offset in (0..len).step_by(CHUNK_LEN) {
+        let left = usize::try_from(len.saturating_sub(offset)).unwrap_or(usize::MAX);
+        bytes.truncate(left);
+        file.read_exact_at(offset, &mut bytes)?;
+        file.write_at(offset, &bytes)?;
+    }
+    file.sync()
+}
+
 pub fn read(file: &impl DiskFile, wal_id: &[u8; WAL_ID_LEN]) -> io::Result<JournalRead> {
     let mut read = JournalRead::default();
     scan(file, wal_id, |found| {
