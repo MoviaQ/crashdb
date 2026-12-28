@@ -150,6 +150,10 @@ impl<'a> Node<'a> {
         self.page_id == rebuilt.page_id && *self.body == *rebuilt.body
     }
 
+    pub(crate) fn page_id(self) -> u64 {
+        self.page_id
+    }
+
     pub(crate) fn corrupt(self, reason: &'static str) -> TreeError {
         TreeError::CorruptPage {
             page_id: self.page_id,

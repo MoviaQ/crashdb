@@ -1,7 +1,7 @@
 mod node;
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashSet, btree_map};
+use std::collections::{BTreeMap, HashMap, HashSet, btree_map};
 use std::error::Error;
 use std::fmt;
 use std::iter::Peekable;
@@ -24,6 +24,10 @@ pub const MAX_VALUE_LEN: usize = 1024;
 const MAX_DEPTH: usize = 64;
 
 const NO_CHILDREN: &str = "internal page has no children";
+const MANY_PATHS: &str = "more than one path leads to it";
+const OUTSIDE_RANGE: &str = "key outside the range given by the higher page";
+const TOO_DEEP: &str = "the tree is too deep";
+const NOT_VISITED: &str = "a page below it was read before it was checked";
 const CYCLE: &str = "the tree leads from it back to itself";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,10 +65,139 @@ impl fmt::Display for TreeError {
 impl Error for TreeError {}
 
 #[derive(Debug)]
+enum Pages {
+    Unwalked(Visited),
+    Walked(HashSet<u64>),
+}
+
+impl Pages {
+    fn contains(&self, page_id: u64) -> bool {
+        match self {
+            Self::Unwalked(visited) => (FIRST_PAGE_ID..visited.page_count).contains(&page_id),
+            Self::Walked(ids) => ids.contains(&page_id),
+        }
+    }
+
+    fn check_id(&self, page_id: u64) -> Result<(), StoreError> {
+        if self.contains(page_id) {
+            return Ok(());
+        }
+        Err(match self {
+            Self::Unwalked(visited) => StoreError::PageOutOfRange {
+                page_id,
+                page_count: visited.page_count,
+            },
+            Self::Walked(_) => TreeError::MissingPage { page_id }.into(),
+        })
+    }
+
+    fn check_generation(&self, page: &Page) -> Result<(), StoreError> {
+        self.check_generation_values(page.page_id, page.generation)
+    }
+
+    fn check_generation_values(&self, page_id: u64, page_gen: u64) -> Result<(), StoreError> {
+        match self {
+            Self::Unwalked(visited) => {
+                check_generation_values(page_id, page_gen, visited.generation)
+            }
+            Self::Walked(_) => Ok(()),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Visited {
+    generation: u64,
+    page_count: u64,
+    places: HashMap<u64, Option<Place>>,
+    internal: HashMap<u64, Subtree>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Place {
+    parent: u64,
+    index: usize,
+}
+
+impl Visited {
+    fn root(&self, page_id: u64) -> Option<(Option<Place>, Subtree)> {
+        (!self.places.contains_key(&page_id)).then(|| (None, Subtree::whole(page_id)))
+    }
+
+    fn child(
+        &self,
+        parent: Node<'_>,
+        index: usize,
+    ) -> Result<Option<(Option<Place>, Subtree)>, TreeError> {
+        let page_id = parent.child(index)?;
+        let place = Some(Place {
+            parent: parent.page_id(),
+            index,
+        });
+        match self.places.get(&page_id) {
+            Some(known) if *known == place => return Ok(None),
+            Some(_) => {
+                return Err(TreeError::CorruptPage {
+                    page_id,
+                    reason: MANY_PATHS,
+                });
+            }
+            None => {}
+        }
+        let Some(subtree) = self.internal.get(&parent.page_id()) else {
+            return Err(parent.corrupt(NOT_VISITED));
+        };
+        Ok(Some((place, subtree.child(parent, index)?)))
+    }
+
+    fn add(
+        &mut self,
+        page: &Page,
+        place: Option<Place>,
+        subtree: Subtree,
+    ) -> Result<(), StoreError> {
+        self.add_node(Node::new(page), place, subtree)
+    }
+
+    fn add_node(
+        &mut self,
+        node: Node<'_>,
+        place: Option<Place>,
+        subtree: Subtree,
+    ) -> Result<(), StoreError> {
+        check_node(node, &node.entries()?, &subtree)?;
+        let _new = self.places.insert(node.page_id(), place);
+        if node.page_type() == PageType::Internal {
+            let _new = self.internal.insert(node.page_id(), subtree);
+        }
+        Ok(())
+    }
+}
+
+fn check_generation(page: &Page, generation: u64) -> Result<(), StoreError> {
+    check_generation_values(page.page_id, page.generation, generation)
+}
+
+fn check_generation_values(
+    page_id: u64,
+    page_generation: u64,
+    generation: u64,
+) -> Result<(), StoreError> {
+    if page_generation > generation {
+        return Err(StoreError::PageNewerThanSuperblock {
+            page_id,
+            page: page_generation,
+            superblock: generation,
+        });
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
 pub(crate) struct Tree {
     root: u64,
     pending: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
-    live: HashSet<u64>,
+    live: Pages,
     cache: PageCache,
 }
 
@@ -86,11 +219,48 @@ impl<F: DiskFile> Pager<'_, F> {
         cache.get(page_id).ok_or(StoreError::CacheAllInUse)
     }
 
-    fn load_live(&mut self, live: &HashSet<u64>, page_id: u64) -> Result<Arc<Page>, StoreError> {
-        if !live.contains(&page_id) {
-            return Err(TreeError::MissingPage { page_id }.into());
+    fn load_live(&mut self, live: &Pages, page_id: u64) -> Result<Arc<Page>, StoreError> {
+        live.check_id(page_id)?;
+        let page = self.load(page_id)?;
+        live.check_generation(&page)?;
+        Ok(page)
+    }
+
+    fn load_root(&mut self, live: &mut Pages, page_id: u64) -> Result<Arc<Page>, StoreError> {
+        let first_visit = match live {
+            Pages::Unwalked(visited) => visited.root(page_id),
+            Pages::Walked(_) => None,
+        };
+        self.load_visited(live, page_id, first_visit)
+    }
+
+    fn load_child(
+        &mut self,
+        live: &mut Pages,
+        parent: Arc<Page>,
+        index: usize,
+    ) -> Result<Arc<Page>, StoreError> {
+        let node = Node::new(&parent);
+        let page_id = node.child(index)?;
+        let first_visit = match live {
+            Pages::Unwalked(visited) => visited.child(node, index)?,
+            Pages::Walked(_) => None,
+        };
+        drop(parent);
+        self.load_visited(live, page_id, first_visit)
+    }
+
+    fn load_visited(
+        &mut self,
+        live: &mut Pages,
+        page_id: u64,
+        first_visit: Option<(Option<Place>, Subtree)>,
+    ) -> Result<Arc<Page>, StoreError> {
+        let page = self.load_live(live, page_id)?;
+        if let (Pages::Unwalked(visited), Some((place, subtree))) = (live, first_visit) {
+            visited.add(&page, place, subtree)?;
         }
-        self.load(page_id)
+        Ok(page)
     }
 
     fn put_dirty(&mut self, page: Page) -> Result<(), StoreError> {
@@ -111,61 +281,41 @@ impl Tree {
         Self {
             root,
             pending: BTreeMap::new(),
-            live: HashSet::from([root]),
+            live: Pages::Walked(HashSet::from([root])),
             cache: PageCache::new(cache_frames),
         }
     }
 
-    pub(crate) fn open<F: DiskFile>(
-        file: &mut F,
+    pub(crate) fn open(
         root: u64,
         generation: u64,
         page_count: u64,
         cache_frames: NonZeroUsize,
-    ) -> Result<Self, StoreError> {
-        let mut cache = PageCache::new(cache_frames);
-        let live = {
-            let mut pager = Pager {
-                file,
-                cache: &mut cache,
-            };
-            verify_tree(
-                root,
-                |page_id| pager.load(page_id),
-                |page_id| {
-                    if (FIRST_PAGE_ID..page_count).contains(&page_id) {
-                        Ok(())
-                    } else {
-                        Err(StoreError::PageOutOfRange {
-                            page_id,
-                            page_count,
-                        })
-                    }
-                },
-                |page_id, page| {
-                    if page.generation > generation {
-                        Err(StoreError::PageNewerThanSuperblock {
-                            page_id,
-                            page: page.generation,
-                            superblock: generation,
-                        })
-                    } else {
-                        Ok(())
-                    }
-                },
-            )?
-        };
-        Ok(Self {
+    ) -> Self {
+        Self {
             root,
             pending: BTreeMap::new(),
-            live,
-            cache,
-        })
+            live: Pages::Unwalked(Visited {
+                generation,
+                page_count,
+                places: HashMap::new(),
+                internal: HashMap::new(),
+            }),
+            cache: PageCache::new(cache_frames),
+        }
+    }
+
+    pub(crate) fn walk<F: DiskFile>(&mut self, file: &F) -> Result<(), StoreError> {
+        if let Pages::Unwalked(visited) = &self.live {
+            let live = verify_tree(self.root, file, &self.live, visited.generation)?;
+            self.live = Pages::Walked(live);
+        }
+        Ok(())
     }
 
     #[cfg(test)]
     pub(crate) fn has_page(&self, page_id: u64) -> bool {
-        self.live.contains(&page_id)
+        self.live.contains(page_id)
     }
 
     pub(crate) fn get<F: DiskFile>(
@@ -179,19 +329,10 @@ impl Tree {
         let Tree {
             root, live, cache, ..
         } = self;
-        let live: &HashSet<u64> = live;
         let mut pager = Pager { file, cache };
-        let mut page_id = *root;
-        let mut path: Vec<u64> = Vec::new();
+        let mut page = pager.load_root(live, *root)?;
+        let mut path = vec![*root];
         loop {
-            if path.contains(&page_id) {
-                return Err(TreeError::CorruptPage {
-                    page_id,
-                    reason: CYCLE,
-                }
-                .into());
-            }
-            let page = pager.load_live(live, page_id)?;
             let node = Node::new(&page);
             match node.page_type() {
                 PageType::Leaf => {
@@ -208,8 +349,15 @@ impl Tree {
                         return Err(node.corrupt(NO_CHILDREN).into());
                     };
                     let child = node.child(index)?;
-                    path.push(page_id);
-                    page_id = child;
+                    if path.contains(&child) {
+                        return Err(TreeError::CorruptPage {
+                            page_id: child,
+                            reason: CYCLE,
+                        }
+                        .into());
+                    }
+                    path.push(child);
+                    page = pager.load_child(live, page, index)?;
                 }
             }
         }
@@ -247,21 +395,13 @@ impl Tree {
             live,
             cache,
         } = &mut *self;
-        let live: &HashSet<u64> = live;
         let mut pager = Pager { file, cache };
         let mut path: Vec<PathStep> = Vec::new();
         let mut page_id = *root;
+        let mut page = pager.load_root(live, page_id)?;
         let first_leaf;
         let leaf_index;
         loop {
-            if path.iter().any(|step| step.page_id == page_id) {
-                return Err(TreeError::CorruptPage {
-                    page_id,
-                    reason: CYCLE,
-                }
-                .into());
-            }
-            let page = pager.load_live(live, page_id)?;
             let node = Node::new(&page);
             if node.page_type() == PageType::Internal {
                 let not_after = node.count_while(key, Ordering::is_le)?;
@@ -270,6 +410,14 @@ impl Tree {
                 };
                 let child = node.child(index)?;
                 path.push(PathStep { page_id, index });
+                if path.iter().any(|step| step.page_id == child) {
+                    return Err(TreeError::CorruptPage {
+                        page_id: child,
+                        reason: CYCLE,
+                    }
+                    .into());
+                }
+                page = pager.load_child(live, page, index)?;
                 page_id = child;
             } else {
                 leaf_index = match start {
@@ -345,9 +493,9 @@ impl Tree {
             live,
             cache,
         } = self;
-        let live: &HashSet<u64> = live;
+        let live: &Pages = live;
         let free_ids = (FIRST_PAGE_ID..old_page_count)
-            .filter(move |id| !live.contains(id))
+            .filter(move |id| !live.contains(*id))
             .chain(old_page_count..u64::MAX);
         rebuild_parts(file, cache, root, pending, live, generation, free_ids)
     }
@@ -361,12 +509,14 @@ impl Tree {
     }
 
     pub(crate) fn install(&mut self, rebuilt: Rebuilt) {
-        for page_id in rebuilt.replaced {
-            let _removed = self.live.remove(&page_id);
-            let _old = self.cache.remove(page_id);
+        for page_id in &rebuilt.replaced {
+            let _old = self.cache.remove(*page_id);
         }
-        for page_id in rebuilt.added {
-            let _new = self.live.insert(page_id);
+        if let Pages::Walked(ids) = &mut self.live {
+            for page_id in &rebuilt.replaced {
+                let _removed = ids.remove(page_id);
+            }
+            ids.extend(rebuilt.added);
         }
         self.root = rebuilt.root;
         self.pending.clear();
@@ -374,7 +524,7 @@ impl Tree {
 
     pub(crate) fn discard_uncommitted(&mut self) {
         let live = &self.live;
-        self.cache.retain(|id| live.contains(&id));
+        self.cache.retain(|id| live.contains(id));
     }
 
     pub(crate) fn check<F: DiskFile>(
@@ -382,31 +532,10 @@ impl Tree {
         file: &mut F,
         generation: u64,
     ) -> Result<(), StoreError> {
-        let Tree { root, live, .. } = self;
-        let root = *root;
-        let live: &HashSet<u64> = live;
-        let seen = verify_tree(
-            root,
-            |page_id| read_page(file, page_id).map(Arc::new),
-            |page_id| {
-                if live.contains(&page_id) {
-                    Ok(())
-                } else {
-                    Err(TreeError::MissingPage { page_id }.into())
-                }
-            },
-            |page_id, page| {
-                if page.generation > generation {
-                    Err(StoreError::PageNewerThanSuperblock {
-                        page_id,
-                        page: page.generation,
-                        superblock: generation,
-                    })
-                } else {
-                    Ok(())
-                }
-            },
-        )?;
+        let Pages::Walked(live) = &self.live else {
+            return self.walk(file);
+        };
+        let seen = verify_tree(self.root, file, &self.live, generation)?;
         if let Some(page_id) = live.iter().copied().find(|id| !seen.contains(id)) {
             return Err(TreeError::CorruptPage {
                 page_id,
@@ -418,30 +547,22 @@ impl Tree {
     }
 }
 
-fn verify_tree(
+fn verify_tree<F: DiskFile>(
     root: u64,
-    mut load: impl FnMut(u64) -> Result<Arc<Page>, StoreError>,
-    mut before_load: impl FnMut(u64) -> Result<(), StoreError>,
-    mut after_load: impl FnMut(u64, &Page) -> Result<(), StoreError>,
+    file: &F,
+    live: &Pages,
+    generation: u64,
 ) -> Result<HashSet<u64>, StoreError> {
     let mut seen = HashSet::new();
     let mut leaf_depth = None;
-    let mut to_visit = vec![Subtree {
-        page_id: root,
-        depth: 0,
-        lower: Vec::new(),
-        upper: None,
-    }];
+    let mut to_visit = vec![Subtree::whole(root)];
     while let Some(subtree) = to_visit.pop() {
-        before_load(subtree.page_id)?;
-        let page = load(subtree.page_id)?;
-        after_load(subtree.page_id, &page)?;
+        live.check_id(subtree.page_id)?;
+        let page = read_page(file, subtree.page_id)?;
+        check_generation(&page, generation)?;
         let node = Node::new(&page);
         if !seen.insert(subtree.page_id) {
-            return Err(node.corrupt("more than one path leads to it").into());
-        }
-        if subtree.depth > MAX_DEPTH {
-            return Err(node.corrupt("the tree is too deep").into());
+            return Err(node.corrupt(MANY_PATHS).into());
         }
         let entries = node.entries()?;
         check_node(node, &entries, &subtree)?;
@@ -452,15 +573,8 @@ fn verify_tree(
                 }
             }
             PageType::Internal => {
-                let uppers = entries.iter().skip(1).map(|(key, _)| Some(key.clone()));
-                let uppers = uppers.chain([subtree.upper.clone()]);
-                for (index, ((key, _), upper)) in entries.iter().zip(uppers).enumerate() {
-                    to_visit.push(Subtree {
-                        page_id: node.child(index)?,
-                        depth: subtree.depth.saturating_add(1),
-                        lower: if index == 0 { &subtree.lower } else { key }.clone(),
-                        upper,
-                    });
+                for index in 0..entries.len() {
+                    to_visit.push(subtree.child(node, index)?);
                 }
             }
         }
@@ -517,7 +631,7 @@ fn rebuild_parts<'a, F: DiskFile, I: Iterator<Item = u64>>(
     cache: &'a mut PageCache,
     root: &mut u64,
     pending: &mut BTreeMap<Vec<u8>, Option<Vec<u8>>>,
-    live: &HashSet<u64>,
+    live: &Pages,
     generation: u64,
     free_ids: I,
 ) -> Result<Rebuilt, StoreError> {
@@ -544,7 +658,7 @@ fn rebuild_parts<'a, F: DiskFile, I: Iterator<Item = u64>>(
         }),
         Err(err) => {
             let Rebuild { pager, live, .. } = rebuild;
-            pager.cache.retain(|id| live.contains(&id));
+            pager.cache.retain(|id| live.contains(id));
             Err(err)
         }
     }
@@ -552,7 +666,7 @@ fn rebuild_parts<'a, F: DiskFile, I: Iterator<Item = u64>>(
 
 struct Rebuild<'a, 'b, F, I> {
     pager: Pager<'a, F>,
-    live: &'b HashSet<u64>,
+    live: &'b Pages,
     generation: u64,
     free_ids: I,
     #[cfg(feature = "test-breakage")]
@@ -759,6 +873,7 @@ impl<F: DiskFile, I: Iterator<Item = u64>> Rebuild<'_, '_, F, I> {
     }
 }
 
+#[derive(Debug)]
 struct Subtree {
     page_id: u64,
     depth: usize,
@@ -766,9 +881,38 @@ struct Subtree {
     upper: Option<Vec<u8>>,
 }
 
+impl Subtree {
+    fn whole(root: u64) -> Self {
+        Self {
+            page_id: root,
+            depth: 0,
+            lower: Vec::new(),
+            upper: None,
+        }
+    }
+
+    fn child(&self, node: Node<'_>, index: usize) -> Result<Self, TreeError> {
+        let next = index.saturating_add(1);
+        Ok(Self {
+            page_id: node.child(index)?,
+            depth: self.depth.saturating_add(1),
+            lower: if index == 0 {
+                self.lower.clone()
+            } else {
+                node.entry(index)?.0
+            },
+            upper: if next < node.len()? {
+                Some(node.entry(next)?.0)
+            } else {
+                self.upper.clone()
+            },
+        })
+    }
+}
+
 fn check_node(node: Node<'_>, entries: &[Entry<'_>], subtree: &Subtree) -> Result<(), TreeError> {
-    if !entries.is_sorted_by(|(a, _), (b, _)| a < b) {
-        return Err(node.corrupt("keys are not increasing"));
+    if subtree.depth > MAX_DEPTH {
+        return Err(node.corrupt(TOO_DEEP));
     }
     if !node.matches_rebuilt(&build(node.page_type(), subtree.page_id, entries)?) {
         return Err(node.corrupt("the page layout does not match the entries"));
@@ -799,7 +943,7 @@ fn check_node(node: Node<'_>, entries: &[Entry<'_>], subtree: &Subtree) -> Resul
         above_lower && subtree.upper.as_ref().is_none_or(|upper| key < upper)
     };
     if !bounded.iter().all(|(key, _)| in_range(key)) {
-        return Err(node.corrupt("key outside the range given by the higher page"));
+        return Err(node.corrupt(OUTSIDE_RANGE));
     }
     Ok(())
 }
@@ -939,7 +1083,7 @@ fn leaf_body<'b>(leaf: &'b ActiveLeaf, batch: &'b ReadBatch) -> Option<&'b [u8; 
 
 pub struct Scan<'a, F: DiskFile> {
     pager: Pager<'a, F>,
-    live: &'a HashSet<u64>,
+    live: &'a mut Pages,
     path: Vec<PathStep>,
     active_leaf: Option<ActiveLeaf>,
     batch: ReadBatch,
@@ -1158,13 +1302,15 @@ impl<'a, F: DiskFile> Scan<'a, F> {
                 }
                 .into());
             }
-            if !self.live.contains(&child_id) {
-                return Err(TreeError::MissingPage { page_id: child_id }.into());
-            }
+            let first_visit = match self.live {
+                Pages::Unwalked(visited) => visited.child(parent_node, index)?,
+                Pages::Walked(_) => None,
+            };
+            self.live.check_id(child_id)?;
 
             if let Some(offset) = self.batch.offset_of(child_id) {
                 drop(parent_page);
-                if self.activate_from_batch(child_id, offset)? {
+                if self.activate_from_batch(child_id, offset, first_visit)? {
                     return Ok(true);
                 }
                 continue;
@@ -1172,6 +1318,12 @@ impl<'a, F: DiskFile> Scan<'a, F> {
 
             if let Some(page) = self.pager.cache.get(child_id) {
                 drop(parent_page);
+                self.live.check_generation(&page)?;
+                if let (Pages::Unwalked(visited), Some((place, subtree))) =
+                    (&mut *self.live, first_visit)
+                {
+                    visited.add(&page, place, subtree)?;
+                }
                 if page.page_type == PageType::Internal {
                     self.path.push(PathStep {
                         page_id: child_id,
@@ -1189,7 +1341,7 @@ impl<'a, F: DiskFile> Scan<'a, F> {
             let run = self.plan_readahead(parent_node, parent_len, index, child_id);
             drop(parent_page);
             self.fill_batch(child_id, run)?;
-            if self.activate_from_batch(child_id, 0)? {
+            if self.activate_from_batch(child_id, 0, first_visit)? {
                 return Ok(true);
             }
         }
@@ -1223,7 +1375,7 @@ impl<'a, F: DiskFile> Scan<'a, F> {
                 break;
             };
             if next_child != expected_id
-                || !self.live.contains(&next_child)
+                || !self.live.contains(next_child)
                 || self.pager.cache.contains(next_child)
             {
                 break;
@@ -1260,7 +1412,12 @@ impl<'a, F: DiskFile> Scan<'a, F> {
         Ok(())
     }
 
-    fn activate_from_batch(&mut self, page_id: u64, offset: usize) -> Result<bool, StoreError> {
+    fn activate_from_batch(
+        &mut self,
+        page_id: u64,
+        offset: usize,
+        first_visit: Option<(Option<Place>, Subtree)>,
+    ) -> Result<bool, StoreError> {
         let bytes = self
             .batch
             .page_bytes(offset)
@@ -1276,11 +1433,16 @@ impl<'a, F: DiskFile> Scan<'a, F> {
                 found: raw.page_id,
             });
         }
+        self.live
+            .check_generation_values(raw.page_id, raw.generation)?;
+        let node = Node::from_raw(raw);
+        if let (Pages::Unwalked(visited), Some((place, subtree))) = (&mut *self.live, first_visit) {
+            visited.add_node(node, place, subtree)?;
+        }
         if raw.page_type == PageType::Internal {
             self.path.push(PathStep { page_id, index: 0 });
             return Ok(false);
         }
-        let node = Node::from_raw(raw);
         self.active_leaf = activate_batch_leaf(node, page_id, offset, &mut self.key_buf)?;
         Ok(self.active_leaf.is_some())
     }
@@ -1352,9 +1514,16 @@ mod tests {
                 tree: Tree {
                     root,
                     pending: BTreeMap::new(),
-                    live,
+                    live: Pages::Walked(live),
                     cache: PageCache::new(cache_frames(frames)),
                 },
+            }
+        }
+
+        fn live(&mut self) -> &mut HashSet<u64> {
+            match &mut self.tree.live {
+                Pages::Walked(live) => live,
+                Pages::Unwalked(_) => panic!("the tree was not walked"),
             }
         }
 
@@ -1406,8 +1575,7 @@ mod tests {
 
         fn fold(&mut self) {
             let first_free = self
-                .tree
-                .live
+                .live()
                 .iter()
                 .copied()
                 .max()
@@ -1427,7 +1595,7 @@ mod tests {
                 )
                 .unwrap();
             let _old = self.tree.cache.remove(page.page_id);
-            let _new = self.tree.live.insert(page.page_id);
+            let _new = self.live().insert(page.page_id);
         }
 
         fn overwrite_at(&mut self, place: u64, page: &Page) {
@@ -1466,7 +1634,7 @@ mod tests {
         }
 
         fn all_pages(&mut self) -> Vec<Page> {
-            let mut ids: Vec<_> = self.tree.live.iter().copied().collect();
+            let mut ids: Vec<_> = self.live().iter().copied().collect();
             ids.sort_unstable();
             ids.into_iter().map(|id| self.read_page(id)).collect()
         }
@@ -1617,6 +1785,108 @@ mod tests {
         }
     }
 
+    fn unwalked(root: u64, pages: impl IntoIterator<Item = Page>) -> Fixture {
+        let mut fixture = Fixture::from_pages(root, pages);
+        fixture.tree = Tree::open(root, 1, 10, cache_frames(16));
+        fixture
+    }
+
+    #[test]
+    fn a_page_reached_in_two_ways_is_reported_before_the_walk() {
+        let shared = || {
+            unwalked(
+                2,
+                [
+                    internal(2, &[(b"", 3), (b"m", 3)]),
+                    leaf(3, &[(b"a", b"1")]),
+                ],
+            )
+        };
+        let expected = TreeError::CorruptPage {
+            page_id: 3,
+            reason: MANY_PATHS,
+        };
+        let mut fixture = shared();
+        let entries = fixture.scan_take(3);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries[0].as_ref().unwrap(),
+            &(b"a".to_vec(), b"1".to_vec())
+        );
+        assert!(matches!(&entries[1], Err(StoreError::Tree(err)) if *err == expected));
+
+        let mut fixture = shared();
+        for _repeated in 0..2 {
+            assert_eq!(fixture.get(b"a").unwrap(), Some(b"1".to_vec()));
+            assert_eq!(tree_err(fixture.get(b"z")), expected);
+        }
+    }
+
+    #[test]
+    fn a_page_that_does_not_fit_its_place_is_reported_before_the_walk() {
+        let long = [b'n'; MAX_KEY_LEN + 1];
+        for (wrong, reason) in [
+            (leaf(4, &[(b"a", b"")]), OUTSIDE_RANGE),
+            (leaf(4, &[(b"z", b"")]), OUTSIDE_RANGE),
+            (leaf(4, &[]), "empty leaf"),
+            (leaf(4, &[(&long, b"")]), "key exceeds the limit"),
+            (internal(4, &[(b"", 5), (b"t", 6)]), OUTSIDE_RANGE),
+        ] {
+            let mut fixture = unwalked(
+                2,
+                [
+                    internal(2, &[(b"", 3), (b"t", 6)]),
+                    internal(3, &[(b"", 5), (b"m", 4)]),
+                    leaf(5, &[(b"b", b"1")]),
+                    leaf(6, &[(b"t", b"2")]),
+                    wrong,
+                ],
+            );
+            let expected = TreeError::CorruptPage { page_id: 4, reason };
+            assert_eq!(tree_err(fixture.get(b"n")), expected);
+            assert_eq!(scan_tree_err(fixture.scan_from(b"n").err()), expected);
+            assert_eq!(fixture.get(b"b").unwrap(), Some(b"1".to_vec()));
+            assert_eq!(fixture.get(b"t").unwrap(), Some(b"2".to_vec()));
+            let entries = fixture.scan_take(3);
+            assert_eq!(entries.len(), 2);
+            assert!(matches!(&entries[1], Err(StoreError::Tree(err)) if *err == expected));
+        }
+    }
+
+    #[test]
+    fn a_page_newer_than_the_superblock_is_reported_before_the_walk() {
+        let mut newer = leaf(2, &[(b"a", b"1")]);
+        newer.generation = 2;
+        let mut fixture = unwalked(2, [newer]);
+        let is_expected = |err: Option<StoreError>| {
+            matches!(
+                err,
+                Some(StoreError::PageNewerThanSuperblock {
+                    page_id: 2,
+                    page: 2,
+                    superblock: 1
+                })
+            )
+        };
+        assert!(is_expected(fixture.get(b"a").err()));
+        assert!(is_expected(fixture.scan_from(b"a").err()));
+    }
+
+    #[test]
+    fn a_tree_that_is_too_deep_is_reported_before_the_walk() {
+        let last = u64::try_from(MAX_DEPTH).unwrap() + 3;
+        let chain = (2..last).map(|page_id| internal(page_id, &[(b"", page_id + 1)]));
+        let mut fixture = Fixture::from_pages(2, chain.chain([leaf(last, &[(b"a", b"")])]));
+        fixture.tree = Tree::open(2, 1, last + 1, cache_frames(16));
+        assert_eq!(
+            tree_err(fixture.get(b"a")),
+            TreeError::CorruptPage {
+                page_id: last,
+                reason: TOO_DEEP
+            }
+        );
+    }
+
     #[test]
     fn check_detects_leaves_at_different_depths() {
         let mut fixture = Fixture::from_pages(
@@ -1730,7 +2000,7 @@ mod tests {
     #[test]
     fn missing_page_is_reported_and_ends_the_scan() {
         let mut fixture = Fixture::two_leaves();
-        let _removed = fixture.tree.live.remove(&2);
+        let _removed = fixture.live().remove(&2);
         let _cached = fixture.tree.cache.remove(2);
         let missing = TreeError::MissingPage { page_id: 2 };
         assert_eq!(tree_err(fixture.check()), missing);
@@ -1763,7 +2033,7 @@ mod tests {
                 leaf(3, &[(b"t", b"")]),
             ],
         );
-        let _removed = fixture.tree.live.remove(&2);
+        let _removed = fixture.live().remove(&2);
         let _cached = fixture.tree.cache.remove(2);
         let entries = fixture.scan_take(4);
         assert_eq!(entries.len(), 2);
@@ -1782,7 +2052,7 @@ mod tests {
             fixture.insert(key.as_bytes(), &[7; 109]).unwrap();
         }
         fixture.fold();
-        assert_eq!(fixture.tree.live.len(), 1);
+        assert_eq!(fixture.live().len(), 1);
         fixture.check().unwrap();
     }
 
@@ -1813,13 +2083,13 @@ mod tests {
             fixture.insert(&[key], &[0; PAGE / 4 - 5]).unwrap();
         }
         fixture.fold();
-        assert_eq!(fixture.tree.live.len(), 1);
+        assert_eq!(fixture.live().len(), 1);
         fixture.insert(&[0], &[0; PAGE / 4 - 2]).unwrap();
         fixture.fold();
-        assert_eq!(fixture.tree.live.len(), 1);
+        assert_eq!(fixture.live().len(), 1);
         fixture.insert(&[0], &[0; PAGE / 4 - 1]).unwrap();
         fixture.fold();
-        assert_eq!(fixture.tree.live.len(), 3);
+        assert_eq!(fixture.live().len(), 3);
     }
 
     #[test]
@@ -2076,12 +2346,12 @@ mod tests {
             ],
         );
         delete_and_fold(&mut fixture, &[b"a"]);
-        assert_eq!(fixture.tree.live.len(), 3);
+        assert_eq!(fixture.live().len(), 3);
         assert!(!fixture.tree.has_page(1));
         delete_and_fold(&mut fixture, &[b"t"]);
-        assert_eq!((fixture.tree.root, fixture.tree.live.len()), (2, 1));
+        assert_eq!((fixture.tree.root, fixture.live().len()), (2, 1));
         delete_and_fold(&mut fixture, &[b"m"]);
-        assert_eq!(fixture.tree.live.len(), 1);
+        assert_eq!(fixture.live().len(), 1);
         let root = fixture.tree.root;
         assert_eq!(fixture.node_len(root), 0);
     }
@@ -2101,13 +2371,13 @@ mod tests {
             ],
         );
         delete_and_fold(&mut fixture, &[b"a"]);
-        assert_eq!(fixture.tree.live.len(), 6);
+        assert_eq!(fixture.live().len(), 6);
         assert_eq!(fixture.get(b"c").unwrap(), Some(b"".to_vec()));
         fixture.insert(b"a", b"2").unwrap();
         fixture.fold();
         assert_eq!(fixture.get(b"a").unwrap(), Some(b"2".to_vec()));
         delete_and_fold(&mut fixture, &[b"m", b"t"]);
-        assert_eq!(fixture.tree.live.len(), 1);
+        assert_eq!(fixture.live().len(), 1);
     }
 
     fn chain(depth: u64) -> Fixture {
@@ -2331,7 +2601,9 @@ mod tests {
         );
         let mut file = CountingFile::new(fixture.file);
         let mut tree = fixture.tree;
-        assert!(tree.live.remove(&3));
+        if let Pages::Walked(ids) = &mut tree.live {
+            assert!(ids.remove(&3));
+        }
         file.max_read_len.set(0);
         let mut scan = tree.scan(&mut file, ..).unwrap();
         assert_eq!(scan.next_entry().unwrap().unwrap().key, b"a");

@@ -6,7 +6,7 @@ use crashdb::disk::{Disk, DiskFile};
 use crashdb::format::{CHECKSUM_SIZE, PAGE_HEADER_SIZE, Page, PageType, WAL_ID_LEN};
 use crashdb::format::{Settings, Superblock};
 use crashdb::mark::{MARK_FILE, MarkProblem, SLOT_OFFSETS};
-use crashdb::sim::SimDisk;
+use crashdb::sim::{SimDisk, SimFile};
 use crashdb::store::{DATA_FILE, StoreError};
 #[cfg(feature = "test-breakage")]
 use crashdb::wal::{CHECKSUM_LEN, Record};
@@ -112,6 +112,7 @@ fn mark_slot_len(file_len: u64) -> u64 {
 pub(crate) fn newer_superblock_after_journal_truncate_refuses_to_start() -> TestResult {
     let (disk, _model) = build_db_with_txs(10, 4)?;
     let mut db = Database::open(&disk)?;
+    db.checkpoint()?;
     let mut tx = Transaction::new("after reopen");
     tx.put("z", "1");
     let _id = db.commit(&tx)?;
@@ -148,16 +149,54 @@ pub(crate) fn both_superblocks_refuse_to_start() -> TestResult {
     Ok(())
 }
 
-pub(crate) fn tree_page_refuses_to_start() -> TestResult {
-    let (disk, _model) = build_db_with_txs(12, 3)?;
+fn is_damage(err: &StoreError) -> bool {
+    matches!(
+        err,
+        StoreError::DamagedPage { .. }
+            | StoreError::WrongPage { .. }
+            | StoreError::PageNewerThanSuperblock { .. }
+    )
+}
+
+fn never_returns_a_wrong_value(
+    db: &mut Database<SimFile>,
+    model: &Model,
+    ctx: &str,
+) -> TestResult<bool> {
+    let mut found_damage = false;
+    for (key, value) in &model.data {
+        match db.get(key) {
+            Ok(Some(found)) if found == *value => {}
+            Err(DbError::Store(err)) if is_damage(&err) => found_damage = true,
+            other => return Err(format!("{ctx}: wrong answer for {key:?}: {other:?}").into()),
+        }
+    }
+    Ok(found_damage)
+}
+
+pub(crate) fn damaged_tree_page_is_reported_when_it_is_needed() -> TestResult {
+    let (disk, model) = build_db_with_txs(12, 3)?;
     let root = active_superblock(&disk)?.root_page_id;
     let start = root.saturating_mul(PAGE_BYTES);
     disk.corrupt(DATA_FILE, start..start.saturating_add(1))?;
-    let err = Database::open(&disk)
-        .err()
-        .ok_or("database opened with corrupt tree page")?;
-    if !matches!(err, DbError::Store(StoreError::DamagedPage { page_id, .. }) if page_id == root) {
-        return Err(format!("unexpected error: {err}").into());
+    let mut db = Database::open(&disk)?;
+    let answers = [db.get(b"unknown").map(|_| ()), db.check(), db.checkpoint()];
+    for answer in answers {
+        if !matches!(answer, Err(DbError::Store(StoreError::DamagedPage { page_id, .. })) if page_id == root)
+        {
+            return Err(format!("unexpected answer: {answer:?}").into());
+        }
+    }
+    let mut tx = Transaction::new("after damage");
+    tx.put("z", "1");
+    let refused = db.commit(&tx);
+    if !matches!(refused, Err(DbError::ReadOnly)) {
+        return Err(format!("unexpected answer to a write: {refused:?}").into());
+    }
+    drop(db);
+    let mut db = Database::open(&disk)?;
+    if db.last_tx() != 3 || never_returns_a_wrong_value(&mut db, &model, "journal kept")? {
+        return Err("the journal lost transactions after a refused checkpoint".into());
     }
     Ok(())
 }
@@ -341,10 +380,10 @@ pub(crate) fn omitted_checksum_scenario() -> TestResult<bool> {
 
     match Database::open_with(&disk, options) {
         Err(_) => Ok(false),
-        Ok(mut db) => {
-            let actual = db.get(b"k")?;
-            Ok(actual.as_deref() != Some(b"value".as_slice()))
-        }
+        Ok(mut db) => match db.get(b"k") {
+            Err(DbError::Store(StoreError::DamagedPage { .. })) => Ok(false),
+            answer => Ok(answer?.as_deref() != Some(b"value".as_slice())),
+        },
     }
 }
 
@@ -359,6 +398,7 @@ struct CorruptionReport {
     scenarios: u64,
     seeds: Vec<u64>,
     refused: u64,
+    reported_later: u64,
     started_intact: u64,
     mark_warnings: u64,
 }
@@ -367,10 +407,11 @@ impl fmt::Display for CorruptionReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
             f,
-            "corruption report: {} scenarios ({}), {} refused, {} started intact, {} mark warnings, 0 silent corruptions",
+            "corruption report: {} scenarios ({}), {} refused, {} reported after the start, {} started intact, {} mark warnings, 0 silent corruptions",
             self.scenarios,
             format_seeds(&self.seeds),
             self.refused,
+            self.reported_later,
             self.started_intact,
             self.mark_warnings
         )
@@ -442,8 +483,20 @@ fn run_single_corruption_scenario(seed: u64, report: &mut CorruptionReport) -> T
             if db.mark_problem().is_some() {
                 report.mark_warnings = report.mark_warnings.saturating_add(1);
             }
-            verify_exact_model(&mut db, &model, &ctx)?;
-            report.started_intact = report.started_intact.saturating_add(1);
+            let read_damage = never_returns_a_wrong_value(&mut db, &model, &ctx)?;
+            let checked = db.check();
+            match checked {
+                Err(DbError::Store(err)) if file == DATA_FILE && is_damage(&err) => {
+                    report.reported_later = report.reported_later.saturating_add(1);
+                }
+                _ if read_damage => {
+                    return Err(format!("{ctx}: a read found damage, check: {checked:?}").into());
+                }
+                _ => {
+                    verify_exact_model(&mut db, &model, &ctx)?;
+                    report.started_intact = report.started_intact.saturating_add(1);
+                }
+            }
         }
         Err(err) => {
             if file == MARK_FILE {

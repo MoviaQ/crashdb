@@ -139,6 +139,7 @@ pub(crate) struct PageRef<'a> {
     pub(crate) page_type: PageType,
     pub(crate) page_id: u64,
     pub(crate) entry_count: u32,
+    pub(crate) generation: u64,
     pub(crate) body: &'a [u8; PAGE_BODY_SIZE],
 }
 
@@ -184,11 +185,12 @@ impl Page {
     }
 
     pub(crate) fn decode_ref(bytes: &[u8]) -> Result<PageRef<'_>, FormatError> {
-        let (page_type, page_id, entry_count, _generation, body) = decode_page_parts(bytes)?;
+        let (page_type, page_id, entry_count, generation, body) = decode_page_parts(bytes)?;
         Ok(PageRef {
             page_type,
             page_id,
             entry_count,
+            generation,
             body,
         })
     }

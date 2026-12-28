@@ -86,21 +86,39 @@ fn gf2_apply(mat: &[u32; 32], vec: u32) -> u32 {
     clippy::indexing_slicing,
     reason = "the index is one byte, and the table has 256 positions"
 )]
-fn crc32c_sw(data: &[u8]) -> u32 {
-    let mut crc = !0u32;
+fn update_by_table(mut crc: u32, data: &[u8]) -> u32 {
     for &byte in data {
         let [low, ..] = (crc ^ u32::from(byte)).to_le_bytes();
         crc = (crc >> 8) ^ CRC32C_TABLE[usize::from(low)];
     }
-    !crc
+    crc
 }
 
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "crc")]
-fn crc32c_aarch64(data: &[u8]) -> u32 {
-    use std::arch::aarch64::{__crc32cb, __crc32cd};
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "crc"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse4.2"))]
+fn add_u64(crc: u32, word: u64) -> u32 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        std::arch::aarch64::__crc32cd(crc, word)
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let [b0, b1, b2, b3, ..] =
+            std::arch::x86_64::_mm_crc32_u64(u64::from(crc), word).to_le_bytes();
+        u32::from_le_bytes([b0, b1, b2, b3])
+    }
+}
 
-    let mut crc = !0u32;
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "crc"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse4.2"))]
+fn update_by_processor(mut crc: u32, data: &[u8]) -> u32 {
+    #[cfg(target_arch = "aarch64")]
+    use std::arch::aarch64::__crc32cb as add_byte;
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::_mm_crc32_u8 as add_byte;
+
     let (triples, rest) = data.as_chunks::<PARALLEL_STRIDE>();
     for triple in triples {
         if let ([lane0, lane1, lane2], _) = triple.as_chunks::<PARALLEL_BLOCK>() {
@@ -111,9 +129,9 @@ fn crc32c_aarch64(data: &[u8]) -> u32 {
             let (b, _) = lane1.as_chunks::<8>();
             let (c, _) = lane2.as_chunks::<8>();
             for ((w0, w1), w2) in a.iter().zip(b.iter()).zip(c.iter()) {
-                c0 = __crc32cd(c0, u64::from_le_bytes(*w0));
-                c1 = __crc32cd(c1, u64::from_le_bytes(*w1));
-                c2 = __crc32cd(c2, u64::from_le_bytes(*w2));
+                c0 = add_u64(c0, u64::from_le_bytes(*w0));
+                c1 = add_u64(c1, u64::from_le_bytes(*w1));
+                c2 = add_u64(c2, u64::from_le_bytes(*w2));
             }
             crc = gf2_apply(&SHIFT_BLOCK, c0) ^ c1;
             crc = gf2_apply(&SHIFT_BLOCK, crc) ^ c2;
@@ -121,91 +139,61 @@ fn crc32c_aarch64(data: &[u8]) -> u32 {
     }
     let (chunks, remainder) = rest.as_chunks::<8>();
     for chunk in chunks {
-        crc = __crc32cd(crc, u64::from_le_bytes(*chunk));
+        crc = add_u64(crc, u64::from_le_bytes(*chunk));
     }
     for &byte in remainder {
-        crc = __crc32cb(crc, byte);
+        crc = add_byte(crc, byte);
     }
-    !crc
+    crc
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "sse4.2")]
-fn crc32c_x86_64(data: &[u8]) -> u32 {
-    use std::arch::x86_64::{_mm_crc32_u8, _mm_crc32_u64};
+fn update(crc: u32, data: &[u8]) -> u32 {
+    #[cfg(target_arch = "aarch64")]
+    let supported = std::arch::is_aarch64_feature_detected!("crc");
+    #[cfg(target_arch = "x86_64")]
+    let supported = std::arch::is_x86_feature_detected!("sse4.2");
 
-    let mut crc = !0u32;
-    let (triples, rest) = data.as_chunks::<PARALLEL_STRIDE>();
-    for triple in triples {
-        if let ([lane0, lane1, lane2], _) = triple.as_chunks::<PARALLEL_BLOCK>() {
-            let mut c0 = u64::from(crc);
-            let mut c1 = 0u64;
-            let mut c2 = 0u64;
-            let (a, _) = lane0.as_chunks::<8>();
-            let (b, _) = lane1.as_chunks::<8>();
-            let (c, _) = lane2.as_chunks::<8>();
-            for ((w0, w1), w2) in a.iter().zip(b.iter()).zip(c.iter()) {
-                c0 = _mm_crc32_u64(c0, u64::from_le_bytes(*w0));
-                c1 = _mm_crc32_u64(c1, u64::from_le_bytes(*w1));
-                c2 = _mm_crc32_u64(c2, u64::from_le_bytes(*w2));
-            }
-            let [a0, a1, a2, a3, ..] = c0.to_le_bytes();
-            let [b0, b1, b2, b3, ..] = c1.to_le_bytes();
-            let [d0, d1, d2, d3, ..] = c2.to_le_bytes();
-            crc = gf2_apply(&SHIFT_BLOCK, u32::from_le_bytes([a0, a1, a2, a3]))
-                ^ u32::from_le_bytes([b0, b1, b2, b3]);
-            crc = gf2_apply(&SHIFT_BLOCK, crc) ^ u32::from_le_bytes([d0, d1, d2, d3]);
-        }
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    if supported {
+        #[expect(
+            unsafe_code,
+            reason = "the processor instruction for CRC32C may be called only after detecting it"
+        )]
+        // SAFETY: the processor feature that the function enables was detected above.
+        return unsafe { update_by_processor(crc, data) };
     }
-    let mut acc = u64::from(crc);
-    let (chunks, remainder) = rest.as_chunks::<8>();
-    for chunk in chunks {
-        acc = _mm_crc32_u64(acc, u64::from_le_bytes(*chunk));
-    }
-    let [b0, b1, b2, b3, ..] = acc.to_le_bytes();
-    let mut crc = u32::from_le_bytes([b0, b1, b2, b3]);
-    for &byte in remainder {
-        crc = _mm_crc32_u8(crc, byte);
-    }
-    !crc
+    update_by_table(crc, data)
 }
 
 pub fn crc32c(data: &[u8]) -> u32 {
-    #[cfg(target_arch = "aarch64")]
-    if std::arch::is_aarch64_feature_detected!("crc") {
-        #[expect(
-            unsafe_code,
-            reason = "hardware CRC32C intrinsic requires target feature verified at runtime"
-        )]
-        // SAFETY: is_aarch64_feature_detected!("crc") confirmed the CPU supports CRC32C instructions.
-        return unsafe { crc32c_aarch64(data) };
-    }
-    #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("sse4.2") {
-        #[expect(
-            unsafe_code,
-            reason = "hardware CRC32C intrinsic requires target feature verified at runtime"
-        )]
-        // SAFETY: is_x86_feature_detected!("sse4.2") confirmed the CPU supports SSE4.2 CRC32C instructions.
-        return unsafe { crc32c_x86_64(data) };
-    }
-    crc32c_sw(data)
+    !update(!0, data)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{crc32c, crc32c_sw};
+    use super::{crc32c, update, update_by_table};
+
+    #[test]
+    fn both_ways_of_counting_agree_at_every_length_and_alignment() {
+        let data: Vec<u8> = (0..64_u8).map(|byte| byte.wrapping_mul(151)).collect();
+        for start in 0..8 {
+            for end in start..=data.len() {
+                let part = &data[start..end];
+                assert_eq!(update(!0, part), update_by_table(!0, part));
+            }
+        }
+    }
 
     #[test]
     fn matches_standard_test_vector() {
         assert_eq!(crc32c(b"123456789"), 0xE306_9283);
-        assert_eq!(crc32c_sw(b"123456789"), 0xE306_9283);
+        assert_eq!(!update_by_table(!0, b"123456789"), 0xE306_9283);
     }
 
     #[test]
     fn empty_input_returns_zero() {
         assert_eq!(crc32c(&[]), 0);
-        assert_eq!(crc32c_sw(&[]), 0);
+        assert_eq!(!update_by_table(!0, &[]), 0);
     }
 
     #[test]
@@ -215,7 +203,11 @@ mod tests {
             *slot = u8::try_from((idx.wrapping_mul(37).wrapping_add(13)) & 0xFF).unwrap();
         }
         for len in (0..=65).chain([127, 128, 255, 1024, 4079, 4080, 4081, 4092, 8192]) {
-            assert_eq!(crc32c(&buf[..len]), crc32c_sw(&buf[..len]), "len={len}");
+            assert_eq!(
+                update(!0, &buf[..len]),
+                update_by_table(!0, &buf[..len]),
+                "len={len}"
+            );
         }
     }
 
@@ -223,13 +215,13 @@ mod tests {
     fn detects_single_bit_flip() {
         let original = b"crashdb checksum check";
         let expected = crc32c(original);
-        assert_eq!(crc32c_sw(original), expected);
+        assert_eq!(!update_by_table(!0, original), expected);
         for i in 0..original.len() {
             for bit in 0..8 {
                 let mut mutated = *original;
                 mutated[i] ^= 1 << bit;
                 assert_ne!(crc32c(&mutated), expected);
-                assert_ne!(crc32c_sw(&mutated), expected);
+                assert_ne!(!update_by_table(!0, &mutated), expected);
             }
         }
     }

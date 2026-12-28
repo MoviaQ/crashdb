@@ -60,6 +60,10 @@ pub trait Engine {
     fn write(&mut self, batch: &[Pair]) -> Result<()>;
     fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>>;
     fn scan(&mut self) -> Result<Scanned>;
+
+    fn close(self: Box<Self>) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +162,10 @@ impl<F: DiskFile> Engine for Database<F> {
             scanned.add(entry.key, entry.value);
         }
         Ok(scanned)
+    }
+
+    fn close(self: Box<Self>) -> Result<()> {
+        Ok(Database::close(*self)?)
     }
 }
 

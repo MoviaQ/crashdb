@@ -335,11 +335,15 @@ fn cmd_request(dir: &str, input: &RequestInput) -> CliOutput {
         Err(e) => return CliOutput::refused(db_error_response(&e).to_string()),
     };
     let response = attach_mark_problem(handle_request(&mut db, &request), db.mark_problem());
+    let warning = db
+        .close()
+        .err()
+        .map_or_default(|err| format!("warning: closing the database failed: {err}"));
     let text = response.to_string();
     if response.get("ok").and_then(Value::as_bool) == Some(true) {
-        CliOutput::ok(text)
+        CliOutput::ok(text).with_stderr(warning)
     } else {
-        CliOutput::refused(text)
+        CliOutput::refused(text).with_stderr(warning)
     }
 }
 

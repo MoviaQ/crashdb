@@ -170,7 +170,7 @@ pub(crate) fn verify_exact_model<F: DiskFile>(
     db.check()
         .map_err(|err| format!("{context}: check failed: {err}"))?;
     let expected_tx = model.next_tx_id.saturating_sub(1);
-    let actual_tx = db.superblock().checkpoint_tx_id;
+    let actual_tx = db.last_tx();
     if actual_tx != expected_tx {
         return Err(format!(
             "{context}: tx id mismatch (actual {actual_tx}, expected {expected_tx})"
@@ -207,7 +207,7 @@ pub(crate) fn verify_crash_state<F: DiskFile>(
         .map_err(|err| format!("{context}: check failed: {err}"))?;
     let data = read_user_data(db)?;
     let history = read_history(db)?;
-    let recovered_tx = db.superblock().checkpoint_tx_id;
+    let recovered_tx = db.last_tx();
     let matches_before = data == before.data
         && history_matches(&history, &before.history)
         && recovered_tx == before.next_tx_id.saturating_sub(1);
