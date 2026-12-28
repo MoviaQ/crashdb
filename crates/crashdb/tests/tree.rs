@@ -8,6 +8,7 @@ use crashdb::tree::{MAX_KEY_LEN, MAX_VALUE_LEN, TreeError};
 
 type Tree = Store<SimFile>;
 type Model = BTreeMap<Vec<u8>, Vec<u8>>;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const LOG: LogPosition = LogPosition {
     tx_id: 0,
@@ -50,15 +51,19 @@ type Rows = Vec<(Vec<u8>, Vec<u8>)>;
 
 const MAX_ROWS: usize = 200_000;
 
-fn scan(tree: &mut Tree, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Rows, StoreError> {
+fn scan(tree: &mut Tree, start: Bound<&[u8]>, end: Bound<&[u8]>) -> TestResult<Rows> {
     let mut rows = Vec::new();
     for entry in tree.scan((start, end))? {
         let row = entry?;
-        let ordered = rows.last().is_none_or(|(last, _)| last < &row.0);
-        rows.push(row);
-        if !ordered || rows.len() >= MAX_ROWS {
+        if let Some((last, _)) = rows.last()
+            && last >= &row.0
+        {
+            return Err(format!("scan order violation: {:?} followed by {:?}", last, row.0).into());
+        }
+        if rows.len() >= MAX_ROWS {
             break;
         }
+        rows.push(row);
     }
     Ok(rows)
 }
@@ -76,6 +81,17 @@ fn assert_same_contents(tree: &mut Tree, model: &Model) {
             tree.get(key).map_err(|err| err.to_string()),
             Ok(Some(value.clone()))
         );
+    }
+    for key in model.keys().take(64) {
+        let mut probe = key.clone();
+        probe.push(0xFF);
+        if !model.contains_key(&probe) {
+            assert_eq!(
+                tree.get(&probe).map_err(|err| err.to_string()),
+                Ok(None),
+                "absent key {probe:?} was found"
+            );
+        }
     }
     let all: Vec<_> = model.clone().into_iter().collect();
     assert_eq!(
@@ -283,6 +299,67 @@ fn random_operations_match_the_model() {
                 let mut bound = || {
                     let key = if rng.below(2) == 0 {
                         keys[rng.below(keys.len())].clone()
+                    } else {
+                        let len = rng.below(max_key + 1);
+                        rng.bytes(len)
+                    };
+                    random_bound(&mut rng, &key)
+                };
+                let (start, end) = (bound(), bound());
+                assert_eq!(
+                    scan(&mut tree, as_slice(&start), as_slice(&end)).unwrap(),
+                    expected_range(&model, &start, &end),
+                    "seed {seed}, range {start:?}..{end:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn random_overwrites_and_deletes_match_the_model_with_bounded_scans() {
+    for seed in 1..=8_u64 {
+        let mut rng = Rng(0x000B_0000_0000_0000 | seed);
+        let mut tree = new_tree().unwrap();
+        let mut model = Model::new();
+        let max_key = if seed % 2 == 0 { 2 } else { MAX_KEY_LEN };
+        let mut known_keys: Vec<Vec<u8>> = Vec::new();
+        for round in 0..6 {
+            for _ in 0..150 {
+                let key = if rng.below(3) == 0 && !known_keys.is_empty() {
+                    known_keys[rng.below(known_keys.len())].clone()
+                } else {
+                    let key_len = rng.below(max_key + 1);
+                    rng.bytes(key_len)
+                };
+                if rng.below(4) == 0 {
+                    delete_both(&mut tree, &mut model, &key);
+                } else {
+                    let value_len = match rng.below(4) {
+                        0 => rng.below(MAX_VALUE_LEN + 1),
+                        _ => rng.below(40),
+                    };
+                    let value = rng.bytes(value_len);
+                    insert_both(&mut tree, &mut model, key.clone(), value);
+                }
+                if !known_keys.contains(&key) {
+                    known_keys.push(key);
+                }
+            }
+            if round % 2 == 1 {
+                assert_matches(&mut tree, &model);
+            } else {
+                assert_same_contents(&mut tree, &model);
+            }
+            for key in &known_keys {
+                if !model.contains_key(key) {
+                    assert_eq!(tree.get(key).unwrap(), None, "seed {seed}");
+                }
+            }
+            for _ in 0..40 {
+                let mut bound = || {
+                    let key = if rng.below(2) == 0 && !known_keys.is_empty() {
+                        known_keys[rng.below(known_keys.len())].clone()
                     } else {
                         let len = rng.below(max_key + 1);
                         rng.bytes(len)
