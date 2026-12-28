@@ -516,23 +516,55 @@ fn corruption_refuses_what_is_not_stored() {
     assert_eq!(refused("absent", 0..1), ErrorKind::NotFound);
     assert_eq!(contents(&disk, "f").unwrap(), b"abc");
     file.write_at(0, b"abc").unwrap();
-    assert_eq!(refused("f", 0..1), ErrorKind::InvalidInput, "same content");
+    assert_eq!(
+        refused("f", 0..1),
+        ErrorKind::InvalidInput,
+        "identical rewrite before sync"
+    );
+    file.sync().unwrap();
+    disk.corrupt("f", 0..1).unwrap();
+    let damaged = contents(&disk, "f").unwrap();
+    assert_ne!(damaged[0], b'a');
+    assert_eq!(&damaged[1..], b"bc");
+}
 
-    let mut differed = false;
-    for seed in SEEDS {
+#[test]
+fn corruption_after_a_failed_sync_changes_the_durable_image() {
+    let failed_sync = |seed| {
         let disk = SimDisk::new(seed);
         let mut file = disk.create("f").unwrap();
         file.write_at(0, b"abc").unwrap();
         next_fault(&disk, Fault::Error(ErrorKind::Other)).unwrap();
         assert_eq!(file.sync().unwrap_err().kind(), ErrorKind::Other);
-        if disk.corrupt("f", 0..1).is_ok() {
-            let stored = contents(&restarted(&disk).unwrap(), "f").unwrap();
-            assert_eq!(&stored[1..], b"bc", "seed {seed}");
-        } else {
-            differed = true;
+        disk
+    };
+    let mut corrupted = 0;
+    let mut empty = 0;
+    for seed in SEEDS {
+        let probe = failed_sync(seed);
+        let durable = contents(&restarted(&probe).unwrap(), "f").unwrap();
+        let disk = failed_sync(seed);
+        match disk.corrupt("f", 0..1) {
+            Ok(()) => {
+                let after = contents(&disk, "f").unwrap();
+                assert_eq!(after.len(), durable.len(), "seed {seed}");
+                assert_ne!(after[0], durable[0], "seed {seed}");
+                assert_eq!(&after[1..], &durable[1..], "seed {seed}");
+                assert_eq!(
+                    contents(&restarted(&disk).unwrap(), "f").unwrap(),
+                    after,
+                    "seed {seed}"
+                );
+                corrupted += 1;
+            }
+            Err(err) => {
+                assert!(durable.is_empty(), "seed {seed}: durable {durable:?}");
+                assert_eq!(err.kind(), ErrorKind::InvalidInput, "seed {seed}");
+                empty += 1;
+            }
         }
     }
-    assert!(differed);
+    assert!(corrupted > 0 && empty > 0, "{corrupted} {empty}");
 }
 
 fn scenario(seed: u64) -> io::Result<Vec<u8>> {

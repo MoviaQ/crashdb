@@ -84,7 +84,7 @@ impl SimDisk {
         let mut state = self.lock()?;
         let State { files, rng, .. } = &mut *state;
         let file = find(files, name)?;
-        if !file.pending.is_empty() || file.current != file.durable {
+        if !file.pending.is_empty() {
             return Err(invalid(format!("file {name:?} has changes not on disk")));
         }
         let bytes = usize::try_from(range.start)

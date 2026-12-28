@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use crashdb::db::{Condition, Database, DbError, Limit, Options, Transaction};
 use crashdb::disk::{Disk, DiskFile};
 use crashdb::format::Settings;
-use crashdb::history::is_reserved_key;
+use crashdb::history::{HistoryAnswer, HistoryEntry, header_key, is_reserved_key};
 use crashdb::mark::MARK_FILE;
 use crashdb::sim::{Fault, SimDisk, SimFile};
 use crashdb::store::{DATA_FILE, StoreError};
@@ -35,8 +35,15 @@ fn put(key: &str, value: &str) -> Transaction {
 fn contents(db: &mut Database<SimFile>) -> TestResult<Model> {
     db.check()?;
     let mut all = Model::new();
+    let mut last: Option<Vec<u8>> = None;
     for entry in db.scan(..)?.take(10_000) {
         let (key, value) = entry?;
+        if let Some(previous) = &last
+            && previous >= &key
+        {
+            return Err(format!("scan order violation: {previous:?} followed by {key:?}").into());
+        }
+        last = Some(key.clone());
         if !is_reserved_key(&key) {
             all.extend([(key, value)]);
         }
@@ -429,6 +436,63 @@ fn the_largest_allowed_transaction_survives_a_crash() {
     let _tx = db.commit(&tx).unwrap();
     let mut db = Database::open(&restarted(&disk).unwrap()).unwrap();
     assert_eq!(contents(&mut db).unwrap().len(), MAX_TX_CHANGES);
+}
+
+#[test]
+fn a_transaction_without_changes_commits_and_records_its_goal() -> TestResult {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk)?;
+    assert_eq!(db.commit(&put("a", "1"))?, 1);
+    let empty = Transaction::new("no changes");
+    assert_eq!(db.commit(&empty)?, 2);
+    let model = Model::from([(b"a".to_vec(), b"1".to_vec())]);
+    assert_eq!(contents(&mut db)?, model);
+    let header = db
+        .get(&header_key(2))?
+        .ok_or("zero-change transaction did not store its history header")?;
+    assert_eq!(HistoryEntry::decode_value(2, &header)?.goal, "no changes");
+    let found = db.history(b"a")?;
+    let HistoryAnswer::Found(entry) = found else {
+        return Err(format!("history of changed key was lost: {found:?}").into());
+    };
+    assert_eq!((entry.tx_id, entry.goal.as_str()), (1, "test"));
+
+    let mut reopened = Database::open(&restarted(&disk)?)?;
+    assert_eq!(contents(&mut reopened)?, model);
+    let header = reopened
+        .get(&header_key(2))?
+        .ok_or("zero-change history header was lost after reopening")?;
+    assert_eq!(HistoryEntry::decode_value(2, &header)?.goal, "no changes");
+    assert_eq!(reopened.commit(&put("b", "2"))?, 3);
+    assert_eq!(
+        contents(&mut reopened)?,
+        Model::from([
+            (b"a".to_vec(), b"1".to_vec()),
+            (b"b".to_vec(), b"2".to_vec()),
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+fn a_goal_at_the_byte_limit_commits_and_survives_a_crash() -> TestResult {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk)?;
+    let goal = "🦀".repeat(MAX_GOAL_BYTES / 4);
+    assert_eq!(goal.len(), MAX_GOAL_BYTES);
+    assert!(goal.chars().count() <= MAX_GOAL_CHARS);
+    let mut tx = Transaction::new(goal.clone());
+    tx.put("key", "value");
+    assert_eq!(db.commit(&tx)?, 1);
+
+    let mut reopened = Database::open(&restarted(&disk)?)?;
+    assert_eq!(value(&mut reopened, "key")?, Some(b"value".to_vec()));
+    let found = reopened.history(b"key")?;
+    let HistoryAnswer::Found(entry) = found else {
+        return Err(format!("history entry missing: {found:?}").into());
+    };
+    assert_eq!(entry.goal, goal);
+    Ok(())
 }
 
 #[test]

@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
+use crashdb::wal::WAL_FILE;
 use serde_json::Value;
 
 fn cli() -> Command {
@@ -17,26 +19,41 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
     dir
 }
 
-fn cleanup(dir: &std::path::Path) {
+fn cleanup(dir: &Path) {
     drop(std::fs::remove_dir_all(dir));
+}
+
+#[expect(
+    clippy::panic,
+    reason = "test helper: failure messages must stop the test"
+)]
+fn parse_ok(output: &Output, context: &str) -> Value {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "{context}: CLI exited with {}, stdout: {stdout}, stderr: {stderr}",
+        output.status
+    );
+    let value: Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|err| panic!("{context}: invalid JSON {stdout:?}: {err}"));
+    assert_eq!(
+        value.get("ok").and_then(Value::as_bool),
+        Some(true),
+        "{context}: response not ok: {stdout}"
+    );
+    value
 }
 
 #[expect(
     clippy::unwrap_used,
     clippy::expect_used,
-    reason = "test helper: scan must succeed"
+    reason = "test helper: scan must succeed and match the protocol"
 )]
-fn scan_prefix(dir: &std::path::Path, prefix: &str) -> BTreeMap<String, String> {
+fn scan_prefix(dir: &Path, prefix: &str) -> BTreeMap<String, String> {
     let request = format!(r#"{{"scan":{{"from":"{prefix}"}}}}"#);
     let output = cli().arg(dir).arg(&request).output().unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let value: Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(
-        value.get("ok").and_then(Value::as_bool),
-        Some(true),
-        "scan returned ok=false: {stdout}"
-    );
+    let value = parse_ok(&output, &format!("scan {prefix}"));
     let items = value
         .get("items")
         .and_then(Value::as_array)
@@ -52,205 +69,291 @@ fn scan_prefix(dir: &std::path::Path, prefix: &str) -> BTreeMap<String, String> 
             .and_then(Value::as_str)
             .expect("item missing value");
         if key.starts_with(prefix) {
-            drop(map.insert(key.to_owned(), val.to_owned()));
+            let previous = map.insert(key.to_owned(), val.to_owned());
+            assert!(previous.is_none(), "duplicate key {key} in scan");
         }
     }
     map
 }
 
-fn make_large_transaction_with_prefix(prefix: &str, iter: u64, changes: usize) -> String {
-    let mut parts = Vec::new();
-    for j in 0..changes {
-        let key = format!("{prefix}{iter:03}/key{j:03}");
-        let value = "x".repeat(500);
-        parts.push(format!(r#"{{"put":"{key}","value":"{value}"}}"#));
-    }
+fn assert_success(output: &Output, context: &str) {
+    assert!(
+        output.status.success(),
+        "{context}: CLI exited with {}, stdout: {}, stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[expect(clippy::unwrap_used, reason = "test helper: check must run")]
+fn assert_integrity(dir: &Path, context: &str) {
+    let output = cli().arg(dir).arg("check").output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{context}: check failed: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "OK\n",
+        "{context}: unexpected check output"
+    );
+    assert!(stderr.is_empty(), "{context}: check warning: {stderr}");
+}
+
+const CHANGES_PER_TX: usize = 20;
+const VALUE_LEN: usize = 500;
+
+fn expected_transaction(prefix: &str, iter: u64) -> BTreeMap<String, String> {
+    (0..CHANGES_PER_TX)
+        .map(|j| {
+            (
+                format!("{prefix}{iter:03}/key{j:03}"),
+                "x".repeat(VALUE_LEN),
+            )
+        })
+        .collect()
+}
+
+fn make_large_transaction(prefix: &str, iter: u64) -> String {
+    let parts: Vec<String> = (0..CHANGES_PER_TX)
+        .map(|j| {
+            format!(
+                r#"{{"put":"{prefix}{iter:03}/key{j:03}","value":"{}"}}"#,
+                "x".repeat(VALUE_LEN)
+            )
+        })
+        .collect();
     format!(
         r#"{{"goal":"kill test {prefix}{iter}","changes":[{}]}}"#,
         parts.join(",")
     )
 }
 
-fn make_large_transaction(iter: u64, changes: usize) -> String {
-    make_large_transaction_with_prefix("tx", iter, changes)
+struct Rng(u64);
+
+impl Rng {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, limit: u64) -> u64 {
+        self.next_u64()
+            .checked_rem(limit.max(1))
+            .unwrap_or_default()
+    }
 }
 
-#[expect(clippy::unwrap_used, reason = "test helper: probe write must succeed")]
-fn measure_write_time(dir: &std::path::Path, changes: usize) -> Duration {
-    let warmup = make_large_transaction_with_prefix("probe", 0, changes);
-    let output = cli().arg(dir).arg(&warmup).output().unwrap();
-    assert!(output.status.success());
+fn wal_len(dir: &Path) -> u64 {
+    std::fs::metadata(dir.join(WAL_FILE)).map_or(0, |meta| meta.len())
+}
 
-    let mut min_elapsed = Duration::MAX;
-    for sample in 1..=3_u64 {
-        let request = make_large_transaction_with_prefix("probe", sample, changes);
-        let start = Instant::now();
-        let output = cli().arg(dir).arg(&request).output().unwrap();
-        let elapsed = start.elapsed();
-        assert!(output.status.success());
-        min_elapsed = min_elapsed.min(elapsed);
-    }
-    min_elapsed
+enum KillMoment {
+    Immediate,
+    AfterWriteStart { extra_micros: u64 },
+}
+
+#[derive(Debug)]
+enum Outcome {
+    Killed { write_started: bool },
+    Completed(Output),
 }
 
 #[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss,
-    reason = "test helper: fractional delay calculation"
+    clippy::unwrap_used,
+    reason = "test helper: child process and pipes must work"
 )]
+fn run_until_kill(dir: &Path, request: &str, moment: &KillMoment) -> Outcome {
+    let before = wal_len(dir);
+    let mut child = cli()
+        .arg(dir)
+        .arg(request)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut write_started = false;
+    if let KillMoment::AfterWriteStart { extra_micros } = moment {
+        for _ in 0..10_000 {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            if wal_len(dir) > before {
+                write_started = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(250));
+        }
+        if write_started && *extra_micros > 0 {
+            std::thread::sleep(Duration::from_micros(*extra_micros));
+        }
+    }
+    if child.try_wait().unwrap().is_some() {
+        let output = child.wait_with_output().unwrap();
+        return Outcome::Completed(output);
+    }
+    child.kill().unwrap();
+    let output = child.wait_with_output().unwrap();
+    if output.status.success() {
+        Outcome::Completed(output)
+    } else {
+        Outcome::Killed { write_started }
+    }
+}
+
+struct Report {
+    kills: u32,
+    write_phase_kills: u32,
+    completed_early: u32,
+    fully_present: u32,
+    fully_absent: u32,
+}
+
+impl Report {
+    fn new() -> Self {
+        Self {
+            kills: 0,
+            write_phase_kills: 0,
+            completed_early: 0,
+            fully_present: 0,
+            fully_absent: 0,
+        }
+    }
+
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "test helper: counters stay far below the integer limits"
+    )]
+    fn apply(
+        &mut self,
+        outcome: Outcome,
+        dir: &Path,
+        iter: u64,
+        expected: &BTreeMap<String, String>,
+        committed: &mut BTreeMap<String, String>,
+    ) {
+        let prefix = format!("tx{iter:03}/");
+        match outcome {
+            Outcome::Completed(output) => {
+                drop(parse_ok(&output, &format!("transaction {iter}")));
+                self.completed_early += 1;
+                let state = scan_prefix(dir, &prefix);
+                assert_eq!(
+                    state, *expected,
+                    "transaction {iter} completed with wrong contents"
+                );
+                committed.extend(expected.clone());
+            }
+            Outcome::Killed { write_started } => {
+                self.kills += 1;
+                if write_started {
+                    self.write_phase_kills += 1;
+                }
+                let state = scan_prefix(dir, &prefix);
+                if state.is_empty() {
+                    self.fully_absent += 1;
+                } else {
+                    assert_eq!(
+                        state, *expected,
+                        "transaction {iter} was partially visible or had wrong values"
+                    );
+                    self.fully_present += 1;
+                    committed.extend(expected.clone());
+                }
+            }
+        }
+        assert_integrity(dir, &format!("transaction {iter}"));
+        assert_eq!(
+            scan_prefix(dir, "tx"),
+            *committed,
+            "confirmed state differs after transaction {iter}"
+        );
+    }
+
+    fn print(&self, label: &str) {
+        eprintln!(
+            "{label}: {} kills ({} during the journal write), {} completed before the kill, {} fully present, {} fully absent, 0 partial states; kill -9 terminates the process and does not simulate power loss",
+            self.kills,
+            self.write_phase_kills,
+            self.completed_early,
+            self.fully_present,
+            self.fully_absent
+        );
+    }
+}
+
+fn kill_moments() -> Vec<KillMoment> {
+    let mut rng = Rng(0x0036_0000_0000_0001);
+    (0..16)
+        .map(|_| match rng.below(3) {
+            0 => KillMoment::Immediate,
+            _ => KillMoment::AfterWriteStart {
+                extra_micros: rng.below(500),
+            },
+        })
+        .collect()
+}
+
 #[test]
 fn kill_during_write_never_leaves_partial_state() {
     let dir = temp_dir("kill-write");
     let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
+    assert_success(&output, "create");
 
-    let changes_per_tx = 20;
-    let probe_time = measure_write_time(&dir, changes_per_tx);
-    eprintln!("Probe write time: {probe_time:?}");
-
-    let mut model: BTreeMap<String, String> = BTreeMap::new();
-    let mut fully_present = 0;
-    let mut fully_absent = 0;
-    let mut actual_kills = 0;
-
-    let fractions = [0.0, 0.05, 0.15, 0.3, 0.5, 0.7, 0.9, 1.1];
-    for (i, fraction) in fractions.iter().enumerate() {
-        let iter = 1 + i as u64;
-        let request = make_large_transaction(iter, changes_per_tx);
-
-        let delay_nanos = (probe_time.as_nanos() as f64 * fraction) as u64;
-        let delay = Duration::from_nanos(delay_nanos);
-
-        let mut child = cli()
-            .arg(&dir)
-            .arg(&request)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-
-        if !delay.is_zero() {
-            std::thread::sleep(delay);
-        }
-
-        let alive_before_kill = child.try_wait().unwrap().is_none();
-        if alive_before_kill {
-            let kill_result = child.kill();
-            assert!(kill_result.is_ok(), "kill failed at iteration {i}");
-            actual_kills += 1;
-        }
-        drop(child.wait());
-
-        let prefix = format!("tx{iter:03}/");
-        let state = scan_prefix(&dir, &prefix);
-        let tx_keys_present = state.len();
-
-        if tx_keys_present == 0 {
-            fully_absent += 1;
-        } else if tx_keys_present == changes_per_tx {
-            fully_present += 1;
-            for (k, v) in state {
-                drop(model.insert(k, v));
-            }
-        } else {
-            panic!(
-                "Partial state at iteration {i} (fraction {fraction}): {tx_keys_present}/{changes_per_tx} keys present"
-            );
-        }
-
-        let confirmed_state = scan_prefix(&dir, "tx");
-        for (key, value) in &model {
-            assert_eq!(
-                confirmed_state.get(key),
-                Some(value),
-                "Previously confirmed key {key} lost at iteration {i}"
-            );
-        }
+    let mut report = Report::new();
+    let mut committed = BTreeMap::new();
+    for (i, moment) in kill_moments().iter().enumerate() {
+        let iter = 1 + u64::try_from(i).unwrap();
+        let request = make_large_transaction("tx", iter);
+        let expected = expected_transaction("tx", iter);
+        let outcome = run_until_kill(&dir, &request, moment);
+        report.apply(outcome, &dir, iter, &expected, &mut committed);
     }
 
-    eprintln!(
-        "Kill test: {actual_kills} actual kills, {fully_present} fully present, {fully_absent} fully absent, 0 partial states"
-    );
-    assert!(actual_kills > 0, "No process was ever killed alive");
-    assert!(fully_present > 0, "No transaction was ever fully present");
-    assert!(fully_absent > 0, "No transaction was ever fully absent");
-
+    report.print("Kill test");
+    assert!(report.kills > 0, "no process was killed while alive");
     cleanup(&dir);
 }
 
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss,
-    reason = "test helper: fractional delay calculation"
-)]
 #[test]
 fn confirmed_transactions_survive_kills() {
     let dir = temp_dir("kill-confirmed");
     let output = cli().arg("create").arg(&dir).output().unwrap();
-    assert!(output.status.success());
+    assert_success(&output, "create");
 
-    let changes_per_tx = 20;
-    let probe_time = measure_write_time(&dir, changes_per_tx);
-
-    let mut model: BTreeMap<String, String> = BTreeMap::new();
-    let mut actual_kills = 0;
-
-    let fractions = [0.0, 0.1, 0.3, 0.5, 0.7, 0.9, 1.1];
-    for (i, fraction) in fractions.iter().enumerate() {
-        let key = format!("confirmed/{i:03}");
-        let value = format!("value-{i:03}-{}", "y".repeat(200));
+    let mut report = Report::new();
+    let mut committed = BTreeMap::new();
+    let mut confirmed = BTreeMap::new();
+    for (i, moment) in kill_moments().iter().enumerate() {
+        let confirmed_key = format!("confirmed/{i:03}");
+        let confirmed_value = format!("value-{i:03}-{}", "y".repeat(200));
         let request = format!(
-            r#"{{"goal":"confirmed {i}","changes":[{{"put":"{key}","value":"{value}"}}]}}"#
+            r#"{{"goal":"confirmed {i}","changes":[{{"put":"{confirmed_key}","value":"{confirmed_value}"}}]}}"#
+        );
+        let output = cli().arg(&dir).arg(&request).output().unwrap();
+        drop(parse_ok(&output, &format!("confirmed transaction {i}")));
+        let _old = confirmed.insert(confirmed_key, confirmed_value);
+        assert_eq!(
+            scan_prefix(&dir, "confirmed/"),
+            confirmed,
+            "confirmed transaction {i} was not stored"
         );
 
-        let output = cli().arg(&dir).arg(&request).output().unwrap();
-        assert!(output.status.success());
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        assert!(stdout.contains("\"ok\":true"));
-        drop(model.insert(key, value));
-
-        let write_req = make_large_transaction(100 + i as u64, changes_per_tx);
-        let delay_nanos = (probe_time.as_nanos() as f64 * fraction) as u64;
-        let delay = Duration::from_nanos(delay_nanos);
-
-        let mut child = cli()
-            .arg(&dir)
-            .arg(&write_req)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-
-        if !delay.is_zero() {
-            std::thread::sleep(delay);
-        }
-
-        let alive = child.try_wait().unwrap().is_none();
-        if alive {
-            let kill_result = child.kill();
-            assert!(kill_result.is_ok(), "kill failed at iteration {i}");
-            actual_kills += 1;
-        }
-        drop(child.wait());
-
-        let state = scan_prefix(&dir, "confirmed/");
-        for (k, v) in &model {
-            assert_eq!(
-                state.get(k),
-                Some(v),
-                "Confirmed key {k} lost after kill at iteration {i}"
-            );
-        }
+        let iter = u64::try_from(100 + i).unwrap();
+        let large = make_large_transaction("tx", iter);
+        let expected = expected_transaction("tx", iter);
+        let outcome = run_until_kill(&dir, &large, moment);
+        report.apply(outcome, &dir, iter, &expected, &mut committed);
+        assert_eq!(
+            scan_prefix(&dir, "confirmed/"),
+            confirmed,
+            "confirmed transaction {i} was lost after a kill"
+        );
     }
 
-    eprintln!(
-        "Confirmed transactions survive kills: {actual_kills} actual kills, model entries verified"
-    );
-    assert!(actual_kills > 0, "No write process was ever killed alive");
-
+    report.print("Confirmed transactions survive kills");
+    assert!(report.kills > 0, "no write process was killed alive");
     cleanup(&dir);
 }
