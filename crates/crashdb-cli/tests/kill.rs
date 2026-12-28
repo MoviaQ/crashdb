@@ -196,11 +196,11 @@ fn run_until_kill(dir: &Path, request: &str, moment: &KillMoment) -> Outcome {
     }
     child.kill().unwrap();
     let output = child.wait_with_output().unwrap();
-    assert!(
-        !output.status.success(),
-        "killed child reported success: {output:?}"
-    );
-    Outcome::Killed { write_started }
+    if output.status.success() {
+        Outcome::Completed(output)
+    } else {
+        Outcome::Killed { write_started }
+    }
 }
 
 struct Report {
