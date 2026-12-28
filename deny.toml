@@ -13,6 +13,9 @@ private = { ignore = true }
 multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
+skip = [
+    { crate = "syn@2", reason = "build dependency of lmdb-master-sys, used only by the benchmark" },
+]
 
 [sources]
 unknown-registry = "deny"

@@ -657,3 +657,61 @@ mask scan order violations, and several engine edge cases are untested
   `python3 scripts/check_repo.py` at 0 errors (issue #59).
 
 **Acceptance:** README matches `main` and the cards; repo checks pass.
+
+## CD-041
+
+**Faster point reads** · 🔴 Hard · after CD-018
+
+**Why:** crashdb does 147 thousand point reads per second, SQLite 319 thousand and LMDB 1.18 million. Numbers are medians from the
+[CD-018 report](benchmarks/2026-12-26-cd-018.md) (macOS, M2 Pro).
+
+**Requirements:**
+- Profile first and record where the time goes before changing code; 93% of the
+  measured time is outside disk calls.
+- Keep the guarantees of [PROJEKT.md](PROJEKT.md). A change of a guarantee or of
+  the on-disk format needs a decision approved by Maciej before implementation.
+- Cover missing keys and data larger than the page cache with tests.
+
+**Acceptance:** `scripts/bench.sh` before and after on the same machine shows the
+gain without a loss in the other measures; the goal is to be no slower than
+SQLite, and if that is not reachable, the report says why and Maciej decides;
+`scripts/check.sh` and `CI OK` are green.
+
+## CD-042
+
+**Faster full scan** · 🔴 Hard · after CD-018
+
+**Why:** a scan of 100 thousand entries takes 39 ms, against 9 ms in SQLite and 1.1 ms in LMDB. Numbers are medians from the
+[CD-018 report](benchmarks/2026-12-26-cd-018.md) (macOS, M2 Pro).
+
+**Requirements:**
+- Profile first and record where the time goes before changing code; 93% of the
+  measured time is outside disk calls.
+- Keep the guarantees of [PROJEKT.md](PROJEKT.md). A change of a guarantee or of
+  the on-disk format needs a decision approved by Maciej before implementation.
+- Keep scan results and order unchanged, covered by the model tests.
+
+**Acceptance:** `scripts/bench.sh` before and after on the same machine shows the
+gain without a loss in the other measures; the goal is to be no slower than
+SQLite, and if that is not reachable, the report says why and Maciej decides;
+`scripts/check.sh` and `CI OK` are green.
+
+## CD-043
+
+**Faster startup** · 🔴 Hard · after CD-018
+
+**Why:** opening the database and the first read take 123 ms, against 1 ms in SQLite
+and 0.35 ms in LMDB. Numbers are medians from the
+[CD-018 report](benchmarks/2026-12-26-cd-018.md) (macOS, M2 Pro).
+
+**Requirements:**
+- Profile first and record where the time goes before changing code; 76% of the
+  startup time is outside timed disk calls and its cause is not known yet.
+- Keep the guarantees of [PROJEKT.md](PROJEKT.md). A change of a guarantee or of
+  the on-disk format needs a decision approved by Maciej before implementation.
+- Keep recovery checks: all crash and damaged-file tests pass unchanged.
+
+**Acceptance:** `scripts/bench.sh` before and after on the same machine shows the
+gain without a loss in the other measures; the goal is to be no slower than
+SQLite, and if that is not reachable, the report says why and Maciej decides;
+`scripts/check.sh` and `CI OK` are green.

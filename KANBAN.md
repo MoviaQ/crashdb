@@ -1,6 +1,6 @@
 # crashdb — tablica zadań
 
-Aktualizacja: 2026-12-23. Źródło prawdy o statusie i właścicielu pracy.
+Aktualizacja: 2026-12-28. Źródło prawdy o statusie i właścicielu pracy.
 
 Jak działa baza i co obiecuje: [dokument projektu](docs/PROJEKT.md).
 Zakres i etapy: [plan](docs/PLAN.md). Powody wyborów: [decyzje](docs/decisions/).
@@ -40,6 +40,10 @@ Brak.
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
+| CD-041 | [Szybsze odczyty po kluczu](docs/tasks.md#cd-041) | 5 | 🔴 Trudne | — |
+| CD-042 | [Szybsze przeglądanie kluczy (skan)](docs/tasks.md#cd-042) | 5 | 🔴 Trudne | — |
+| CD-043 | [Szybszy start bazy](docs/tasks.md#cd-043) | 5 | 🔴 Trudne | — |
+| CD-019 | [Zatwierdzanie grupowe i ponowny pomiar](docs/tasks.md#cd-019) | 5 | 🔴 Trudne | — |
 
 Następne w kolejce: CD-020 (CD-015 w przeglądzie).
 
@@ -55,10 +59,7 @@ Następne w kolejce: CD-020 (CD-015 w przeglądzie).
 
 ### Etap 5: szybkość
 
-| ID | Zadanie (1 PR) | Trudność | Warunek startu |
-|---|---|---|---|
-| CD-018 | [Benchmark z SQLite i LMDB](docs/tasks.md#cd-018) | 🟡 Średnie | CD-016 |
-| CD-019 | [Zatwierdzanie grupowe i ponowny pomiar](docs/tasks.md#cd-019) | 🔴 Trudne | CD-018 |
+Zadania z tego etapu są w „Gotowe do wzięcia”.
 
 ### Etap 6: pokaz
 
@@ -94,6 +95,7 @@ Następne w kolejce: CD-020 (CD-015 w przeglądzie).
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
+| CD-018 | [Benchmark z SQLite i LMDB](docs/tasks.md#cd-018) | Claude Code | Gałąź `cd-018-benchmark`, raport [docs/benchmarks/2026-12-26-cd-018.md](docs/benchmarks/2026-12-26-cd-018.md) (pomiar na `ff3a26b`), jedna komenda: `scripts/bench.sh plik.md`. Wynik na macOS (M2 Pro): zatwierdzanie na równi z SQLite (ok. 240/s przy 1, 8 i 50 wątkach, 98% czasu to `fsync` dziennika); przegrywamy odczyty (2,2× SQLite), skan (4,2×) i start (ok. 130×). `scripts/check.sh`, `coverage`, `mutants` (116 złapanych, 0 `MISSED`) i `cargo deny` OK. Wyjątek w `deny.toml`: druga wersja `syn` (zależność budowania `lmdb-master-sys`). [PR #70](https://github.com/MoviaQ/crashdb/pull/70), CI zielone na `ba25f07`. Nie sprawdzono: Linux, komputer nie był bezczynny podczas pomiaru, utrata zasilania. |
 | CD-017 | [Ubijanie procesu na prawdziwym pliku](docs/tasks.md#cd-017) | Mistral Vibe | [PR #36](https://github.com/MoviaQ/crashdb/pull/36) (połączony `842497f`, 2026-12-23), gałąź `cd-017-kill`, head `f242537`. Testy w `crates/crashdb-cli/tests/kill.rs`: `kill_during_write_never_leaves_partial_state` i `confirmed_transactions_survive_kills`. Lokalnie na macOS: `scripts/check.sh` OK. Nie sprawdzono: Linux, pokrycie, mutanty; CI na `main` nie wystartowało z powodu limitu rozliczeń GitHub Actions. Test nie sprawdza zaniku zasilania — tylko zakończenie procesu. Uwagi do słabych asercji i wrażliwości czasowej testów: [#54](https://github.com/MoviaQ/crashdb/issues/54). |
 | CD-014 | [Program w terminalu (CLI)](docs/tasks.md#cd-014) | Mistral Vibe | [PR #35](https://github.com/MoviaQ/crashdb/pull/35) (połączony `ed4fb75`). Program `crashdb-cli` z komendami: `create`, żądania JSON (`get`, `scan`, `history`, zapis przez `changes` z `put`/`delete` — format z decyzji 0012), `check`, `settings`. Dodano API `Database::set_settings` i `Store::set_settings`. Testy w `crates/crashdb-cli/tests/cli.rs` (19 testów). `peer-pr-review` (OpenCode, rundy 1–4): PASS na `68961b9`. Lokalnie na macOS: `scripts/check.sh` OK. Nie sprawdzono: Linux i CI, pokrycie, mutanty, ręczny test instrukcji przez Macieja. |
 | CD-030 | [Przetłumaczenie repozytorium na angielski](docs/tasks.md#cd-030) | OpenCode | [PR #34](https://github.com/MoviaQ/crashdb/pull/34) (połączony `78373bf`). Przetłumaczone: README, `AGENTS.md`, `docs/PLAN.md`, `docs/PROJEKT.md`, karty `docs/tasks.md`, decyzje 0001–0019 z angielskimi nazwami plików, komunikaty błędów, opisy pakietów, nazwy i komunikaty testów, skrypty oraz CI. `KANBAN.md` zostaje po polsku. Lokalnie na macOS: `scripts/check.sh` — OK. Nie sprawdzono: Linux, CI, `scripts/check.sh environment`, pokrycie i mutanty. |
