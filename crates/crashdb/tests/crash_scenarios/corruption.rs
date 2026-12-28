@@ -2,10 +2,14 @@ use std::fmt;
 
 use crashdb::db::{Database, DbError, Options, Transaction};
 use crashdb::disk::{Disk, DiskFile};
+#[cfg(feature = "test-breakage")]
+use crashdb::format::{CHECKSUM_SIZE, PAGE_HEADER_SIZE, Page, PageType, WAL_ID_LEN};
 use crashdb::format::{Settings, Superblock};
 use crashdb::mark::{MARK_FILE, MarkProblem, SLOT_OFFSETS};
 use crashdb::sim::SimDisk;
 use crashdb::store::{DATA_FILE, StoreError};
+#[cfg(feature = "test-breakage")]
+use crashdb::wal::{CHECKSUM_LEN, Record};
 use crashdb::wal::{RecordBody, WAL_FILE, decode_record};
 
 use crate::model::{
@@ -250,6 +254,98 @@ pub(crate) fn mark_starts_with_warning_and_repairs_mark() -> TestResult {
         return Err("mark problem persisted after repair".into());
     }
     verify_exact_model(&mut reopened, &model, "repaired mark")
+}
+
+#[cfg(feature = "test-breakage")]
+fn assert_zero_checksum(bytes: &[u8], len: usize) -> TestResult {
+    let start = bytes.len().checked_sub(len).ok_or("short checksum")?;
+    let checksum = bytes.get(start..).ok_or("missing checksum")?;
+    if checksum.iter().any(|byte| *byte != 0) {
+        return Err("checksum was not omitted".into());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "test-breakage")]
+pub(crate) fn checksum_encoding_scenario() -> TestResult {
+    const SLOT_LEN: usize = 20;
+
+    let page = Page::new(PageType::Leaf, 2, 0, 1);
+    assert_zero_checksum(&page.encode(), CHECKSUM_SIZE)?;
+    let superblock = Superblock::new(1, 2, 3, 0, 0, Settings::default(), [0; WAL_ID_LEN]);
+    assert_zero_checksum(&superblock.encode(), CHECKSUM_SIZE)?;
+    let record = Record {
+        lsn: 1,
+        tx_id: 1,
+        body: RecordBody::Begin {
+            goal: "checksum".to_owned(),
+            confirmed_through: 0,
+        },
+    };
+    let encoded = record.encode(0, &[0; WAL_ID_LEN])?;
+    assert_zero_checksum(&encoded, CHECKSUM_LEN)?;
+
+    let disk = SimDisk::new(17);
+    let options = Options::default();
+    let db = Database::create_with(&disk, Settings::default(), options)?;
+    drop(db);
+    let mark = read_file_bytes(&disk, MARK_FILE)?;
+    for offset in SLOT_OFFSETS {
+        let start = usize::try_from(offset)?;
+        let slot = mark
+            .get(start..start.saturating_add(SLOT_LEN))
+            .ok_or("short mark slot")?;
+        assert_zero_checksum(slot, CHECKSUM_SIZE)?;
+    }
+    let db = Database::open_with(&disk, options)?;
+    if db.mark_problem().is_some() {
+        return Err("valid mark was reported as damaged".into());
+    }
+    drop(db);
+    Ok(())
+}
+
+#[cfg(feature = "test-breakage")]
+pub(crate) fn omitted_checksum_scenario() -> TestResult<bool> {
+    let settings = Settings {
+        require_goal: false,
+        history_len: 0,
+    };
+    let options = Options {
+        cache_frames: 8,
+        checkpoint_bytes: 1_000_000,
+    };
+    let disk = SimDisk::new(16);
+    let mut db = Database::create_with(&disk, settings, options)?;
+    let mut tx = Transaction::new("checksum scenario");
+    tx.put(b"k".to_vec(), b"value".to_vec());
+    let _tx_id = db.commit(&tx)?;
+    db.checkpoint()?;
+    drop(db);
+
+    let root = active_superblock(&disk)?.root_page_id;
+    let page_start = root.saturating_mul(PAGE_BYTES);
+    let mut bytes = vec![0; usize::try_from(PAGE_BYTES)?];
+    disk.open(DATA_FILE)?
+        .read_exact_at(page_start, &mut bytes)?;
+    let page = Page::decode(&bytes)?;
+    let prefix_len = usize::from(page.body.first().copied().unwrap_or(0));
+    if page.page_type != PageType::Leaf || page.entry_count != 1 || prefix_len != 1 {
+        return Err("checksum scenario expected one leaf entry with a one-byte prefix".into());
+    }
+    let value_in_body = 1_usize.saturating_add(prefix_len).saturating_add(3);
+    let value_offset = page_start.saturating_add(u64::try_from(
+        PAGE_HEADER_SIZE.saturating_add(value_in_body),
+    )?);
+    disk.corrupt(DATA_FILE, value_offset..value_offset.saturating_add(1))?;
+
+    match Database::open_with(&disk, options) {
+        Err(_) => Ok(false),
+        Ok(mut db) => {
+            let actual = db.get(b"k")?;
+            Ok(actual.as_deref() != Some(b"value".as_slice()))
+        }
+    }
 }
 
 fn overlaps_mark_slot(slot_len: u64, start: u64, end: u64) -> bool {

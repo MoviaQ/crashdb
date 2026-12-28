@@ -1,6 +1,6 @@
 # crashdb — tablica zadań
 
-Aktualizacja: 2026-12-26. Źródło prawdy o statusie i właścicielu pracy.
+Aktualizacja: 2026-12-28. Źródło prawdy o statusie i właścicielu pracy.
 
 Jak działa baza i co obiecuje: [dokument projektu](docs/PROJEKT.md).
 Zakres i etapy: [plan](docs/PLAN.md). Powody wyborów: [decyzje](docs/decisions/).
@@ -23,6 +23,7 @@ Brak.
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
+| CD-016 | [Test samych testów](docs/tasks.md#cd-016) | Mistral Vibe | [PR #66](https://github.com/MoviaQ/crashdb/pull/66), gałąź `vibe/cd-016-tests`, kod `7e9af26`, CI `6cc10bc`. Feature `test-breakage` z pięcioma celowymi wariantami: brak `fsync` przed odpowiedzią, superblock przed stronami, zbyt wczesne skrócenie dziennika, zbyt wczesne odzyskanie starych stron i pominięcie sumy kontrolnej. Meta-test wykrywa wszystkie pięć wariantów i raportuje seedy `0`, `0`, `2`, `0`, `16`. Lokalnie na macOS: `scripts/check.sh code` OK; `scripts/check.sh tests` OK (debug i release, 1000 scenariuszy awarii, 200 uszkodzeń); `scripts/check.sh coverage` OK — 95,78% linii; `scripts/check.sh mutants` OK — 60 mutantów: 57 złapanych, 0 `MISSED`, 3 nie do zbudowania (trzy wąskie wyjątki dla nieaktywnych gałęzi `cfg(not(test-breakage))`). Niezależny przegląd: brak realnych defektów. CI OK: zielone na `6cc10bc` (Rules, testy Ubuntu i macOS, Test quality). Nie sprawdzono lokalnie: `scripts/check.sh environment` (brak `cargo-deny` i `zizmor`) i prawdziwy zanik prądu. |
 | CD-031 | [Poprawność bazy, mark i dysku](docs/tasks.md#cd-031) ([#38](https://github.com/MoviaQ/crashdb/issues/38), [#39](https://github.com/MoviaQ/crashdb/issues/39), [#40](https://github.com/MoviaQ/crashdb/issues/40), [#41](https://github.com/MoviaQ/crashdb/issues/41)) | Antigravity | [PR #63](https://github.com/MoviaQ/crashdb/pull/63), gałąź `cd-031-core-correctness`, kod `0d5dea9` + poprawki po przeglądzie `03654ba`. Atomowy `apply_committed` (batch przed mutacją), aktualizacja `last_tx`/`last_lsn`/`journal_len` przed `mark.advance`, wczesne sprawdzanie błędu syncu mark (`DiskFile::check_sync`, `ReadOnly` przed zapisem dziennika), `Flusher::check` zsynchronizowany z `syncing`, jednokrotna ponowna próba w `Flusher::drop` po błędzie, testy wszystkich kombinacji slotów `Mark::load`, `history_len = 0` i czyszczenie historii poza oknem przy zmianie ustawień + atomowy `checkpoint_with_settings` i warunkowe przywracanie historii tylko sprzed commita store, usunięcie `sync_dir` z `RealFs::open`. Lokalnie na macOS: `scripts/check.sh` OK na `0d5dea9`, po rundzie 1 (`03654ba`): `fmt`, `clippy -D warnings`, `disk::tests` 18/18, `db` 23/23, `history` 16/16, `mark` 15/15, `lib` 89/89 OK. `peer-pr-review` (OpenCode `t6w`, rundy 1–2/3): PASS na `03654ba`. Nie sprawdzono: `coverage`, `mutants`, Linux, CI (limit rozliczeń GitHub Actions). |
 | CD-032 | [Weryfikacja drzewa/store i koszt checkpointu](docs/tasks.md#cd-032) ([#42](https://github.com/MoviaQ/crashdb/issues/42), [#43](https://github.com/MoviaQ/crashdb/issues/43)) | OpenCode | [PR #62](https://github.com/MoviaQ/crashdb/pull/62), początek kodu `d65ca55`, poprawka po przeglądzie `44b89c4`. `Tree::check` czyta każdą osiągalną stronę z dysku (bez cache) i sprawdza generację wobec superblocku; `Node::count_while` obsługuje pusty klucz wpisu 0 strony wewnętrznej dla `is_lt`; `build`/`encoded_size` odrzucają niestale rosnące klucze; `Store::checkpoint` przekazuje leniwy iterator wolnych stron i bez zmian nie skanuje zakresu slotów. Testy regresyjne: uszkodzenie strony w cache, generacja nowsza niż superblock, pusty klucz, nieposortowane wpisy (także z wspólnym prefiksem i duplikaty), `rebuild_in_range` z zakresem `u64::MAX`; w teście awarii checkpointu `contents` pomijane po symulowanej utracie zasilania (dysk jest wtedy martwy). Lokalnie na macOS: `scripts/check.sh` — kod OK (fmt, clippy, doc, `check_repo.py`, bramki dyskowe) i testy debug/release OK; `peer-pr-review` (OpenCode, rundy 1–2): PASS na `44b89c4`. Nie sprawdzono: Linux, CI (w toku), `scripts/check.sh coverage`, `scripts/check.sh mutants`. |
 
@@ -39,7 +40,6 @@ Brak.
 |---|---|---|---|---|
 | CD-040 | [Błędy CLI po CD-033](docs/tasks.md#cd-040) | Poprawki | 🟡 Średnie | — |
 | CD-034 | [Wejście i użycie CLI](docs/tasks.md#cd-034) ([#48](https://github.com/MoviaQ/crashdb/issues/48), [#49](https://github.com/MoviaQ/crashdb/issues/49)) | Poprawki | 🟢 Łatwe | — |
-| CD-039 | [Status README i szybki start CLI](docs/tasks.md#cd-039) ([#59](https://github.com/MoviaQ/crashdb/issues/59)) | Poprawki | 🟢 Łatwe | — |
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
 
 Następne w kolejce: CD-020 (CD-015 w przeglądzie).
@@ -52,9 +52,7 @@ Następne w kolejce: CD-020 (CD-015 w przeglądzie).
 
 ### Etap 4: dowody
 
-| ID | Zadanie (1 PR) | Trudność | Warunek startu |
-|---|---|---|---|
-| CD-016 | [Test samych testów](docs/tasks.md#cd-016) | 🟡 Średnie | CD-015 |
+*(pusty)*
 
 ### Etap 5: szybkość
 
@@ -78,6 +76,7 @@ Następne w kolejce: CD-020 (CD-015 w przeglądzie).
 | CD-036 | [Wzmocnienie testów](docs/tasks.md#cd-036) ([#54](https://github.com/MoviaQ/crashdb/issues/54), [#56](https://github.com/MoviaQ/crashdb/issues/56)) | 🟡 Średnie | CD-031, CD-032 |
 | CD-037 | [Wydajność zapytań historii](docs/tasks.md#cd-037) ([#57](https://github.com/MoviaQ/crashdb/issues/57)) | 🟡 Średnie | CD-031 (zmiana formatu wymaga decyzji Macieja) |
 | CD-038 | [Ergonomia API biblioteki](docs/tasks.md#cd-038) ([#58](https://github.com/MoviaQ/crashdb/issues/58)) | 🟡 Średnie | CD-031 |
+| CD-039 | [Status README i szybki start CLI](docs/tasks.md#cd-039) ([#59](https://github.com/MoviaQ/crashdb/issues/59)) | 🟢 Łatwe | CD-033 |
 
 ## Wersja 2 (poza MVP)
 
@@ -147,4 +146,5 @@ Następne w kolejce: CD-020 (CD-015 w przeglądzie).
 - 2026-12-23: Przegląd całego kodu (5 subagentów: warstwa dyskowa/WAL/format, store/cache/drzewo, transakcje/historia, CLI, testy/CI/dokumentacja). Zgłoszono 22 issues ([#38](https://github.com/MoviaQ/crashdb/issues/38)–[#59](https://github.com/MoviaQ/crashdb/issues/59)) i spakowano je w 9 paczek PR: CD-031–CD-039 (karty w `docs/tasks.md`). Gotowe do wzięcia: CD-031, CD-032, CD-033, CD-035; pozostałe z warunkami startu w backlogu. Poprawiono też nieaktualne wpisy tablicy (CD-017, nazwy komend `coverage`/`mutants`, opis CLI). Nie sprawdzono: `cargo mutants`/`llvm-cov` lokalnie, CI na GitHubie (limit rozliczeń).
 - 2026-12-23: Mistral Vibe ukończył CD-035 ([PR #61](https://github.com/MoviaQ/crashdb/pull/61)): `peer-pr-review` PASS po 2 rundach na `d23ec19`. Scalono jako `d1884e0`; przeniesiono do „Gotowe”.
 - 2026-12-25: OpenCode przejął CD-033. Maciej zatwierdził rozszerzenie skanu o licznik `skipped` (decyzja 0012 zaktualizowana). Kod `b53aaa8`, poprawki po recenzji `63726e5` i `4c4b066`; `peer-pr-review` (OpenCode `t7s`, rundy 1–3/3): PASS na `4c4b066`, runda bezpieczeństwa bez otwartych defektów po poprawce. Przeniesiono do „Przegląd”.
-- 2026-12-26: Przegląd PR #65 i #66. Doszła karta CD-040 (błędy CLI), uwagi do PR #66 dopisane w karcie CD-016. CD-033 przeniesiono do „Gotowe”; CD-034, CD-039 i CD-040 są gotowe do wzięcia.
+- 2026-12-26: Przegląd PR #65 i #66. Doszła karta CD-040 (błędy CLI), uwagi do PR #66 dopisane w karcie CD-016. CD-033 przeniesiono do „Gotowe”; CD-034 i CD-040 są gotowe do wzięcia.
+- 2026-12-28: PR #66 (CD-016) jest scalony (`395db33`) z otwartymi uwagami z karty CD-016. CD-034 (PR #68) i CD-039 (PR #69) mają otwarte PR-y.

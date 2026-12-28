@@ -5,5 +5,8 @@ edition = "2024"
 description = "Key–value database engine where committed data survives killing the process"
 publish = false
 
+[features]
+test-breakage = []
+
 [lints]
 workspace = true

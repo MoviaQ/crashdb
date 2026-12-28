@@ -472,6 +472,12 @@ fn finish_and_continue(
     Ok(())
 }
 
+#[cfg(feature = "test-breakage")]
+pub(crate) fn run_single_scenario(seed: u64, moment: CrashMoment) -> TestResult {
+    let mut report = CrashReport::default();
+    run_single_crash_scenario(seed, moment, &mut report)
+}
+
 pub(crate) fn run_suite() -> TestResult {
     let mut report = CrashReport::default();
     if let Some(seed) = env_u64("CRASHDB_SEED")? {

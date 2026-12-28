@@ -3,6 +3,8 @@ use std::error::Error;
 use std::fmt;
 use std::io;
 
+#[cfg(feature = "test-breakage")]
+use crate::breakage::{self, Breakage};
 use crate::checksum::crc32c;
 use crate::disk::DiskFile;
 use crate::format::WAL_ID_LEN;
@@ -32,6 +34,16 @@ pub const TYPE_DELETE: u8 = 3;
 pub const TYPE_COMMIT: u8 = 4;
 
 const RESERVED_START: usize = 25;
+
+#[cfg(feature = "test-breakage")]
+fn omit_checksum() -> bool {
+    breakage::armed(Breakage::OmittedChecksum)
+}
+
+#[cfg(not(feature = "test-breakage"))]
+fn omit_checksum() -> bool {
+    false
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordBody {
@@ -76,8 +88,12 @@ impl Record {
         out.push(body_type(&self.body));
         out.extend_from_slice(&[0; HEADER_SIZE - RESERVED_START]);
         out.extend_from_slice(&payload);
-        let checksum = record_checksum(wal_id, offset, &out);
-        out.extend_from_slice(&checksum.to_le_bytes());
+        if omit_checksum() {
+            out.extend_from_slice(&[0; CHECKSUM_LEN]);
+        } else {
+            let checksum = record_checksum(wal_id, offset, &out);
+            out.extend_from_slice(&checksum.to_le_bytes());
+        }
         Ok(out)
     }
 }
@@ -444,7 +460,7 @@ pub fn decode_record(
     expected_raw.copy_from_slice(checksum_bytes);
     let expected = u32::from_le_bytes(expected_raw);
     let actual = record_checksum(wal_id, offset, content);
-    if expected != actual {
+    if !omit_checksum() && expected != actual {
         return Err(WalError::ChecksumMismatch { expected, actual });
     }
 

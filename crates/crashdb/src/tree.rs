@@ -9,6 +9,8 @@ use std::num::NonZeroUsize;
 use std::ops::{Bound, RangeBounds};
 use std::sync::Arc;
 
+#[cfg(feature = "test-breakage")]
+use crate::breakage::{self, Breakage};
 use crate::cache::PageCache;
 use crate::disk::DiskFile;
 use crate::format::{Page, PageType};
@@ -526,6 +528,8 @@ fn rebuild_parts<'a, F: DiskFile, I: Iterator<Item = u64>>(
         live,
         generation,
         free_ids,
+        #[cfg(feature = "test-breakage")]
+        reuse: Vec::new(),
         added: Vec::new(),
         replaced: HashSet::new(),
     };
@@ -548,6 +552,8 @@ struct Rebuild<'a, 'b, F, I> {
     live: &'b HashSet<u64>,
     generation: u64,
     free_ids: I,
+    #[cfg(feature = "test-breakage")]
+    reuse: Vec<u64>,
     added: Vec<u64>,
     replaced: HashSet<u64>,
 }
@@ -576,8 +582,13 @@ impl<F: DiskFile, I: Iterator<Item = u64>> Rebuild<'_, '_, F, I> {
         let old = {
             let page = self.pager.load_live(self.live, page_id)?;
             let node = Node::new(&page);
-            if !self.replaced.insert(page_id) {
+            let is_new = self.replaced.insert(page_id);
+            if !is_new {
                 return Err(node.corrupt(CYCLE).into());
+            }
+            #[cfg(feature = "test-breakage")]
+            if breakage::armed(Breakage::EarlyOldPageReuse) {
+                self.reuse.push(page_id);
             }
             match node.page_type() {
                 PageType::Leaf => OldPage::Leaf(
@@ -699,6 +710,12 @@ impl<F: DiskFile, I: Iterator<Item = u64>> Rebuild<'_, '_, F, I> {
     }
 
     fn add_page(&mut self, page_type: PageType, entries: &[Entry<'_>]) -> Result<u64, StoreError> {
+        #[cfg(feature = "test-breakage")]
+        let page_id = match self.reuse.pop() {
+            Some(page_id) => page_id,
+            None => self.free_ids.next().ok_or(TreeError::PageIdsExhausted)?,
+        };
+        #[cfg(not(feature = "test-breakage"))]
         let page_id = self.free_ids.next().ok_or(TreeError::PageIdsExhausted)?;
         let mut page = build(page_type, page_id, entries)?;
         page.generation = self.generation;

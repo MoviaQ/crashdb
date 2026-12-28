@@ -1,5 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+#[cfg(feature = "test-breakage")]
+pub mod breakage;
 mod cache;
 pub mod checksum;
 pub mod db;

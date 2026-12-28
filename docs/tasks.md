@@ -255,8 +255,8 @@ that every moment from the table really occurred.
 including: without `fsync` before the answer, superblock before pages, journal
 shortened too early, old pages returned too early, omitted checksum.
 
-**Review findings for [PR #66](https://github.com/MoviaQ/crashdb/pull/66), to fix
-before merge:**
+**Review findings for [PR #66](https://github.com/MoviaQ/crashdb/pull/66), merged
+on 2026-12-26 with these still open:**
 - CI must still compile and test the engine without `test-breakage`; today every
   step in `scripts/check.sh` uses `--all-features`.
 - Keep `breakage::armed()` available in every build, returning `false` without the
