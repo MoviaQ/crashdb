@@ -387,7 +387,9 @@ impl Tree {
             let _old = self.cache.remove(*page_id);
         }
         if let Pages::Walked(ids) = &mut self.live {
-            ids.retain(|page_id| !rebuilt.replaced.contains(page_id));
+            for page_id in &rebuilt.replaced {
+                let _removed = ids.remove(page_id);
+            }
             ids.extend(rebuilt.added);
         }
         self.root = rebuilt.root;

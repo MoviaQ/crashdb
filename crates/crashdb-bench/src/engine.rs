@@ -279,6 +279,7 @@ impl Engine for Lmdb {
         }
         Ok(scanned)
     }
+
     fn close(self: Box<Self>) -> Result<()> {
         Ok(())
     }
