@@ -38,32 +38,20 @@ fn update_by_table(mut crc: u32, data: &[u8]) -> u32 {
     crc
 }
 
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "crc")]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "crc"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse4.2"))]
 fn update_by_processor(crc: u32, data: &[u8]) -> u32 {
-    use std::arch::aarch64::{__crc32cb, __crc32cd};
+    #[cfg(target_arch = "aarch64")]
+    use std::arch::aarch64::{__crc32cb as add_byte, __crc32cw as add_word};
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::{_mm_crc32_u8 as add_byte, _mm_crc32_u32 as add_word};
 
-    let (words, rest) = data.as_chunks::<8>();
+    let (words, rest) = data.as_chunks::<4>();
     let crc = words
         .iter()
-        .fold(crc, |crc, word| __crc32cd(crc, u64::from_le_bytes(*word)));
-    rest.iter().fold(crc, |crc, byte| __crc32cb(crc, *byte))
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "sse4.2")]
-fn update_by_processor(crc: u32, data: &[u8]) -> u32 {
-    use std::arch::x86_64::{_mm_crc32_u8, _mm_crc32_u64};
-
-    let (words, rest) = data.as_chunks::<8>();
-    let crc = words.iter().fold(u64::from(crc), |crc, word| {
-        _mm_crc32_u64(crc, u64::from_le_bytes(*word))
-    });
-    let [a, b, c, d, ..] = crc.to_le_bytes();
-    rest.iter()
-        .fold(u32::from_le_bytes([a, b, c, d]), |crc, byte| {
-            _mm_crc32_u8(crc, *byte)
-        })
+        .fold(crc, |crc, word| add_word(crc, u32::from_le_bytes(*word)));
+    rest.iter().fold(crc, |crc, byte| add_byte(crc, *byte))
 }
 
 fn update(crc: u32, data: &[u8]) -> u32 {
