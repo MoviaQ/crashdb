@@ -1,6 +1,6 @@
 # crashdb — tablica zadań
 
-Aktualizacja: 2026-12-23. Źródło prawdy o statusie i właścicielu pracy.
+Aktualizacja: 2026-12-28. Źródło prawdy o statusie i właścicielu pracy.
 
 Jak działa baza i co obiecuje: [dokument projektu](docs/PROJEKT.md).
 Zakres i etapy: [plan](docs/PLAN.md). Powody wyborów: [decyzje](docs/decisions/).
@@ -23,7 +23,6 @@ Brak.
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
-| CD-018 | [Benchmark z SQLite i LMDB](docs/tasks.md#cd-018) | Claude Code | Gałąź `cd-018-benchmark`, raport [docs/benchmarks/2026-12-26-cd-018.md](docs/benchmarks/2026-12-26-cd-018.md) (pomiar na `ff3a26b`), jedna komenda: `scripts/bench.sh plik.md`. Wynik na macOS (M2 Pro): zatwierdzanie na równi z SQLite (ok. 240/s przy 1, 8 i 50 wątkach, 98% czasu to `fsync` dziennika); przegrywamy odczyty (2,2× SQLite), skan (4,2×) i start (ok. 130×). `scripts/check.sh`, `coverage`, `mutants` (116 złapanych, 0 `MISSED`) i `cargo deny` OK. Wyjątek w `deny.toml`: druga wersja `syn` (zależność budowania `lmdb-master-sys`). Nie sprawdzono: Linux, CI, komputer nie był bezczynny podczas pomiaru, utrata zasilania. |
 | CD-016 | [Test samych testów](docs/tasks.md#cd-016) | Mistral Vibe | [PR #66](https://github.com/MoviaQ/crashdb/pull/66), gałąź `vibe/cd-016-tests`, kod `7e9af26`, CI `6cc10bc`. Feature `test-breakage` z pięcioma celowymi wariantami: brak `fsync` przed odpowiedzią, superblock przed stronami, zbyt wczesne skrócenie dziennika, zbyt wczesne odzyskanie starych stron i pominięcie sumy kontrolnej. Meta-test wykrywa wszystkie pięć wariantów i raportuje seedy `0`, `0`, `2`, `0`, `16`. Lokalnie na macOS: `scripts/check.sh code` OK; `scripts/check.sh tests` OK (debug i release, 1000 scenariuszy awarii, 200 uszkodzeń); `scripts/check.sh coverage` OK — 95,78% linii; `scripts/check.sh mutants` OK — 60 mutantów: 57 złapanych, 0 `MISSED`, 3 nie do zbudowania (trzy wąskie wyjątki dla nieaktywnych gałęzi `cfg(not(test-breakage))`). Niezależny przegląd: brak realnych defektów. CI OK: zielone na `6cc10bc` (Rules, testy Ubuntu i macOS, Test quality). Nie sprawdzono lokalnie: `scripts/check.sh environment` (brak `cargo-deny` i `zizmor`) i prawdziwy zanik prądu. |
 | CD-033 | [Poprawność protokołu CLI i testy](docs/tasks.md#cd-033) ([#44](https://github.com/MoviaQ/crashdb/issues/44), [#45](https://github.com/MoviaQ/crashdb/issues/45), [#46](https://github.com/MoviaQ/crashdb/issues/46), [#47](https://github.com/MoviaQ/crashdb/issues/47), [#50](https://github.com/MoviaQ/crashdb/issues/50), [#55](https://github.com/MoviaQ/crashdb/issues/55)) | OpenCode | [PR #65](https://github.com/MoviaQ/crashdb/pull/65), gałąź `cd-033-cli-protocol`, kod `b53aaa8` + poprawki po recenzji `63726e5`, `4c4b066`. `scan` pomija wpisy z nie-UTF-8 kluczem/wartością i zwraca `skipped` (decyzja 0012 z dopiskiem zatwierdzonym przez Macieja 2026-12-25); kontrakt kodów wyjścia 0/1 (także zamknięty potok = 0), `args_os` bez paniki, O(1) ISO-8601; `if_absent: false` i puste `changes` odrzucane, duplikaty kluczy JSON przez `serde` (także escapy i pary surogatów), `condition_failed` zachowuje pola z `{"not_text": true}` dla binarnych wartości; `mark_problem` w JSON oraz ostrzeżenie w `check`/`settings` (także przy błędzie), `settings` waliduje flagi przed otwarciem bazy; `HistoryError::InvalidUtf8` -> `not_text`; testy w `src/tests.rs` i `tests/cli.rs` (16 + 20 + 2). Naprawa błędu kompilacji z `main` w `crates/crashdb/tests/crash_scenarios/trace.rs` (brak `check_sync`). Lokalnie na macOS: `scripts/check.sh code` OK, `scripts/check.sh tests` OK (debug, crash_scenarios, release). `peer-pr-review` (OpenCode `t7s`, rundy 1–3/3): PASS na `4c4b066`; runda bezpieczeństwa (subagent `deepseek-v4.1-flash`): 1 defekt (`settings` otwierało bazę przed walidacją flag, ostrzeżenie mark ginęło przy błędzie) poprawiony w `4c4b066`. Nie sprawdzono: `coverage`, `mutants`, Linux lokalnie, CI. |
 | CD-031 | [Poprawność bazy, mark i dysku](docs/tasks.md#cd-031) ([#38](https://github.com/MoviaQ/crashdb/issues/38), [#39](https://github.com/MoviaQ/crashdb/issues/39), [#40](https://github.com/MoviaQ/crashdb/issues/40), [#41](https://github.com/MoviaQ/crashdb/issues/41)) | Antigravity | [PR #63](https://github.com/MoviaQ/crashdb/pull/63), gałąź `cd-031-core-correctness`, kod `0d5dea9` + poprawki po przeglądzie `03654ba`. Atomowy `apply_committed` (batch przed mutacją), aktualizacja `last_tx`/`last_lsn`/`journal_len` przed `mark.advance`, wczesne sprawdzanie błędu syncu mark (`DiskFile::check_sync`, `ReadOnly` przed zapisem dziennika), `Flusher::check` zsynchronizowany z `syncing`, jednokrotna ponowna próba w `Flusher::drop` po błędzie, testy wszystkich kombinacji slotów `Mark::load`, `history_len = 0` i czyszczenie historii poza oknem przy zmianie ustawień + atomowy `checkpoint_with_settings` i warunkowe przywracanie historii tylko sprzed commita store, usunięcie `sync_dir` z `RealFs::open`. Lokalnie na macOS: `scripts/check.sh` OK na `0d5dea9`, po rundzie 1 (`03654ba`): `fmt`, `clippy -D warnings`, `disk::tests` 18/18, `db` 23/23, `history` 16/16, `mark` 15/15, `lib` 89/89 OK. `peer-pr-review` (OpenCode `t6w`, rundy 1–2/3): PASS na `03654ba`. Nie sprawdzono: `coverage`, `mutants`, Linux, CI (limit rozliczeń GitHub Actions). |
@@ -40,6 +39,10 @@ Brak.
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
 | CD-020 | [Decyzja: React czy czysty JavaScript](docs/tasks.md#cd-020) | 6 | 🟢 Łatwe | Maciej + AI |
+| CD-041 | [Szybsze odczyty po kluczu](docs/tasks.md#cd-041) | 5 | 🔴 Trudne | — |
+| CD-042 | [Szybsze przeglądanie kluczy (skan)](docs/tasks.md#cd-042) | 5 | 🔴 Trudne | — |
+| CD-043 | [Szybszy start bazy](docs/tasks.md#cd-043) | 5 | 🔴 Trudne | — |
+| CD-019 | [Zatwierdzanie grupowe i ponowny pomiar](docs/tasks.md#cd-019) | 5 | 🔴 Trudne | — |
 
 Następne w kolejce: CD-020 (CD-015 w przeglądzie).
 
@@ -55,9 +58,7 @@ Następne w kolejce: CD-020 (CD-015 w przeglądzie).
 
 ### Etap 5: szybkość
 
-| ID | Zadanie (1 PR) | Trudność | Warunek startu |
-|---|---|---|---|
-| CD-019 | [Zatwierdzanie grupowe i ponowny pomiar](docs/tasks.md#cd-019) | 🔴 Trudne | CD-018 |
+Zadania z tego etapu są w „Gotowe do wzięcia”.
 
 ### Etap 6: pokaz
 
@@ -94,6 +95,7 @@ Następne w kolejce: CD-020 (CD-015 w przeglądzie).
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
+| CD-018 | [Benchmark z SQLite i LMDB](docs/tasks.md#cd-018) | Claude Code | Gałąź `cd-018-benchmark`, raport [docs/benchmarks/2026-12-26-cd-018.md](docs/benchmarks/2026-12-26-cd-018.md) (pomiar na `ff3a26b`), jedna komenda: `scripts/bench.sh plik.md`. Wynik na macOS (M2 Pro): zatwierdzanie na równi z SQLite (ok. 240/s przy 1, 8 i 50 wątkach, 98% czasu to `fsync` dziennika); przegrywamy odczyty (2,2× SQLite), skan (4,2×) i start (ok. 130×). `scripts/check.sh`, `coverage`, `mutants` (116 złapanych, 0 `MISSED`) i `cargo deny` OK. Wyjątek w `deny.toml`: druga wersja `syn` (zależność budowania `lmdb-master-sys`). [PR #70](https://github.com/MoviaQ/crashdb/pull/70), CI zielone na `ba25f07`. Nie sprawdzono: Linux, komputer nie był bezczynny podczas pomiaru, utrata zasilania. |
 | CD-017 | [Ubijanie procesu na prawdziwym pliku](docs/tasks.md#cd-017) | Mistral Vibe | [PR #36](https://github.com/MoviaQ/crashdb/pull/36) (połączony `842497f`, 2026-12-23), gałąź `cd-017-kill`, head `f242537`. Testy w `crates/crashdb-cli/tests/kill.rs`: `kill_during_write_never_leaves_partial_state` i `confirmed_transactions_survive_kills`. Lokalnie na macOS: `scripts/check.sh` OK. Nie sprawdzono: Linux, pokrycie, mutanty; CI na `main` nie wystartowało z powodu limitu rozliczeń GitHub Actions. Test nie sprawdza zaniku zasilania — tylko zakończenie procesu. Uwagi do słabych asercji i wrażliwości czasowej testów: [#54](https://github.com/MoviaQ/crashdb/issues/54). |
 | CD-014 | [Program w terminalu (CLI)](docs/tasks.md#cd-014) | Mistral Vibe | [PR #35](https://github.com/MoviaQ/crashdb/pull/35) (połączony `ed4fb75`). Program `crashdb-cli` z komendami: `create`, żądania JSON (`get`, `scan`, `history`, zapis przez `changes` z `put`/`delete` — format z decyzji 0012), `check`, `settings`. Dodano API `Database::set_settings` i `Store::set_settings`. Testy w `crates/crashdb-cli/tests/cli.rs` (19 testów). `peer-pr-review` (OpenCode, rundy 1–4): PASS na `68961b9`. Lokalnie na macOS: `scripts/check.sh` OK. Nie sprawdzono: Linux i CI, pokrycie, mutanty, ręczny test instrukcji przez Macieja. |
 | CD-030 | [Przetłumaczenie repozytorium na angielski](docs/tasks.md#cd-030) | OpenCode | [PR #34](https://github.com/MoviaQ/crashdb/pull/34) (połączony `78373bf`). Przetłumaczone: README, `AGENTS.md`, `docs/PLAN.md`, `docs/PROJEKT.md`, karty `docs/tasks.md`, decyzje 0001–0019 z angielskimi nazwami plików, komunikaty błędów, opisy pakietów, nazwy i komunikaty testów, skrypty oraz CI. `KANBAN.md` zostaje po polsku. Lokalnie na macOS: `scripts/check.sh` — OK. Nie sprawdzono: Linux, CI, `scripts/check.sh environment`, pokrycie i mutanty. |
