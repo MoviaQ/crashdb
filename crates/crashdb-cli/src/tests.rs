@@ -5,8 +5,9 @@ use crashdb::mark::MarkProblem;
 use serde_json::{Value, json};
 
 use super::{
-    attach_mark_problem, condition_value, db_error_response, format_iso8601, mark_problem_code,
-    mark_problem_warning, parse_condition, parse_json_strict, version_line, with_mark_warning,
+    append_stderr, args::parse_bool, attach_mark_problem, complete_output, condition_value,
+    db_error_response, format_iso8601, mark_problem_code, mark_problem_warning, parse_condition,
+    parse_json_strict, version_line, warning_line,
 };
 
 #[test]
@@ -260,11 +261,28 @@ fn describes_mark_problems() {
         mark_problem_warning(MarkProblem::Unreadable(io::ErrorKind::PermissionDenied)),
         "warning: confirmation mark could not be read (PermissionDenied); the mark was rewritten"
     );
-    assert_eq!(with_mark_warning("OK".to_owned(), None), "OK");
+    assert_eq!(warning_line(None), "");
     assert_eq!(
-        with_mark_warning("OK".to_owned(), Some(MarkProblem::Missing)),
-        "OK\nwarning: confirmation mark was missing; a new mark was written"
+        warning_line(Some(MarkProblem::Missing)),
+        "warning: confirmation mark was missing; a new mark was written"
     );
+    assert_eq!(append_stderr(String::new(), "warn"), "warn");
+    assert_eq!(append_stderr("error".to_owned(), ""), "error");
+    assert_eq!(append_stderr("error".to_owned(), "warn"), "error\nwarn");
+}
+
+#[test]
+fn parses_booleans_and_reports_accepted_forms() {
+    for value in ["true", "1", "yes"] {
+        assert_eq!(parse_bool(value), Ok(true));
+    }
+    for value in ["false", "0", "no"] {
+        assert_eq!(parse_bool(value), Ok(false));
+    }
+    let error = parse_bool("maybe").unwrap_err();
+    assert!(error.contains("true/false"), "{error}");
+    assert!(error.contains("yes/no"), "{error}");
+    assert!(error.contains("1/0"), "{error}");
 }
 
 #[test]
@@ -277,5 +295,22 @@ fn attaches_mark_problem_only_when_present() {
     assert_eq!(
         attach_mark_problem(response, Some(MarkProblem::Missing)),
         json!({"ok": true, "mark_problem": "missing"})
+    );
+}
+
+#[test]
+fn maps_stdout_write_results_to_exit_codes() {
+    assert_eq!(complete_output(Ok(()), true), (0, None));
+    assert_eq!(complete_output(Ok(()), false), (1, None));
+    assert_eq!(
+        complete_output(Err(io::Error::from(io::ErrorKind::BrokenPipe)), false),
+        (0, None)
+    );
+    let (code, message) = complete_output(Err(io::Error::other("disk full")), true);
+    assert_eq!(code, 1);
+    assert!(
+        message
+            .as_deref()
+            .is_some_and(|text| text.contains("failed to write output: disk full"))
     );
 }
