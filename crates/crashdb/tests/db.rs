@@ -879,3 +879,38 @@ fn a_fault_during_mark_advance_keeps_get_and_history_consistent() {
     let mut reopened = Database::open(&disk).unwrap();
     assert_eq!(value(&mut reopened, "b").unwrap(), b_in_memory);
 }
+
+fn kept_after_failed_settings(seed: u64, failed: u64) -> TestResult<bool> {
+    let disk = SimDisk::new(seed);
+    let mut db = create(&disk)?;
+    let _tx = db.commit(&put("a", "1"))?;
+    db.close()?;
+    let mut db = Database::open(&disk)?;
+    let mut settings = db.superblock().settings;
+    settings.history_len = settings.history_len.wrapping_add(1);
+    disk.inject(
+        disk.operations()?.wrapping_add(failed),
+        Fault::Error(ErrorKind::Other),
+    )?;
+    if db.set_settings(settings).is_ok() {
+        return Ok(false);
+    }
+    drop(db);
+
+    let mut db = Database::open(&disk)?;
+    let _tx = db.commit(&put("b", "2"))?;
+    drop(db);
+    let mut db = Database::open(&restarted(&disk)?)?;
+    let context = format!("seed {seed}, failed {failed}");
+    assert_eq!(value(&mut db, "a")?, Some(b"1".to_vec()), "{context}");
+    assert_eq!(value(&mut db, "b")?, Some(b"2".to_vec()), "{context}");
+    Ok(true)
+}
+
+#[test]
+fn a_commit_after_a_failed_settings_change_survives_a_power_loss() {
+    for seed in 0..50 {
+        let passed = (1..100).find(|failed| !kept_after_failed_settings(seed, *failed).unwrap());
+        assert!(passed.is_some_and(|first| first > 5), "{passed:?}");
+    }
+}

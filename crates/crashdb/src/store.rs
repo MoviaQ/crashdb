@@ -276,6 +276,10 @@ impl<F: DiskFile> Store<F> {
 
     fn secure(&mut self) -> Result<(), StoreError> {
         self.tree.walk(&self.file)?;
+        self.make_superblock_durable()
+    }
+
+    pub(crate) fn make_superblock_durable(&mut self) -> Result<(), StoreError> {
         if !self.superblock_is_durable {
             write_superblock(&mut self.file, &self.superblock)?;
             self.superblock_is_durable = true;

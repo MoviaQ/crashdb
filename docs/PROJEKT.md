@@ -122,8 +122,9 @@ that moment the new version is valid. There is no moment when both are missing.
 1. Pick the valid superblock with the higher generation. When both are corrupt,
    refuse to start.
 2. Do not walk the tree. Every page is checked when it is read from disk: its
-   checksum, number and generation. A corrupt page gives an error, never a wrong
-   value ([decision 0020](decisions/0020-fast-start.md)).
+   checksum, number and generation, and on the first visit also its key range and
+   place in the tree. A corrupt page gives an error, never a wrong value
+   ([decision 0020](decisions/0020-fast-start.md)).
 3. Replay transactions from the journal in order, up to the first corrupt record.
    Do not execute anything after it, but **scan the rest byte by byte** for
    valid records. The length stored in a corrupt record may also be wrong, so it
@@ -136,7 +137,8 @@ that moment the new version is valid. There is no moment when both are missing.
    which transactions are missing.
 6. Otherwise start working. With an empty journal and a healthy mark, nothing is
    written. A journal that ends cleanly is written again in place, synchronised
-   with `fsync` and continued. In the remaining cases make a checkpoint and clear
+   with `fsync` and continued. The first commit after startup writes the current
+   superblock again with `fsync` before it touches the journal. In the remaining cases make a checkpoint and clear
    the journal.
 
 Example: the database recovered transactions up to 56, record 57 is corrupt.

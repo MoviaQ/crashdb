@@ -564,6 +564,7 @@ impl<F: DiskFile> Database<F> {
         let skip_sync = breakage::armed(Breakage::NoCommitSync);
         #[cfg(not(feature = "test-breakage"))]
         let skip_sync = false;
+        self.store.make_superblock_durable()?;
         self.journal
             .write_at(self.journal_len, &bytes)
             .map_err(DbError::CommitUnknown)?;
