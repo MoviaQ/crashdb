@@ -30,11 +30,12 @@ fn contents<F: DiskFile>(store: &mut Store<F>) -> TestResult<Model> {
     let mut all = Model::new();
     for entry in store.scan(..)?.take(200_000) {
         let (key, value) = entry?;
-        let ordered = all.last_key_value().is_none_or(|(last, _)| last < &key);
-        all.extend([(key, value)]);
-        if !ordered {
-            break;
+        if let Some((last, _)) = all.last_key_value()
+            && last >= &key
+        {
+            return Err(format!("scan order violation: {last:?} followed by {key:?}").into());
         }
+        all.extend([(key, value)]);
     }
     Ok(all)
 }
@@ -315,16 +316,23 @@ fn failed_checkpoint_can_be_repeated_unless_the_superblock_is_in_doubt() {
     }
 }
 
-fn reopen_after_doubt(seed: u64, superblock_step: u64) -> TestResult {
+fn checkpoint_operations(seed: u64) -> TestResult<u64> {
+    let (disk, mut store, mut model) = prepared(seed)?;
+    change(&mut store, &mut model, 3, 1)?;
+    let before = disk.operations()?;
+    store.checkpoint(log(3))?;
+    Ok(disk.operations()?.saturating_sub(before))
+}
+
+fn reopen_after_doubt(seed: u64, fault_step: u64) -> TestResult {
     let mut steps = Steps::new();
     while let Some(step) = steps.next() {
         let (disk, mut store, mut model) = prepared(seed)?;
         change(&mut store, &mut model, 3, 1)?;
         let first = disk.operations()?;
-        let fault = Fault::Error(ErrorKind::Other);
         disk.inject(
-            first.saturating_add(3).saturating_add(superblock_step),
-            fault,
+            first.saturating_add(fault_step),
+            Fault::Error(ErrorKind::Other),
         )?;
         assert_eq!(
             store.checkpoint(log(3)).map_err(|err| err.to_string()),
@@ -346,7 +354,7 @@ fn reopen_after_doubt(seed: u64, superblock_step: u64) -> TestResult {
         let found = contents(&mut Store::open(&restarted(&disk)?)?)?;
         assert!(
             found == new || (found == old && !finished),
-            "seed {seed}, operation {step}"
+            "seed {seed}, fault step {fault_step}, operation {step}"
         );
     }
     Ok(())
@@ -355,8 +363,9 @@ fn reopen_after_doubt(seed: u64, superblock_step: u64) -> TestResult {
 #[test]
 fn reopening_makes_a_doubtful_superblock_durable() {
     for seed in 0..60 {
-        for superblock_step in [1, 2] {
-            reopen_after_doubt(seed, superblock_step).unwrap();
+        let operations = checkpoint_operations(seed).unwrap();
+        for fault_step in 1..=operations {
+            reopen_after_doubt(seed, fault_step).unwrap();
         }
     }
 }
@@ -421,6 +430,12 @@ fn interrupted_creation_leaves_an_empty_database_or_none() {
     }
 }
 
+fn create_operations(seed: u64) -> TestResult<u64> {
+    let disk = SimDisk::new(seed);
+    let _store = create(&disk)?;
+    Ok(disk.operations()?)
+}
+
 fn interrupt_creation_twice(seed: u64, first_step: u64, fault: Fault) -> TestResult<bool> {
     let mut steps = Steps::new();
     while let Some(step) = steps.next() {
@@ -455,10 +470,11 @@ fn interrupt_creation_twice(seed: u64, first_step: u64, fault: Fault) -> TestRes
 fn creation_interrupted_twice_can_still_be_finished() {
     for fault in [Fault::Crash, Fault::Error(ErrorKind::Other)] {
         for seed in 0..20 {
-            for first_step in 1..=7 {
+            let operations = create_operations(seed).unwrap();
+            for first_step in 1..=operations {
                 assert!(interrupt_creation_twice(seed, first_step, fault).unwrap());
             }
-            assert!(!interrupt_creation_twice(seed, 8, fault).unwrap());
+            assert!(!interrupt_creation_twice(seed, operations.saturating_add(1), fault).unwrap());
         }
     }
 }
