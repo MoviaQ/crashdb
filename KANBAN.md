@@ -19,7 +19,7 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 | ID | Zadanie | Właściciel | Dowód |
 |---|---|---|---|
-| CD-041 | [Szybsze odczyty po kluczu](docs/tasks.md#cd-041) | Claude Code | Gałąź `cd-041-point-reads`. Profil i poprawka w toku. |
+| CD-041 | [Szybsze odczyty po kluczu](docs/tasks.md#cd-041) | Claude Code | Gałąź `cd-041-point-reads`, kod `e44c909`. Profil (`sample`, macOS): ok. 2/3 próbek odczytu to `Page::decode`, głównie CRC32C liczone bajt po bajcie; teraz 16 bajtów naraz, format i wartości sum bez zmian. Lokalnie: `scripts/check.sh` OK; `cargo mutants --in-diff`: 24/24 złapane. Czeka: `scripts/bench.sh` przed/po na nieobciążonym komputerze (przebiegi z 2026-12-28 odrzucone: load 16–380). |
 
 ## Przegląd
 
