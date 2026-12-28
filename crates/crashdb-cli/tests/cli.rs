@@ -1221,3 +1221,44 @@ fn double_dash_reaches_directories_named_like_commands_or_options() {
     }
     cleanup(&parent);
 }
+
+#[test]
+fn file_flag_and_double_dash_reach_command_named_directory() {
+    let parent = temp_dir("file-flag-check-dir");
+    let output = cli()
+        .current_dir(&parent)
+        .args(["create", "--", "check"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    std::fs::write(
+        parent.join("req.json"),
+        r#"{"goal":"via file","changes":[{"put":"a","value":"1"}]}"#,
+    )
+    .unwrap();
+
+    let output = cli()
+        .current_dir(&parent)
+        .args(["--file", "req.json", "--", "check"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(parse_stdout_json(&output), json!({"ok": true, "tx": 1}));
+
+    std::fs::write(parent.join("get.json"), r#"{"get":"a"}"#).unwrap();
+    let output = cli()
+        .current_dir(&parent)
+        .args(["--file", "get.json", "--", "check"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        parse_stdout_json(&output),
+        json!({"ok": true, "value": "1"})
+    );
+    cleanup(&parent);
+}

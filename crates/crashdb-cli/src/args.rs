@@ -162,7 +162,7 @@ fn parse_raw(args: &[String]) -> RawArgs {
             match arg.as_str() {
                 "--" => {
                     options_ended = true;
-                    if raw.flags.is_empty() && raw.positionals.is_empty() {
+                    if raw.positionals.is_empty() {
                         raw.leading_separator = true;
                     }
                     continue;
@@ -474,6 +474,20 @@ mod tests {
         assert!(matches!(
             parse(&["--", "settings", "-"]).unwrap(),
             Command::Request { ref dir, input: RequestInput::Stdin } if dir == "settings"
+        ));
+    }
+
+    #[test]
+    fn double_dash_forces_command_named_directory_after_file_flag() {
+        assert!(matches!(
+            parse(&["--file", "req.json", "--", "check"]).unwrap(),
+            Command::Request { ref dir, input: RequestInput::File(ref path) }
+                if dir == "check" && path == "req.json"
+        ));
+        assert!(matches!(
+            parse(&["--file", "req.json", "--", "create"]).unwrap(),
+            Command::Request { ref dir, input: RequestInput::File(ref path) }
+                if dir == "create" && path == "req.json"
         ));
     }
 
