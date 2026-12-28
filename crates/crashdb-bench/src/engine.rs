@@ -60,7 +60,10 @@ pub trait Engine {
     fn write(&mut self, batch: &[Pair]) -> Result<()>;
     fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>>;
     fn scan(&mut self) -> Result<Scanned>;
-    fn close(self: Box<Self>) -> Result<()>;
+
+    fn close(self: Box<Self>) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,10 +222,6 @@ impl Engine for Sqlite {
         }
         Ok(scanned)
     }
-
-    fn close(self: Box<Self>) -> Result<()> {
-        self.0.close().map_err(|(_connection, err)| err.into())
-    }
 }
 
 struct Lmdb {
@@ -278,9 +277,5 @@ impl Engine for Lmdb {
             scanned.add(key, value);
         }
         Ok(scanned)
-    }
-
-    fn close(self: Box<Self>) -> Result<()> {
-        Ok(())
     }
 }

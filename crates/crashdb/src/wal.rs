@@ -342,14 +342,12 @@ pub fn scan<E: From<io::Error>>(
 
 pub(crate) fn rewrite(file: &mut impl DiskFile) -> io::Result<()> {
     let len = file.len()?;
-    let mut offset = 0;
     let mut bytes = vec![0; CHUNK_LEN];
-    while offset < len {
+    for offset in (0..len).step_by(CHUNK_LEN) {
         let left = usize::try_from(len.saturating_sub(offset)).unwrap_or(usize::MAX);
         bytes.truncate(left);
         file.read_exact_at(offset, &mut bytes)?;
         file.write_at(offset, &bytes)?;
-        offset = offset.saturating_add(u64::try_from(bytes.len()).map_err(io::Error::other)?);
     }
     file.sync()
 }
