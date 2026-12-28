@@ -30,18 +30,78 @@ const CRC32C_TABLE: [u32; 256] = {
     clippy::indexing_slicing,
     reason = "the index is one byte, and the table has 256 positions"
 )]
-pub fn crc32c(data: &[u8]) -> u32 {
-    let mut crc = !0u32;
+fn update_by_table(mut crc: u32, data: &[u8]) -> u32 {
     for &byte in data {
         let [low, ..] = (crc ^ u32::from(byte)).to_le_bytes();
         crc = (crc >> 8) ^ CRC32C_TABLE[usize::from(low)];
     }
-    !crc
+    crc
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "crc")]
+fn update_by_processor(crc: u32, data: &[u8]) -> u32 {
+    use std::arch::aarch64::{__crc32cb, __crc32cd};
+
+    let (words, rest) = data.as_chunks::<8>();
+    let crc = words
+        .iter()
+        .fold(crc, |crc, word| __crc32cd(crc, u64::from_le_bytes(*word)));
+    rest.iter().fold(crc, |crc, byte| __crc32cb(crc, *byte))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse4.2")]
+fn update_by_processor(crc: u32, data: &[u8]) -> u32 {
+    use std::arch::x86_64::{_mm_crc32_u8, _mm_crc32_u64};
+
+    let (words, rest) = data.as_chunks::<8>();
+    let crc = words.iter().fold(u64::from(crc), |crc, word| {
+        _mm_crc32_u64(crc, u64::from_le_bytes(*word))
+    });
+    let [a, b, c, d, ..] = crc.to_le_bytes();
+    rest.iter()
+        .fold(u32::from_le_bytes([a, b, c, d]), |crc, byte| {
+            _mm_crc32_u8(crc, *byte)
+        })
+}
+
+fn update(crc: u32, data: &[u8]) -> u32 {
+    #[cfg(target_arch = "aarch64")]
+    let supported = std::arch::is_aarch64_feature_detected!("crc");
+    #[cfg(target_arch = "x86_64")]
+    let supported = std::arch::is_x86_feature_detected!("sse4.2");
+
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    if supported {
+        #[expect(
+            unsafe_code,
+            reason = "the processor instruction for CRC32C may be called only after detecting it"
+        )]
+        // SAFETY: the processor feature that the function enables was detected above.
+        return unsafe { update_by_processor(crc, data) };
+    }
+    update_by_table(crc, data)
+}
+
+pub fn crc32c(data: &[u8]) -> u32 {
+    !update(!0, data)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::crc32c;
+    use super::{crc32c, update, update_by_table};
+
+    #[test]
+    fn both_ways_of_counting_agree_at_every_length_and_alignment() {
+        let data: Vec<u8> = (0..64_u8).map(|byte| byte.wrapping_mul(151)).collect();
+        for start in 0..8 {
+            for end in start..=data.len() {
+                let part = &data[start..end];
+                assert_eq!(update(!0, part), update_by_table(!0, part));
+            }
+        }
+    }
 
     #[test]
     fn matches_standard_test_vector() {

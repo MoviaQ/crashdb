@@ -123,43 +123,36 @@ impl Tree {
         page_count: u64,
         cache_frames: NonZeroUsize,
     ) -> Result<Self, StoreError> {
-        let mut cache = PageCache::new(cache_frames);
-        let live = {
-            let mut pager = Pager {
-                file,
-                cache: &mut cache,
-            };
-            verify_tree(
-                root,
-                |page_id| pager.load(page_id),
-                |page_id| {
-                    if (FIRST_PAGE_ID..page_count).contains(&page_id) {
-                        Ok(())
-                    } else {
-                        Err(StoreError::PageOutOfRange {
-                            page_id,
-                            page_count,
-                        })
-                    }
-                },
-                |page_id, page| {
-                    if page.generation > generation {
-                        Err(StoreError::PageNewerThanSuperblock {
-                            page_id,
-                            page: page.generation,
-                            superblock: generation,
-                        })
-                    } else {
-                        Ok(())
-                    }
-                },
-            )?
-        };
+        let live = verify_tree(
+            root,
+            |page_id| read_page(file, page_id).map(Arc::new),
+            |page_id| {
+                if (FIRST_PAGE_ID..page_count).contains(&page_id) {
+                    Ok(())
+                } else {
+                    Err(StoreError::PageOutOfRange {
+                        page_id,
+                        page_count,
+                    })
+                }
+            },
+            |page_id, page| {
+                if page.generation > generation {
+                    Err(StoreError::PageNewerThanSuperblock {
+                        page_id,
+                        page: page.generation,
+                        superblock: generation,
+                    })
+                } else {
+                    Ok(())
+                }
+            },
+        )?;
         Ok(Self {
             root,
             pending: BTreeMap::new(),
             live,
-            cache,
+            cache: PageCache::new(cache_frames),
         })
     }
 
@@ -764,9 +757,6 @@ struct Subtree {
 }
 
 fn check_node(node: Node<'_>, entries: &[Entry<'_>], subtree: &Subtree) -> Result<(), TreeError> {
-    if !entries.is_sorted_by(|(a, _), (b, _)| a < b) {
-        return Err(node.corrupt("keys are not increasing"));
-    }
     if !node.matches_rebuilt(&build(node.page_type(), subtree.page_id, entries)?) {
         return Err(node.corrupt("the page layout does not match the entries"));
     }
