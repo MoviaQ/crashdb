@@ -14,7 +14,9 @@ where the plan was inconsistent or incomplete.
    Deletion is built in stage 1, before goal history.
 2. **Only committed transactions go into the WAL.** There are no `Abort` and
    `Checkpoint` records. The event journal knows an abandoned transaction's goal.
-3. **Every startup checks the whole tree and ends with a checkpoint.** Pages the
+3. **Every startup checks the whole tree and ends with a checkpoint.** (Changed by
+   [decision 0020](0020-fast-start.md): the first checkpoint after startup checks
+   the tree, and startup makes a checkpoint only when it is needed.) Pages the
    tree does not lead to are free, so there is no separate list of free pages on
    disk.
 4. A **random journal identifier** lies in the superblock and is included in the

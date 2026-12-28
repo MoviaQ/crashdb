@@ -64,9 +64,9 @@ fn corruption_of_both_superblocks_refuses_to_start() -> TestResult {
 }
 
 #[test]
-fn corruption_of_tree_page_refuses_to_start() -> TestResult {
+fn corruption_of_tree_page_is_reported_when_it_is_needed() -> TestResult {
     let _guard = serial()?;
-    corruption::tree_page_refuses_to_start()
+    corruption::damaged_tree_page_is_reported_when_it_is_needed()
 }
 
 #[test]

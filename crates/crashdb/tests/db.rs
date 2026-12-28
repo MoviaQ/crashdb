@@ -6,6 +6,7 @@ use crashdb::db::{Condition, Database, DbError, Limit, Options, Transaction};
 use crashdb::disk::{Disk, DiskFile};
 use crashdb::format::Settings;
 use crashdb::history::is_reserved_key;
+use crashdb::mark::MARK_FILE;
 use crashdb::sim::{Fault, SimDisk, SimFile};
 use crashdb::store::{DATA_FILE, StoreError};
 use crashdb::tree::{MAX_KEY_LEN, MAX_VALUE_LEN};
@@ -77,16 +78,232 @@ fn committed_transactions_survive_a_crash_without_a_checkpoint() {
 }
 
 #[test]
-fn recovery_empties_the_journal_and_keeps_the_numbering() {
+fn opening_continues_a_healthy_journal_and_keeps_the_numbering() {
     let disk = SimDisk::new(1);
     let mut db = create(&disk).unwrap();
     let _tx = db.commit(&put("a", "1")).unwrap();
+    let journal = journal_len(&disk).unwrap();
     drop(db);
-    let db = Database::open(&disk).unwrap();
-    assert!(disk.open(WAL_FILE).unwrap().is_empty().unwrap());
+    let mut db = Database::open(&disk).unwrap();
+    assert_eq!(journal_len(&disk).unwrap(), journal);
+    assert_eq!(db.last_tx(), 1);
+    assert_eq!(db.commit(&put("b", "2")).unwrap(), 2);
+    assert_eq!(journal_len(&disk).unwrap(), 2 * journal);
+    drop(db);
+
+    let mut db = Database::open(&restarted(&disk).unwrap()).unwrap();
+    assert_eq!(db.last_tx(), 2);
+    let expected = [("a", "1"), ("b", "2")].map(|(k, v)| (k.into(), v.into()));
+    assert_eq!(contents(&mut db).unwrap(), Model::from(expected));
+}
+
+fn journal_len(disk: &SimDisk) -> std::io::Result<u64> {
+    disk.open(WAL_FILE)?.len()
+}
+
+#[test]
+fn closing_empties_the_journal_and_the_next_start_writes_nothing() {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    let _tx = db.commit(&put("a", "1")).unwrap();
+    db.close().unwrap();
+    assert_eq!(journal_len(&disk).unwrap(), 0);
+
+    let mut db = Database::open(&Unwritable(disk)).unwrap();
+    assert_eq!(db.get(b"a").unwrap(), Some(b"1".to_vec()));
     let superblock = *db.superblock();
     assert_eq!(superblock.checkpoint_tx_id, 1);
     assert_eq!(superblock.checkpoint_lsn, 3);
+    db.close().unwrap();
+}
+
+struct Unwritable<T>(T);
+
+fn refused<T>() -> std::io::Result<T> {
+    Err(ErrorKind::ReadOnlyFilesystem.into())
+}
+
+impl<D: Disk> Disk for Unwritable<D> {
+    type File = Unwritable<D::File>;
+
+    fn create(&self, _name: &str) -> std::io::Result<Self::File> {
+        refused()
+    }
+
+    fn open(&self, name: &str) -> std::io::Result<Self::File> {
+        self.0.open(name).map(Unwritable)
+    }
+}
+
+impl<F: DiskFile> DiskFile for Unwritable<F> {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, _offset: u64, _buf: &[u8]) -> std::io::Result<()> {
+        refused()
+    }
+
+    fn sync(&mut self) -> std::io::Result<()> {
+        refused()
+    }
+
+    fn sync_soon(&mut self) -> std::io::Result<()> {
+        refused()
+    }
+
+    fn check_sync(&self) -> std::io::Result<()> {
+        self.0.check_sync()
+    }
+
+    fn set_len(&mut self, _len: u64) -> std::io::Result<()> {
+        refused()
+    }
+
+    fn len(&self) -> std::io::Result<u64> {
+        self.0.len()
+    }
+
+    fn try_lock(&mut self) -> std::io::Result<bool> {
+        self.0.try_lock()
+    }
+}
+
+#[test]
+fn closing_after_a_disk_error_reports_it() {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    let next = disk.operations().unwrap() + 1;
+    disk.inject(next, Fault::Error(ErrorKind::Other)).unwrap();
+    let _err = db.commit(&put("a", "1")).unwrap_err();
+    assert!(matches!(db.close(), Err(DbError::ReadOnly)));
+}
+
+#[test]
+fn a_transaction_seen_after_a_failed_sync_survives_a_power_loss() {
+    let mut seen = 0;
+    for seed in 0..50 {
+        let disk = SimDisk::new(seed);
+        let mut db = create(&disk).unwrap();
+        let sync = disk.operations().unwrap() + 2;
+        disk.inject(sync, Fault::Error(ErrorKind::Other)).unwrap();
+        assert!(matches!(
+            db.commit(&put("a", "1")),
+            Err(DbError::CommitUnknown(_))
+        ));
+        drop(db);
+        let found = value(&mut Database::open(&disk).unwrap(), "a").unwrap();
+        seen += u32::from(found.is_some());
+        let mut db = Database::open(&restarted(&disk).unwrap()).unwrap();
+        assert_eq!(value(&mut db, "a").unwrap(), found, "seed {seed}");
+    }
+    assert!(seen > 0);
+}
+
+#[test]
+fn an_unfinished_transaction_is_removed_before_new_ones() {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    let _tx = db.commit(&put("a", "1")).unwrap();
+    let whole = journal_len(&disk).unwrap();
+    let _tx = db.commit(&put("lost", "2")).unwrap();
+    let wal_id = db.superblock().wal_id;
+    let mark_after_first = {
+        let disk = SimDisk::new(1);
+        let mut db = create(&disk).unwrap();
+        let _tx = db.commit(&put("a", "1")).unwrap();
+        drop(db);
+        file_bytes(&disk, MARK_FILE).unwrap()
+    };
+    drop(db);
+    let mut journal = file_bytes(&disk, WAL_FILE).unwrap();
+    let second = usize::try_from(whole).unwrap();
+    let (_begin, begin_len) = wal::decode_record(&journal[second..], whole, &wal_id).unwrap();
+    journal.truncate(second + begin_len);
+    for (name, bytes) in [(WAL_FILE, journal), (MARK_FILE, mark_after_first)] {
+        let mut file = disk.open(name).unwrap();
+        file.set_len(0).unwrap();
+        file.write_at(0, &bytes).unwrap();
+        file.sync().unwrap();
+    }
+
+    let mut db = Database::open(&disk).unwrap();
+    assert_eq!(journal_len(&disk).unwrap(), 0);
+    assert_eq!(db.last_tx(), 1);
+    assert_eq!(db.commit(&put("b", "2")).unwrap(), 2);
+    let mut db = Database::open(&restarted(&disk).unwrap()).unwrap();
+    assert_eq!(value(&mut db, "lost").unwrap(), None);
+    assert_eq!(value(&mut db, "b").unwrap(), Some(b"2".to_vec()));
+}
+
+fn file_bytes(disk: &SimDisk, name: &str) -> TestResult<Vec<u8>> {
+    let file = disk.open(name)?;
+    let mut bytes = vec![0; usize::try_from(file.len()?)?];
+    file.read_exact_at(0, &mut bytes)?;
+    Ok(bytes)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Reopened {
+    WithoutFailure,
+    WithoutCrash,
+    Crashed,
+}
+
+fn reopened_after_a_failed_checkpoint(
+    seed: u64,
+    failed: u64,
+    crashed: u64,
+) -> TestResult<Reopened> {
+    let disk = SimDisk::new(seed);
+    let mut db = create(&disk)?;
+    let _tx = db.commit(&put("a", "1"))?;
+    disk.inject(
+        disk.operations()?.wrapping_add(failed),
+        Fault::Error(ErrorKind::Other),
+    )?;
+    if db.checkpoint().is_ok() {
+        return Ok(Reopened::WithoutFailure);
+    }
+    drop(db);
+
+    let mut db = Database::open(&disk)?;
+    disk.inject(disk.operations()?.wrapping_add(crashed), Fault::Crash)?;
+    let confirmed = db.commit(&put("b", "2")).is_ok();
+    let finished = db.checkpoint().is_ok() && db.commit(&put("c", "3")).is_ok();
+    drop(db);
+    if !disk.is_crashed()? {
+        return Ok(Reopened::WithoutCrash);
+    }
+
+    let mut db = Database::open(&restarted(&disk)?)?;
+    db.check()?;
+    let context = format!("seed {seed}, failed {failed}, crashed {crashed}");
+    assert_eq!(value(&mut db, "a")?, Some(b"1".to_vec()), "{context}");
+    if confirmed {
+        assert_eq!(value(&mut db, "b")?, Some(b"2".to_vec()), "{context}");
+    }
+    if finished {
+        assert_eq!(value(&mut db, "c")?, Some(b"3".to_vec()), "{context}");
+    }
+    Ok(Reopened::Crashed)
+}
+
+#[test]
+fn a_start_after_a_failed_checkpoint_loses_nothing_in_a_later_crash() {
+    let mut crashes = 0;
+    for seed in 0..10 {
+        for failed in 1.. {
+            let last = (1..)
+                .map(|crashed| reopened_after_a_failed_checkpoint(seed, failed, crashed).unwrap())
+                .inspect(|reopened| crashes += u32::from(*reopened == Reopened::Crashed))
+                .find(|reopened| *reopened != Reopened::Crashed);
+            if last == Some(Reopened::WithoutFailure) {
+                break;
+            }
+        }
+    }
+    assert!(crashes > 500, "{crashes}");
 }
 
 #[test]
@@ -661,6 +878,41 @@ fn a_fault_during_mark_advance_keeps_get_and_history_consistent() {
     drop(db);
     let mut reopened = Database::open(&disk).unwrap();
     assert_eq!(value(&mut reopened, "b").unwrap(), b_in_memory);
+}
+
+fn kept_after_failed_settings(seed: u64, failed: u64) -> TestResult<bool> {
+    let disk = SimDisk::new(seed);
+    let mut db = create(&disk)?;
+    let _tx = db.commit(&put("a", "1"))?;
+    db.close()?;
+    let mut db = Database::open(&disk)?;
+    let mut settings = db.superblock().settings;
+    settings.history_len = settings.history_len.wrapping_add(1);
+    disk.inject(
+        disk.operations()?.wrapping_add(failed),
+        Fault::Error(ErrorKind::Other),
+    )?;
+    if db.set_settings(settings).is_ok() {
+        return Ok(false);
+    }
+    drop(db);
+
+    let mut db = Database::open(&disk)?;
+    let _tx = db.commit(&put("b", "2"))?;
+    drop(db);
+    let mut db = Database::open(&restarted(&disk)?)?;
+    let context = format!("seed {seed}, failed {failed}");
+    assert_eq!(value(&mut db, "a")?, Some(b"1".to_vec()), "{context}");
+    assert_eq!(value(&mut db, "b")?, Some(b"2".to_vec()), "{context}");
+    Ok(true)
+}
+
+#[test]
+fn a_commit_after_a_failed_settings_change_survives_a_power_loss() {
+    for seed in 0..50 {
+        let passed = (1..100).find(|failed| !kept_after_failed_settings(seed, *failed).unwrap());
+        assert!(passed.is_some_and(|first| first > 5), "{passed:?}");
+    }
 }
 
 #[test]

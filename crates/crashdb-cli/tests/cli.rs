@@ -806,6 +806,43 @@ fn check_reports_ok_and_corrupt_database_errors() {
 }
 
 #[test]
+fn a_write_closes_the_database_and_reports_damage_found_then() {
+    let dir = create_cli_db("close");
+    let journal = dir.join("data.wal");
+    let first = write_tx(&dir, "first", "a", "1");
+    assert_eq!(first["ok"], true);
+    assert_eq!(std::fs::metadata(&journal).unwrap().len(), 0);
+
+    let data = dir.join("data.db");
+    let mut bytes = std::fs::read(&data).unwrap();
+    for page in bytes.chunks_mut(4096).skip(2) {
+        page[100] ^= 1;
+    }
+    std::fs::write(&data, bytes).unwrap();
+    for (request, exit, field, expected) in [
+        (
+            r#"{"goal":"second","changes":[{"put":"b","value":"2"}]}"#,
+            0,
+            "tx",
+            json!(2),
+        ),
+        (r#"{"get":"b"}"#, 0, "value", json!("2")),
+        (r#"{"get":"a"}"#, 1, "error", json!("storage_error")),
+    ] {
+        let output = cli().arg(&dir).arg(request).output().unwrap();
+        assert_eq!(output.status.code(), Some(exit), "{request}");
+        assert_eq!(parse_stdout_json(&output)[field], expected, "{request}");
+        let warning = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            warning.starts_with("warning: closing the database failed: storage error: damaged"),
+            "{warning}"
+        );
+        assert!(std::fs::metadata(&journal).unwrap().len() > 0);
+    }
+    cleanup(&dir);
+}
+
+#[test]
 fn missing_mark_is_reported_and_repaired() {
     let dir = create_cli_db("mark-missing");
     std::fs::remove_file(dir.join(MARK_FILE)).unwrap();

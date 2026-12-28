@@ -144,7 +144,7 @@ pub fn render(config: &Config, results: &Results, machine: &str) -> Result<Strin
     let mut out = String::new();
     writeln!(
         out,
-        "# Benchmark: crashdb, SQLite, LMDB\n\n## Setup\n\n{machine}\n\n- data: {} keys of 16 bytes with values of 100 bytes\n- commit runs: {} transactions of one overwrite of an existing key, split among the threads\n- point reads: {} keys in scattered order, one thread\n- repetitions: {}; every cell is `median (min–max)`\n- one writer at a time in every database: threads queue their transactions first-in first-out to one writer, nothing groups commits\n- latency of a commit includes waiting in that queue\n- startup and reads run with a warm operating system cache\n",
+        "# Benchmark: crashdb, SQLite, LMDB\n\n## Setup\n\n{machine}\n\n- data: {} keys of 16 bytes with values of 100 bytes\n- commit runs: {} transactions of one overwrite of an existing key, split among the threads\n- point reads: {} keys in scattered order, one thread\n- repetitions: {}; every cell is `median (min–max)`\n- one writer at a time in every database: threads queue their transactions first-in first-out to one writer, nothing groups commits\n- latency of a commit includes waiting in that queue\n- before startup every database is closed the normal way; crashdb and SQLite then move their journal into the data file, so startup has no crash to recover from\n- startup and reads run with a warm operating system cache\n",
         config.keys, config.commits, config.reads, config.repetitions
     )?;
     for kind in Kind::ALL {
