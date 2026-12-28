@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use crashdb::db::{Condition, Database, DbError, Limit, Options, Transaction};
 use crashdb::disk::{Disk, DiskFile};
 use crashdb::format::Settings;
-use crashdb::history::{HistoryAnswer, is_reserved_key};
+use crashdb::history::{HistoryAnswer, HistoryEntry, header_key, is_reserved_key};
 use crashdb::mark::MARK_FILE;
 use crashdb::sim::{Fault, SimDisk, SimFile};
 use crashdb::store::{DATA_FILE, StoreError};
@@ -447,6 +447,10 @@ fn a_transaction_without_changes_commits_and_records_its_goal() -> TestResult {
     assert_eq!(db.commit(&empty)?, 2);
     let model = Model::from([(b"a".to_vec(), b"1".to_vec())]);
     assert_eq!(contents(&mut db)?, model);
+    let header = db
+        .get(&header_key(2))?
+        .ok_or("zero-change transaction did not store its history header")?;
+    assert_eq!(HistoryEntry::decode_value(2, &header)?.goal, "no changes");
     let found = db.history(b"a")?;
     let HistoryAnswer::Found(entry) = found else {
         return Err(format!("history of changed key was lost: {found:?}").into());
@@ -455,6 +459,10 @@ fn a_transaction_without_changes_commits_and_records_its_goal() -> TestResult {
 
     let mut reopened = Database::open(&restarted(&disk)?)?;
     assert_eq!(contents(&mut reopened)?, model);
+    let header = reopened
+        .get(&header_key(2))?
+        .ok_or("zero-change history header was lost after reopening")?;
+    assert_eq!(HistoryEntry::decode_value(2, &header)?.goal, "no changes");
     assert_eq!(reopened.commit(&put("b", "2"))?, 3);
     assert_eq!(
         contents(&mut reopened)?,
