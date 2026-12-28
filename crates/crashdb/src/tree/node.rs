@@ -22,6 +22,19 @@ fn slot_size(page_type: PageType) -> usize {
     }
 }
 
+pub(crate) struct LeafHeader<'a> {
+    pub(crate) prefix: &'a [u8],
+    pub(crate) slots_start: usize,
+    pub(crate) len: usize,
+    pub(crate) prev_end: usize,
+}
+
+pub(crate) struct LeafCellRanges {
+    pub(crate) rest: Range<usize>,
+    pub(crate) value: Range<usize>,
+    pub(crate) end: usize,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Node<'a> {
     page_type: PageType,
@@ -60,10 +73,7 @@ impl<'a> Node<'a> {
         }
     }
 
-    pub(crate) fn leaf_scan_header(
-        self,
-        start_index: usize,
-    ) -> Result<(&'a [u8], usize, usize, usize), TreeError> {
+    pub(crate) fn leaf_scan_header(self, start_index: usize) -> Result<LeafHeader<'a>, TreeError> {
         let len = self.len()?;
         let (prefix, slots) = self
             .split_prefix()
@@ -83,7 +93,12 @@ impl<'a> Node<'a> {
                 )
                 .ok_or_else(|| self.corrupt("entry extends past the page"))?
         };
-        Ok((prefix, slots_start, len, prev_end))
+        Ok(LeafHeader {
+            prefix,
+            slots_start,
+            len,
+            prev_end,
+        })
     }
 
     pub(crate) fn cmp_key(self, index: usize, target: &[u8]) -> Result<Ordering, TreeError> {
@@ -220,17 +235,19 @@ pub(crate) fn read_leaf_cell_ranges(
     slots_start: usize,
     index: usize,
     prev_end: usize,
-) -> Option<(Range<usize>, Range<usize>, usize)> {
+) -> Option<LeafCellRanges> {
     let slots = body.get(slots_start..)?;
     let (end, rest_len) = read_leaf_slot(slots, index)?;
-    if end < prev_end || end > PAGE_BODY_SIZE {
-        return None;
-    }
+    let _cell = body.get(prev_end..end)?;
     let rest_end = prev_end.checked_add(rest_len)?;
     if rest_end > end {
         return None;
     }
-    Some((prev_end..rest_end, rest_end..end, end))
+    Some(LeafCellRanges {
+        rest: prev_end..rest_end,
+        value: rest_end..end,
+        end,
+    })
 }
 
 fn read_leaf_slot(slots: &[u8], index: usize) -> Option<(usize, usize)> {

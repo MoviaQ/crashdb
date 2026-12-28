@@ -1002,13 +1002,18 @@ fn activate_cached_leaf(
     let page_id = page.page_id;
     let (prefix_len, slots_start, len, prev_end) = {
         let node = Node::new(&page);
-        let (prefix, slots_start, len, prev_end) = node.leaf_scan_header(start_index)?;
-        if start_index >= len {
+        let header = node.leaf_scan_header(start_index)?;
+        if start_index >= header.len {
             return Ok(None);
         }
         key_buf.clear();
-        key_buf.extend_from_slice(prefix);
-        (prefix.len(), slots_start, len, prev_end)
+        key_buf.extend_from_slice(header.prefix);
+        (
+            header.prefix.len(),
+            header.slots_start,
+            header.len,
+            header.prev_end,
+        )
     };
     Ok(Some(ActiveLeaf {
         source: LeafSource::Cached(page),
@@ -1027,20 +1032,20 @@ fn activate_batch_leaf(
     offset: usize,
     key_buf: &mut Vec<u8>,
 ) -> Result<Option<ActiveLeaf>, StoreError> {
-    let (prefix, slots_start, len, prev_end) = node.leaf_scan_header(0)?;
-    if len == 0 {
+    let header = node.leaf_scan_header(0)?;
+    if header.len == 0 {
         return Ok(None);
     }
     key_buf.clear();
-    key_buf.extend_from_slice(prefix);
+    key_buf.extend_from_slice(header.prefix);
     Ok(Some(ActiveLeaf {
         source: LeafSource::Batch { offset },
         page_id,
-        prefix_len: prefix.len(),
-        slots_start,
-        len,
+        prefix_len: header.prefix.len(),
+        slots_start: header.slots_start,
+        len: header.len,
         index: 0,
-        prev_end,
+        prev_end: header.prev_end,
     }))
 }
 
@@ -1160,7 +1165,7 @@ impl<'a, F: DiskFile> Scan<'a, F> {
                                 })?
                         }
                     };
-                    let (rest_range, value_range, end) =
+                    let cell =
                         read_leaf_cell_ranges(body, leaf.slots_start, leaf.index, leaf.prev_end)
                             .ok_or(TreeError::CorruptPage {
                                 page_id: leaf.page_id,
@@ -1173,12 +1178,12 @@ impl<'a, F: DiskFile> Scan<'a, F> {
                                 page_id: leaf.page_id,
                                 reason: "shared prefix extends past the page",
                             })?;
-                    let rest = body.get(rest_range.clone()).ok_or(TreeError::CorruptPage {
+                    let rest = body.get(cell.rest.clone()).ok_or(TreeError::CorruptPage {
                         page_id: leaf.page_id,
                         reason: "entry extends past the page",
                     })?;
                     let ordering = cmp_prefixed(prefix, rest, pending_key.as_slice());
-                    Some((ordering, rest_range, value_range, end))
+                    Some((ordering, cell.rest, cell.value, cell.end))
                 } else {
                     None
                 };
@@ -1223,13 +1228,12 @@ impl<'a, F: DiskFile> Scan<'a, F> {
                             })?
                     }
                 };
-                let (rest_range, value_range, end) =
-                    read_leaf_cell_ranges(body, leaf.slots_start, leaf.index, leaf.prev_end)
-                        .ok_or(TreeError::CorruptPage {
-                            page_id: leaf.page_id,
-                            reason: "entry extends past the page",
-                        })?;
-                return self.consume_leaf_entry(rest_range, value_range, end);
+                let cell = read_leaf_cell_ranges(body, leaf.slots_start, leaf.index, leaf.prev_end)
+                    .ok_or(TreeError::CorruptPage {
+                        page_id: leaf.page_id,
+                        reason: "entry extends past the page",
+                    })?;
+                return self.consume_leaf_entry(cell.rest, cell.value, cell.end);
             }
         }
     }
