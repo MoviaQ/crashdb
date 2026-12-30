@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 
 use super::TreeError;
-use crate::format::{PAGE_BODY_SIZE, Page, PageType};
+use crate::format::{PAGE_BODY_SIZE, Page, PageRef, PageType};
 
 const CHILD_ID_SIZE: usize = 8;
 
@@ -22,25 +22,92 @@ fn slot_size(page_type: PageType) -> usize {
     }
 }
 
+pub(crate) struct LeafHeader<'a> {
+    pub(crate) prefix: &'a [u8],
+    pub(crate) slots_start: usize,
+    pub(crate) len: usize,
+    pub(crate) prev_end: usize,
+}
+
+pub(crate) struct LeafCellRanges {
+    pub(crate) rest: Range<usize>,
+    pub(crate) value: Range<usize>,
+    pub(crate) end: usize,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Node<'a> {
-    page: &'a Page,
+    page_type: PageType,
+    page_id: u64,
+    entry_count: u32,
+    body: &'a [u8; PAGE_BODY_SIZE],
 }
 
 impl<'a> Node<'a> {
     pub(crate) fn new(page: &'a Page) -> Self {
-        Self { page }
+        Self {
+            page_type: page.page_type,
+            page_id: page.page_id,
+            entry_count: page.entry_count,
+            body: &page.body,
+        }
+    }
+
+    pub(crate) fn from_raw(page: PageRef<'a>) -> Self {
+        Self {
+            page_type: page.page_type,
+            page_id: page.page_id,
+            entry_count: page.entry_count,
+            body: page.body,
+        }
     }
 
     pub(crate) fn page_type(self) -> PageType {
-        self.page.page_type
+        self.page_type
     }
 
     pub(crate) fn len(self) -> Result<usize, TreeError> {
-        match usize::try_from(self.page.entry_count) {
+        match usize::try_from(self.entry_count) {
             Ok(len) if len <= MAX_ENTRIES => Ok(len),
             _ => Err(self.corrupt("too many entries")),
         }
+    }
+
+    pub(crate) fn leaf_scan_header(self, start_index: usize) -> Result<LeafHeader<'a>, TreeError> {
+        let len = self.len()?;
+        let (prefix, slots) = self
+            .split_prefix()
+            .ok_or_else(|| self.corrupt("shared prefix extends past the page"))?;
+        let slots_start = 1_usize.saturating_add(prefix.len());
+        let prev_end = if start_index >= len {
+            0
+        } else if let Some(previous) = start_index.checked_sub(1) {
+            read_leaf_slot(slots, previous)
+                .ok_or_else(|| self.corrupt("entry extends past the page"))?
+                .0
+        } else {
+            slots_start
+                .checked_add(
+                    len.checked_mul(LEAF_SLOT_SIZE)
+                        .ok_or_else(|| self.corrupt("entry extends past the page"))?,
+                )
+                .ok_or_else(|| self.corrupt("entry extends past the page"))?
+        };
+        Ok(LeafHeader {
+            prefix,
+            slots_start,
+            len,
+            prev_end,
+        })
+    }
+
+    pub(crate) fn cmp_key(self, index: usize, target: &[u8]) -> Result<Ordering, TreeError> {
+        if self.has_unstored_key(index) {
+            return Ok([].as_slice().cmp(target));
+        }
+        let prefix = self.prefix()?;
+        let (rest, _) = self.cell(index)?;
+        Ok(cmp_prefixed(prefix, rest, target))
     }
 
     pub(crate) fn entry(self, index: usize) -> Result<Entry<'a>, TreeError> {
@@ -95,16 +162,16 @@ impl<'a> Node<'a> {
     }
 
     pub(crate) fn matches_rebuilt(self, rebuilt: &Page) -> bool {
-        self.page.page_id == rebuilt.page_id && self.page.body == rebuilt.body
+        self.page_id == rebuilt.page_id && *self.body == *rebuilt.body
     }
 
     pub(crate) fn page_id(self) -> u64 {
-        self.page.page_id
+        self.page_id
     }
 
     pub(crate) fn corrupt(self, reason: &'static str) -> TreeError {
         TreeError::CorruptPage {
-            page_id: self.page.page_id,
+            page_id: self.page_id,
             reason,
         }
     }
@@ -126,7 +193,7 @@ impl<'a> Node<'a> {
     }
 
     fn split_prefix(self) -> Option<(&'a [u8], &'a [u8])> {
-        let (len, rest) = self.page.body.split_first()?;
+        let (len, rest) = self.body.split_first()?;
         rest.split_at_checked(usize::from(*len))
     }
 
@@ -146,13 +213,52 @@ impl<'a> Node<'a> {
             slots_start.checked_add(self.len().ok()?.checked_mul(slot_size)?)?
         };
         let (end, rest_len) = slot(index)?;
-        let cell = self.page.body.get(start..end)?;
+        let cell = self.body.get(start..end)?;
         let rest_len = match self.page_type() {
             PageType::Leaf => usize::from(*rest_len.first()?),
             PageType::Internal => cell.len().checked_sub(CHILD_ID_SIZE)?,
         };
         cell.split_at_checked(rest_len)
     }
+}
+
+pub(crate) fn cmp_prefixed(prefix: &[u8], rest: &[u8], other: &[u8]) -> Ordering {
+    let prefix_len = prefix.len();
+    match other.split_at_checked(prefix_len) {
+        Some((other_head, other_tail)) => prefix.cmp(other_head).then_with(|| rest.cmp(other_tail)),
+        None => prefix.cmp(other),
+    }
+}
+
+pub(crate) fn read_leaf_cell_ranges(
+    body: &[u8; PAGE_BODY_SIZE],
+    slots_start: usize,
+    index: usize,
+    prev_end: usize,
+) -> Option<LeafCellRanges> {
+    let slots = body.get(slots_start..)?;
+    let (end, rest_len) = read_leaf_slot(slots, index)?;
+    let _cell = body.get(prev_end..end)?;
+    let rest_end = prev_end.checked_add(rest_len)?;
+    if rest_end > end {
+        return None;
+    }
+    Some(LeafCellRanges {
+        rest: prev_end..rest_end,
+        value: rest_end..end,
+        end,
+    })
+}
+
+fn read_leaf_slot(slots: &[u8], index: usize) -> Option<(usize, usize)> {
+    let pos = index.checked_mul(LEAF_SLOT_SIZE)?;
+    let [end_lo, end_hi, rest_len] = *slots
+        .get(pos..pos.checked_add(LEAF_SLOT_SIZE)?)?
+        .as_array()?;
+    Some((
+        usize::from(u16::from_le_bytes([end_lo, end_hi])),
+        usize::from(rest_len),
+    ))
 }
 
 fn common_prefix<'k>(a: &'k [u8], b: &[u8]) -> &'k [u8] {
@@ -780,5 +886,27 @@ pub(crate) mod tests {
             readable += usize::from(node.count_while(&next(), Ordering::is_le).is_ok());
         }
         assert!(readable > 0, "no random entry could be read");
+    }
+
+    #[test]
+    fn cmp_prefixed_matches_full_key_order() {
+        let cases: &[(&[u8], &[u8], &[u8])] = &[
+            (b"key/", b"01", b"key/01"),
+            (b"key/", b"01", b"key/02"),
+            (b"key/", b"02", b"key/01"),
+            (b"key/", b"01", b"key"),
+            (b"key/", b"01", b"ke"),
+            (b"key/", b"01", b"kez"),
+            (b"key/", b"", b"key/"),
+            (b"", b"abc", b"abc"),
+            (b"", b"abc", b"abd"),
+        ];
+        for &(prefix, rest, other) in cases {
+            let full = [prefix, rest].concat();
+            assert_eq!(
+                cmp_prefixed(prefix, rest, other),
+                full.as_slice().cmp(other)
+            );
+        }
     }
 }

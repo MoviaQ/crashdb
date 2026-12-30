@@ -6,16 +6,16 @@ use std::error::Error;
 use std::fmt;
 use std::iter::Peekable;
 use std::num::NonZeroUsize;
-use std::ops::{Bound, RangeBounds};
+use std::ops::{Bound, Range, RangeBounds};
 use std::sync::Arc;
 
 #[cfg(feature = "test-breakage")]
 use crate::breakage::{self, Breakage};
 use crate::cache::PageCache;
 use crate::disk::DiskFile;
-use crate::format::{Page, PageType};
-use crate::store::{FIRST_PAGE_ID, StoreError, read_page, write_page};
-use node::{Entry, Node, build, divide, shortest_separator};
+use crate::format::{PAGE_BODY_SIZE, PAGE_HEADER_SIZE, PAGE_SIZE, Page, PageType};
+use crate::store::{FIRST_PAGE_ID, StoreError, page_offset, read_page, write_page};
+use node::{Entry, Node, build, cmp_prefixed, divide, read_leaf_cell_ranges, shortest_separator};
 
 pub const MAX_KEY_LEN: usize = 128;
 
@@ -92,8 +92,14 @@ impl Pages {
     }
 
     fn check_generation(&self, page: &Page) -> Result<(), StoreError> {
+        self.check_generation_values(page.page_id, page.generation)
+    }
+
+    fn check_generation_values(&self, page_id: u64, page_gen: u64) -> Result<(), StoreError> {
         match self {
-            Self::Unwalked(visited) => check_generation(page, visited.generation),
+            Self::Unwalked(visited) => {
+                check_generation_values(page_id, page_gen, visited.generation)
+            }
             Self::Walked(_) => Ok(()),
         }
     }
@@ -150,21 +156,37 @@ impl Visited {
         place: Option<Place>,
         subtree: Subtree,
     ) -> Result<(), StoreError> {
-        let node = Node::new(page);
+        self.add_node(Node::new(page), place, subtree)
+    }
+
+    fn add_node(
+        &mut self,
+        node: Node<'_>,
+        place: Option<Place>,
+        subtree: Subtree,
+    ) -> Result<(), StoreError> {
         check_node(node, &node.entries()?, &subtree)?;
-        let _new = self.places.insert(page.page_id, place);
+        let _new = self.places.insert(node.page_id(), place);
         if node.page_type() == PageType::Internal {
-            let _new = self.internal.insert(page.page_id, subtree);
+            let _new = self.internal.insert(node.page_id(), subtree);
         }
         Ok(())
     }
 }
 
 fn check_generation(page: &Page, generation: u64) -> Result<(), StoreError> {
-    if page.generation > generation {
+    check_generation_values(page.page_id, page.generation, generation)
+}
+
+fn check_generation_values(
+    page_id: u64,
+    page_generation: u64,
+    generation: u64,
+) -> Result<(), StoreError> {
+    if page_generation > generation {
         return Err(StoreError::PageNewerThanSuperblock {
-            page_id: page.page_id,
-            page: page.generation,
+            page_id,
+            page: page_generation,
             superblock: generation,
         });
     }
@@ -377,6 +399,7 @@ impl Tree {
         let mut path: Vec<PathStep> = Vec::new();
         let mut page_id = *root;
         let mut page = pager.load_root(live, page_id)?;
+        let first_leaf;
         let leaf_index;
         loop {
             let node = Node::new(&page);
@@ -403,16 +426,15 @@ impl Tree {
                         node.count_while(key, Ordering::is_lt)?
                     }
                 };
+                first_leaf = page;
                 break;
             }
         }
         for step in &mut path {
             step.index = step.index.saturating_add(1);
         }
-        path.push(PathStep {
-            page_id,
-            index: leaf_index,
-        });
+        let mut key_buf = Vec::with_capacity(MAX_KEY_LEN);
+        let active_leaf = activate_cached_leaf(first_leaf, leaf_index, &mut key_buf)?;
         let pending = pending
             .range::<[u8], _>((start, Bound::Unbounded))
             .peekable();
@@ -420,7 +442,9 @@ impl Tree {
             pager,
             live,
             path,
-            page_entry: None,
+            active_leaf,
+            batch: ReadBatch::default(),
+            key_buf,
             pending,
             end,
             done: false,
@@ -572,6 +596,7 @@ struct PathStep {
 
 type Change<'t> = (&'t [u8], Option<&'t [u8]>);
 
+#[cfg(test)]
 type OwnedEntry = (Vec<u8>, Vec<u8>);
 
 type Child = (Vec<u8>, [u8; 8]);
@@ -923,78 +948,507 @@ fn check_node(node: Node<'_>, entries: &[Entry<'_>], subtree: &Subtree) -> Resul
     Ok(())
 }
 
+const READAHEAD_PAGES: usize = 64;
+
+enum LeafSource {
+    Cached(Arc<Page>),
+    Batch { offset: usize },
+}
+
+struct ActiveLeaf {
+    source: LeafSource,
+    page_id: u64,
+    prefix_len: usize,
+    slots_start: usize,
+    len: usize,
+    index: usize,
+    prev_end: usize,
+}
+
+#[derive(Default)]
+struct ReadBatch {
+    buf: Vec<u8>,
+    first_page_id: u64,
+    page_count: usize,
+}
+
+impl ReadBatch {
+    fn offset_of(&self, page_id: u64) -> Option<usize> {
+        let delta = page_id.checked_sub(self.first_page_id)?;
+        let index = usize::try_from(delta).ok()?;
+        if index < self.page_count {
+            index.checked_mul(PAGE_SIZE)
+        } else {
+            None
+        }
+    }
+
+    fn page_bytes(&self, offset: usize) -> Option<&[u8]> {
+        self.buf.get(offset..offset.checked_add(PAGE_SIZE)?)
+    }
+
+    fn page_body(&self, offset: usize) -> Option<&[u8; PAGE_BODY_SIZE]> {
+        let start = offset.checked_add(PAGE_HEADER_SIZE)?;
+        let end = start.checked_add(PAGE_BODY_SIZE)?;
+        self.buf.get(start..end)?.try_into().ok()
+    }
+}
+
+fn activate_cached_leaf(
+    page: Arc<Page>,
+    start_index: usize,
+    key_buf: &mut Vec<u8>,
+) -> Result<Option<ActiveLeaf>, StoreError> {
+    let page_id = page.page_id;
+    let (prefix_len, slots_start, len, prev_end) = {
+        let node = Node::new(&page);
+        let header = node.leaf_scan_header(start_index)?;
+        if start_index >= header.len {
+            return Ok(None);
+        }
+        key_buf.clear();
+        key_buf.extend_from_slice(header.prefix);
+        (
+            header.prefix.len(),
+            header.slots_start,
+            header.len,
+            header.prev_end,
+        )
+    };
+    Ok(Some(ActiveLeaf {
+        source: LeafSource::Cached(page),
+        page_id,
+        prefix_len,
+        slots_start,
+        len,
+        index: start_index,
+        prev_end,
+    }))
+}
+
+fn activate_batch_leaf(
+    node: Node<'_>,
+    page_id: u64,
+    offset: usize,
+    key_buf: &mut Vec<u8>,
+) -> Result<Option<ActiveLeaf>, StoreError> {
+    let header = node.leaf_scan_header(0)?;
+    if header.len == 0 {
+        return Ok(None);
+    }
+    key_buf.clear();
+    key_buf.extend_from_slice(header.prefix);
+    Ok(Some(ActiveLeaf {
+        source: LeafSource::Batch { offset },
+        page_id,
+        prefix_len: header.prefix.len(),
+        slots_start: header.slots_start,
+        len: header.len,
+        index: 0,
+        prev_end: header.prev_end,
+    }))
+}
+
+fn within_end(ordering: Ordering, end: Bound<&[u8]>) -> bool {
+    match end {
+        Bound::Included(_) => ordering != Ordering::Greater,
+        Bound::Excluded(_) => ordering == Ordering::Less,
+        Bound::Unbounded => true,
+    }
+}
+
+fn key_within_end(key: &[u8], end: Bound<&[u8]>) -> bool {
+    match end {
+        Bound::Included(bound) | Bound::Excluded(bound) => within_end(key.cmp(bound), end),
+        Bound::Unbounded => true,
+    }
+}
+
+fn prefixed_within_end(prefix: &[u8], rest: &[u8], end: Bound<&[u8]>) -> bool {
+    match end {
+        Bound::Included(bound) | Bound::Excluded(bound) => {
+            within_end(cmp_prefixed(prefix, rest, bound), end)
+        }
+        Bound::Unbounded => true,
+    }
+}
+
+enum NextItem<'a> {
+    Done,
+    Pending(&'a [u8], &'a [u8]),
+    Leaf(Range<usize>),
+}
+
+fn leaf_body<'b>(leaf: &'b ActiveLeaf, batch: &'b ReadBatch) -> Option<&'b [u8; PAGE_BODY_SIZE]> {
+    match &leaf.source {
+        LeafSource::Cached(page) => Some(&page.body),
+        LeafSource::Batch { offset } => batch.page_body(*offset),
+    }
+}
+
 pub struct Scan<'a, F: DiskFile> {
     pager: Pager<'a, F>,
     live: &'a mut Pages,
     path: Vec<PathStep>,
-    page_entry: Option<OwnedEntry>,
+    active_leaf: Option<ActiveLeaf>,
+    batch: ReadBatch,
+    key_buf: Vec<u8>,
     pending: Peekable<btree_map::Range<'a, Vec<u8>, Option<Vec<u8>>>>,
     end: Bound<&'a [u8]>,
     done: bool,
 }
 
-impl<F: DiskFile> Scan<'_, F> {
-    fn advance(&mut self) -> Result<Option<OwnedEntry>, StoreError> {
-        let entry = loop {
-            if self.page_entry.is_none() {
-                self.page_entry = self.next_from_pages()?;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanEntry<'a> {
+    pub key: &'a [u8],
+    pub value: &'a [u8],
+}
+
+impl<'a, F: DiskFile> Scan<'a, F> {
+    pub fn next_entry(&mut self) -> Option<Result<ScanEntry<'_>, StoreError>> {
+        if self.done {
+            return None;
+        }
+        match self.advance_next() {
+            Ok(NextItem::Done) => {
+                self.done = true;
+                None
             }
-            let page_key = self.page_entry.as_ref().map(|(key, _)| key.as_slice());
-            let change = self
-                .pending
-                .next_if(|(key, _)| page_key.is_none_or(|page_key| key.as_slice() <= page_key));
-            let Some((key, value)) = change else {
-                break self.page_entry.take();
-            };
-            if page_key == Some(key.as_slice()) {
-                self.page_entry = None;
+            Ok(NextItem::Pending(key, value)) => Some(Ok(ScanEntry { key, value })),
+            Ok(NextItem::Leaf(value_range)) => {
+                let body = self
+                    .active_leaf
+                    .as_ref()
+                    .and_then(|leaf| leaf_body(leaf, &self.batch));
+                if let Some(value) = body.and_then(|body| body.get(value_range)) {
+                    Some(Ok(ScanEntry {
+                        key: self.key_buf.as_slice(),
+                        value,
+                    }))
+                } else {
+                    self.done = true;
+                    let page_id = self.active_leaf.as_ref().map_or(0, |leaf| leaf.page_id);
+                    Some(Err(TreeError::CorruptPage {
+                        page_id,
+                        reason: "entry extends past the page",
+                    }
+                    .into()))
+                }
             }
-            if let Some(value) = value {
-                break Some((key.clone(), value.clone()));
+            Err(err) => {
+                self.done = true;
+                Some(Err(err))
             }
-        };
-        Ok(entry.filter(|(key, _)| match self.end {
-            Bound::Included(end) => key.as_slice() <= end,
-            Bound::Excluded(end) => key.as_slice() < end,
-            Bound::Unbounded => true,
-        }))
+        }
     }
 
-    fn next_from_pages(&mut self) -> Result<Option<OwnedEntry>, StoreError> {
+    fn advance_next(&mut self) -> Result<NextItem<'a>, StoreError> {
+        loop {
+            if self
+                .active_leaf
+                .as_ref()
+                .is_none_or(|leaf| leaf.index >= leaf.len)
+            {
+                let _loaded = self.load_next_leaf()?;
+            }
+
+            if let Some(&(pending_key, _)) = self.pending.peek() {
+                let cmp = if let Some(leaf) = &self.active_leaf {
+                    let body = match &leaf.source {
+                        LeafSource::Cached(page) => &page.body,
+                        LeafSource::Batch { offset } => {
+                            self.batch
+                                .page_body(*offset)
+                                .ok_or(TreeError::CorruptPage {
+                                    page_id: leaf.page_id,
+                                    reason: "entry extends past the page",
+                                })?
+                        }
+                    };
+                    let cell =
+                        read_leaf_cell_ranges(body, leaf.slots_start, leaf.index, leaf.prev_end)
+                            .ok_or(TreeError::CorruptPage {
+                                page_id: leaf.page_id,
+                                reason: "entry extends past the page",
+                            })?;
+                    let prefix =
+                        self.key_buf
+                            .get(..leaf.prefix_len)
+                            .ok_or(TreeError::CorruptPage {
+                                page_id: leaf.page_id,
+                                reason: "shared prefix extends past the page",
+                            })?;
+                    let rest = body.get(cell.rest.clone()).ok_or(TreeError::CorruptPage {
+                        page_id: leaf.page_id,
+                        reason: "entry extends past the page",
+                    })?;
+                    let ordering = cmp_prefixed(prefix, rest, pending_key.as_slice());
+                    Some((ordering, cell.rest, cell.value, cell.end))
+                } else {
+                    None
+                };
+
+                match cmp {
+                    Some((Ordering::Less, rest_range, value_range, end)) => {
+                        return self.consume_leaf_entry(rest_range, value_range, end);
+                    }
+                    Some((Ordering::Equal, _, _, end)) => {
+                        if let Some(leaf) = &mut self.active_leaf {
+                            leaf.prev_end = end;
+                            leaf.index = leaf.index.saturating_add(1);
+                        }
+                        if let Some((key, Some(value))) = self.pending.next() {
+                            if !key_within_end(key.as_slice(), self.end) {
+                                return Ok(NextItem::Done);
+                            }
+                            return Ok(NextItem::Pending(key.as_slice(), value.as_slice()));
+                        }
+                    }
+                    Some((Ordering::Greater, _, _, _)) | None => {
+                        if let Some((key, Some(value))) = self.pending.next() {
+                            if !key_within_end(key.as_slice(), self.end) {
+                                return Ok(NextItem::Done);
+                            }
+                            return Ok(NextItem::Pending(key.as_slice(), value.as_slice()));
+                        }
+                    }
+                }
+            } else {
+                let Some(leaf) = &self.active_leaf else {
+                    return Ok(NextItem::Done);
+                };
+                let body = match &leaf.source {
+                    LeafSource::Cached(page) => &page.body,
+                    LeafSource::Batch { offset } => {
+                        self.batch
+                            .page_body(*offset)
+                            .ok_or(TreeError::CorruptPage {
+                                page_id: leaf.page_id,
+                                reason: "entry extends past the page",
+                            })?
+                    }
+                };
+                let cell = read_leaf_cell_ranges(body, leaf.slots_start, leaf.index, leaf.prev_end)
+                    .ok_or(TreeError::CorruptPage {
+                        page_id: leaf.page_id,
+                        reason: "entry extends past the page",
+                    })?;
+                return self.consume_leaf_entry(cell.rest, cell.value, cell.end);
+            }
+        }
+    }
+
+    fn consume_leaf_entry(
+        &mut self,
+        rest_range: Range<usize>,
+        value_range: Range<usize>,
+        end: usize,
+    ) -> Result<NextItem<'a>, StoreError> {
+        let Some(leaf) = &mut self.active_leaf else {
+            return Ok(NextItem::Done);
+        };
+        let body = match &leaf.source {
+            LeafSource::Cached(page) => &page.body,
+            LeafSource::Batch { offset } => {
+                self.batch
+                    .page_body(*offset)
+                    .ok_or(TreeError::CorruptPage {
+                        page_id: leaf.page_id,
+                        reason: "entry extends past the page",
+                    })?
+            }
+        };
+        let rest = body.get(rest_range).ok_or(TreeError::CorruptPage {
+            page_id: leaf.page_id,
+            reason: "entry extends past the page",
+        })?;
+        let prefix = self
+            .key_buf
+            .get(..leaf.prefix_len)
+            .ok_or(TreeError::CorruptPage {
+                page_id: leaf.page_id,
+                reason: "shared prefix extends past the page",
+            })?;
+        if !prefixed_within_end(prefix, rest, self.end) {
+            return Ok(NextItem::Done);
+        }
+        self.key_buf.truncate(leaf.prefix_len);
+        self.key_buf.extend_from_slice(rest);
+        leaf.prev_end = end;
+        leaf.index = leaf.index.saturating_add(1);
+        Ok(NextItem::Leaf(value_range))
+    }
+
+    fn load_next_leaf(&mut self) -> Result<bool, StoreError> {
+        self.active_leaf = None;
         loop {
             let Some(step) = self.path.last() else {
-                return Ok(None);
+                return Ok(false);
             };
-            let page_id = step.page_id;
+            let parent_id = step.page_id;
             let index = step.index;
-            let page = self.pager.load_live(self.live, page_id)?;
-            let node = Node::new(&page);
-            if index == node.len()? {
+            let parent_page = self.pager.load_live(self.live, parent_id)?;
+            let parent_node = Node::new(&parent_page);
+            let parent_len = parent_node.len()?;
+            if index == parent_len {
+                drop(parent_page);
                 let _finished = self.path.pop();
                 continue;
             }
             if let Some(step) = self.path.last_mut() {
                 step.index = index.saturating_add(1);
             }
-            if node.page_type() == PageType::Internal {
-                let child = node.child(index)?;
-                if self.path.iter().any(|step| step.page_id == child) {
-                    return Err(TreeError::CorruptPage {
-                        page_id: child,
-                        reason: CYCLE,
-                    }
-                    .into());
+            let child_id = parent_node.child(index)?;
+            if self.path.iter().any(|step| step.page_id == child_id) {
+                return Err(TreeError::CorruptPage {
+                    page_id: child_id,
+                    reason: CYCLE,
                 }
-                let _checked = self.pager.load_child(self.live, page, index)?;
-                self.path.push(PathStep {
-                    page_id: child,
-                    index: 0,
-                });
+                .into());
+            }
+            let first_visit = match self.live {
+                Pages::Unwalked(visited) => visited.child(parent_node, index)?,
+                Pages::Walked(_) => None,
+            };
+            self.live.check_id(child_id)?;
+
+            if let Some(offset) = self.batch.offset_of(child_id) {
+                drop(parent_page);
+                if self.activate_from_batch(child_id, offset, first_visit)? {
+                    return Ok(true);
+                }
                 continue;
             }
-            let (key, value) = node.entry(index)?;
-            return Ok(Some((key, value.to_vec())));
+
+            if let Some(page) = self.pager.cache.get(child_id) {
+                drop(parent_page);
+                self.live.check_generation(&page)?;
+                if let (Pages::Unwalked(visited), Some((place, subtree))) =
+                    (&mut *self.live, first_visit)
+                {
+                    visited.add(&page, place, subtree)?;
+                }
+                if page.page_type == PageType::Internal {
+                    self.path.push(PathStep {
+                        page_id: child_id,
+                        index: 0,
+                    });
+                    continue;
+                }
+                self.active_leaf = activate_cached_leaf(page, 0, &mut self.key_buf)?;
+                if self.active_leaf.is_some() {
+                    return Ok(true);
+                }
+                continue;
+            }
+
+            let run = self.plan_readahead(parent_node, parent_len, index, child_id);
+            drop(parent_page);
+            self.fill_batch(child_id, run)?;
+            if self.activate_from_batch(child_id, 0, first_visit)? {
+                return Ok(true);
+            }
         }
+    }
+
+    fn plan_readahead(
+        &self,
+        parent_node: Node<'_>,
+        parent_len: usize,
+        start_index: usize,
+        first_child: u64,
+    ) -> usize {
+        let mut run = 1_usize;
+        while run < READAHEAD_PAGES {
+            let next_index = start_index.saturating_add(run);
+            if next_index >= parent_len {
+                break;
+            }
+            if let Bound::Included(bound) | Bound::Excluded(bound) = self.end
+                && !parent_node
+                    .cmp_key(next_index, bound)
+                    .is_ok_and(|ord| within_end(ord, self.end))
+            {
+                break;
+            }
+            let Some(expected_id) = first_child.checked_add(u64::try_from(run).unwrap_or(u64::MAX))
+            else {
+                break;
+            };
+            let Ok(next_child) = parent_node.child(next_index) else {
+                break;
+            };
+            if next_child != expected_id
+                || !self.live.contains(next_child)
+                || self.pager.cache.contains(next_child)
+            {
+                break;
+            }
+            run = run.saturating_add(1);
+        }
+        run
+    }
+
+    fn fill_batch(&mut self, first_page_id: u64, run: usize) -> Result<(), StoreError> {
+        let bytes_needed = run
+            .checked_mul(PAGE_SIZE)
+            .ok_or(TreeError::PageIdsExhausted)?;
+        self.batch
+            .buf
+            .resize(self.batch.buf.len().max(bytes_needed), 0);
+        let start_offset = page_offset(first_page_id)?;
+        if let Some(slice) = self.batch.buf.get_mut(..bytes_needed)
+            && self.pager.file.read_exact_at(start_offset, slice).is_ok()
+        {
+            self.batch.first_page_id = first_page_id;
+            self.batch.page_count = run;
+            return Ok(());
+        }
+        self.batch.page_count = 0;
+        let single = self
+            .batch
+            .buf
+            .get_mut(..PAGE_SIZE)
+            .ok_or(TreeError::PageIdsExhausted)?;
+        self.pager.file.read_exact_at(start_offset, single)?;
+        self.batch.first_page_id = first_page_id;
+        self.batch.page_count = 1;
+        Ok(())
+    }
+
+    fn activate_from_batch(
+        &mut self,
+        page_id: u64,
+        offset: usize,
+        first_visit: Option<(Option<Place>, Subtree)>,
+    ) -> Result<bool, StoreError> {
+        let bytes = self
+            .batch
+            .page_bytes(offset)
+            .ok_or(TreeError::CorruptPage {
+                page_id,
+                reason: "entry extends past the page",
+            })?;
+        let raw =
+            Page::decode_ref(bytes).map_err(|cause| StoreError::DamagedPage { page_id, cause })?;
+        if raw.page_id != page_id {
+            return Err(StoreError::WrongPage {
+                page_id,
+                found: raw.page_id,
+            });
+        }
+        self.live
+            .check_generation_values(raw.page_id, raw.generation)?;
+        let node = Node::from_raw(raw);
+        if let (Pages::Unwalked(visited), Some((place, subtree))) = (&mut *self.live, first_visit) {
+            visited.add_node(node, place, subtree)?;
+        }
+        if raw.page_type == PageType::Internal {
+            self.path.push(PathStep { page_id, index: 0 });
+            return Ok(false);
+        }
+        self.active_leaf = activate_batch_leaf(node, page_id, offset, &mut self.key_buf)?;
+        Ok(self.active_leaf.is_some())
     }
 }
 
@@ -1002,14 +1456,8 @@ impl<F: DiskFile> Iterator for Scan<'_, F> {
     type Item = Result<(Vec<u8>, Vec<u8>), StoreError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.done {
-            return None;
-        }
-        let entry = self.advance();
-        if !matches!(entry, Ok(Some(_))) {
-            self.done = true;
-        }
-        entry.transpose()
+        self.next_entry()
+            .map(|entry| entry.map(|entry| (entry.key.to_vec(), entry.value.to_vec())))
     }
 }
 
@@ -1975,5 +2423,361 @@ mod tests {
             TreeError::PageIdsExhausted.to_string(),
             "page numbers are exhausted"
         );
+    }
+
+    struct CountingFile {
+        inner: SimFile,
+        reads: std::cell::Cell<usize>,
+        max_read_len: std::cell::Cell<usize>,
+        fail_after_offset: Option<u64>,
+    }
+
+    impl CountingFile {
+        fn new(inner: SimFile) -> Self {
+            Self {
+                inner,
+                reads: std::cell::Cell::new(0),
+                max_read_len: std::cell::Cell::new(0),
+                fail_after_offset: None,
+            }
+        }
+    }
+
+    impl DiskFile for CountingFile {
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.reads.set(self.reads.get().saturating_add(1));
+            self.max_read_len
+                .set(self.max_read_len.get().max(buf.len()));
+            if let Some(limit) = self.fail_after_offset
+                && offset.saturating_add(u64::try_from(buf.len()).unwrap_or(u64::MAX)) > limit
+            {
+                return Err(std::io::Error::other("injected read failure"));
+            }
+            self.inner.read_at(offset, buf)
+        }
+
+        fn write_at(&mut self, offset: u64, buf: &[u8]) -> std::io::Result<()> {
+            self.inner.write_at(offset, buf)
+        }
+
+        fn sync(&mut self) -> std::io::Result<()> {
+            self.inner.sync()
+        }
+
+        fn sync_soon(&mut self) -> std::io::Result<()> {
+            self.inner.sync_soon()
+        }
+
+        fn check_sync(&self) -> std::io::Result<()> {
+            self.inner.check_sync()
+        }
+
+        fn set_len(&mut self, len: u64) -> std::io::Result<()> {
+            self.inner.set_len(len)
+        }
+
+        fn len(&self) -> std::io::Result<u64> {
+            self.inner.len()
+        }
+
+        fn try_lock(&mut self) -> std::io::Result<bool> {
+            self.inner.try_lock()
+        }
+    }
+
+    fn collect_next_entry<F: DiskFile>(
+        scan: &mut Scan<'_, F>,
+    ) -> Result<Vec<OwnedEntry>, StoreError> {
+        let mut out = Vec::new();
+        while let Some(item) = scan.next_entry() {
+            let entry = item?;
+            out.push((entry.key.to_vec(), entry.value.to_vec()));
+        }
+        assert!(scan.next_entry().is_none());
+        Ok(out)
+    }
+
+    #[test]
+    fn scan_readahead_batches_contiguous_leaves_and_respects_bounds_and_cache() {
+        let leaf_count = 70_u64;
+        let mut children = Vec::new();
+        let mut pages = Vec::new();
+        let mut expected = Vec::new();
+        for i in 0..leaf_count {
+            let page_id = i.saturating_add(1);
+            let k1 = format!("k/{i:03}/a").into_bytes();
+            let k2 = format!("k/{i:03}/b").into_bytes();
+            let sep = if i == 0 { Vec::new() } else { k1.clone() };
+            children.push((sep, page_id));
+            pages.push(leaf(page_id, &[(&k1, b"v1"), (&k2, b"v2")]));
+            expected.push((k1, b"v1".to_vec()));
+            expected.push((k2, b"v2".to_vec()));
+        }
+        let child_refs: Vec<(&[u8], u64)> = children
+            .iter()
+            .map(|(sep, id)| (sep.as_slice(), *id))
+            .collect();
+        let mut all_pages = vec![internal(0, &child_refs)];
+        all_pages.extend(pages);
+
+        let fixture = Fixture::with_cache(0, all_pages, 4);
+        let mut file = CountingFile::new(fixture.file);
+        let mut tree = fixture.tree;
+
+        let got = collect_next_entry(&mut tree.scan(&mut file, ..).unwrap()).unwrap();
+        assert_eq!(got, expected);
+        assert!(
+            file.reads.get() < 15,
+            "expected batched reads, got {} reads",
+            file.reads.get()
+        );
+        assert!(file.max_read_len.get() >= PAGE_SIZE * 2);
+        assert!(file.max_read_len.get() <= READAHEAD_PAGES * PAGE_SIZE);
+
+        file.reads.set(0);
+        file.max_read_len.set(0);
+        let bounded = collect_next_entry(
+            &mut tree
+                .scan(&mut file, b"k/001/a".as_slice()..=b"k/002/b".as_slice())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(bounded.len(), 4);
+        assert!(
+            file.max_read_len.get() <= PAGE_SIZE,
+            "bounded scan should not over-read past end"
+        );
+
+        let excluded = collect_next_entry(
+            &mut tree
+                .scan(&mut file, b"k/001/a".as_slice()..b"k/002/a".as_slice())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(excluded.len(), 2);
+
+        assert_eq!(
+            tree.get(&mut file, b"k/002/a").unwrap(),
+            Some(b"v1".to_vec())
+        );
+        file.max_read_len.set(0);
+        let cached_scan = collect_next_entry(
+            &mut tree
+                .scan(&mut file, b"k/001/a".as_slice()..b"k/003/a".as_slice())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cached_scan.len(), 4);
+        assert_eq!(
+            file.max_read_len.get(),
+            PAGE_SIZE,
+            "readahead should stop before a cached sibling leaf"
+        );
+    }
+
+    #[test]
+    fn scan_readahead_stops_at_non_contiguous_or_non_live_child() {
+        let fixture = Fixture::with_cache(
+            0,
+            [
+                internal(0, &[(b"", 1), (b"b", 2), (b"c", 5)]),
+                leaf(1, &[(b"a", b"1")]),
+                leaf(2, &[(b"b", b"2")]),
+                leaf(5, &[(b"c", b"5")]),
+            ],
+            4,
+        );
+        let mut file = CountingFile::new(fixture.file);
+        let mut tree = fixture.tree;
+        let got = collect_next_entry(&mut tree.scan(&mut file, ..).unwrap()).unwrap();
+        assert_eq!(got.len(), 3);
+        assert_eq!(file.max_read_len.get(), PAGE_SIZE);
+
+        let fixture = Fixture::with_cache(
+            0,
+            [
+                internal(0, &[(b"", 1), (b"b", 2), (b"c", 3)]),
+                leaf(1, &[(b"a", b"1")]),
+                leaf(2, &[(b"b", b"2")]),
+                leaf(3, &[(b"c", b"3")]),
+            ],
+            4,
+        );
+        let mut file = CountingFile::new(fixture.file);
+        let mut tree = fixture.tree;
+        if let Pages::Walked(ids) = &mut tree.live {
+            assert!(ids.remove(&3));
+        }
+        file.max_read_len.set(0);
+        let mut scan = tree.scan(&mut file, ..).unwrap();
+        assert_eq!(scan.next_entry().unwrap().unwrap().key, b"a");
+        assert_eq!(scan.next_entry().unwrap().unwrap().key, b"b");
+        assert!(matches!(
+            scan.next_entry(),
+            Some(Err(StoreError::Tree(TreeError::MissingPage { page_id: 3 })))
+        ));
+        drop(scan);
+        assert_eq!(file.max_read_len.get(), PAGE_SIZE);
+    }
+
+    #[test]
+    fn scan_readahead_falls_back_to_single_page_on_batch_io_error() {
+        let mut fixture = Fixture::with_cache(
+            0,
+            [
+                internal(0, &[(b"", 1), (b"b", 2), (b"c", 3)]),
+                leaf(1, &[(b"a", b"1")]),
+                leaf(2, &[(b"b", b"2")]),
+                leaf(3, &[(b"c", b"3")]),
+            ],
+            4,
+        );
+        let mut file = CountingFile::new(fixture.file);
+        file.fail_after_offset = Some(crate::store::page_offset(3).unwrap());
+        let mut scan = fixture.tree.scan(&mut file, ..).unwrap();
+        assert_eq!(
+            scan.next_entry().unwrap().unwrap(),
+            ScanEntry {
+                key: b"a",
+                value: b"1"
+            }
+        );
+        assert_eq!(
+            scan.next_entry().unwrap().unwrap(),
+            ScanEntry {
+                key: b"b",
+                value: b"2"
+            }
+        );
+        assert!(matches!(scan.next_entry(), Some(Err(StoreError::Io(_)))));
+    }
+
+    #[test]
+    fn scan_next_entry_merges_pending_and_works_with_one_cache_frame() {
+        let mut fixture = Fixture::with_cache(
+            0,
+            [
+                internal(0, &[(b"", 1), (b"d", 2), (b"g", 3)]),
+                leaf(1, &[(b"a", b"1"), (b"b", b"2"), (b"c", b"3")]),
+                leaf(2, &[(b"d", b"4"), (b"e", b"5")]),
+                leaf(3, &[(b"g", b"7"), (b"h", b"8")]),
+            ],
+            1,
+        );
+        fixture.insert(b"b", b"22").unwrap();
+        fixture.delete(b"d").unwrap();
+        fixture.insert(b"f", b"6").unwrap();
+        fixture.delete(b"h").unwrap();
+        fixture.insert(b"z", b"9").unwrap();
+
+        let via_ref =
+            collect_next_entry(&mut fixture.tree.scan(&mut fixture.file, ..).unwrap()).unwrap();
+        let via_iter: Vec<_> = fixture
+            .tree
+            .scan(&mut fixture.file, ..)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(via_ref, via_iter);
+        assert_eq!(
+            via_ref,
+            vec![
+                (b"a".to_vec(), b"1".to_vec()),
+                (b"b".to_vec(), b"22".to_vec()),
+                (b"c".to_vec(), b"3".to_vec()),
+                (b"e".to_vec(), b"5".to_vec()),
+                (b"f".to_vec(), b"6".to_vec()),
+                (b"g".to_vec(), b"7".to_vec()),
+                (b"z".to_vec(), b"9".to_vec()),
+            ]
+        );
+
+        let bounded = collect_next_entry(
+            &mut fixture
+                .tree
+                .scan(
+                    &mut fixture.file,
+                    (
+                        Bound::Excluded(b"a".as_slice()),
+                        Bound::Included(b"f".as_slice()),
+                    ),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            bounded,
+            vec![
+                (b"b".to_vec(), b"22".to_vec()),
+                (b"c".to_vec(), b"3".to_vec()),
+                (b"e".to_vec(), b"5".to_vec()),
+                (b"f".to_vec(), b"6".to_vec()),
+            ]
+        );
+
+        let excluded_pending = collect_next_entry(
+            &mut fixture
+                .tree
+                .scan(
+                    &mut fixture.file,
+                    (
+                        Bound::Included(b"a".as_slice()),
+                        Bound::Excluded(b"f".as_slice()),
+                    ),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            excluded_pending,
+            vec![
+                (b"a".to_vec(), b"1".to_vec()),
+                (b"b".to_vec(), b"22".to_vec()),
+                (b"c".to_vec(), b"3".to_vec()),
+                (b"e".to_vec(), b"5".to_vec()),
+            ]
+        );
+
+        let excluded_override = collect_next_entry(
+            &mut fixture
+                .tree
+                .scan(
+                    &mut fixture.file,
+                    (
+                        Bound::Included(b"a".as_slice()),
+                        Bound::Excluded(b"b".as_slice()),
+                    ),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(excluded_override, vec![(b"a".to_vec(), b"1".to_vec())]);
+    }
+
+    #[test]
+    fn scan_detects_wrong_page_id_and_corrupt_leaf_in_batch() {
+        let mut bad_id = leaf(99, &[(b"b", b"2")]);
+        bad_id.page_id = 99;
+        let mut fixture = Fixture::with_cache(
+            0,
+            [
+                internal(0, &[(b"", 1), (b"b", 2)]),
+                leaf(1, &[(b"a", b"1")]),
+                leaf(2, &[(b"b", b"2")]),
+            ],
+            4,
+        );
+        fixture
+            .file
+            .write_at(crate::store::page_offset(2).unwrap(), &bad_id.encode())
+            .unwrap();
+        let err = collect_next_entry(&mut fixture.tree.scan(&mut fixture.file, ..).unwrap());
+        assert!(matches!(
+            err,
+            Err(StoreError::WrongPage {
+                page_id: 2,
+                found: 99
+            })
+        ));
     }
 }
