@@ -171,7 +171,7 @@ pub fn crc32c(data: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{crc32c, update, update_by_table};
+    use super::{CRC32C_POLY, crc32c, update, update_by_table};
 
     #[test]
     fn both_ways_of_counting_agree_at_every_length_and_alignment() {
@@ -208,6 +208,33 @@ mod tests {
                 update_by_table(!0, &buf[..len]),
                 "len={len}"
             );
+        }
+    }
+
+    fn bit_by_bit(data: &[u8]) -> u32 {
+        !data.iter().fold(!0u32, |crc, &byte| {
+            (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+                (crc >> 1) ^ (CRC32C_POLY & (crc & 1).wrapping_neg())
+            })
+        })
+    }
+
+    #[test]
+    fn both_ways_of_counting_match_the_bit_by_bit_definition() {
+        let data: Vec<u8> = (0..8200_u32)
+            .map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()[3])
+            .collect();
+        for start in 0..8 {
+            for len in (0..=80).chain([4079, 4080, 4081, 4096, 8160]) {
+                let part = &data[start..start + len];
+                let expected = bit_by_bit(part);
+                assert_eq!(crc32c(part), expected, "start {start}, len {len}");
+                assert_eq!(
+                    !update_by_table(!0, part),
+                    expected,
+                    "start {start}, len {len}"
+                );
+            }
         }
     }
 

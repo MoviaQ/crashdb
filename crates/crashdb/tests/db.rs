@@ -978,3 +978,34 @@ fn a_commit_after_a_failed_settings_change_survives_a_power_loss() {
         assert!(passed.is_some_and(|first| first > 5), "{passed:?}");
     }
 }
+
+#[test]
+fn point_reads_of_data_larger_than_the_cache_find_present_and_missing_keys() {
+    let disk = SimDisk::new(1);
+    let mut db = Database::create_with(&disk, Settings::default(), SMALL).unwrap();
+    let mut model = Model::new();
+    for batch in 0..20 {
+        let mut tx = Transaction::new("fill");
+        for number in 0..20 {
+            let key = format!("key/{:05}", (batch * 20 + number) * 2).into_bytes();
+            let value = vec![b'v'; 200];
+            tx.put(key.clone(), value.clone());
+            model.extend([(key, value)]);
+        }
+        let _tx_id = db.commit(&tx).unwrap();
+    }
+    db.checkpoint().unwrap();
+    drop(db);
+    let mut db = Database::open_with(&disk, SMALL).unwrap();
+    assert!(
+        db.superblock().page_count > 8 * 4,
+        "the data fits in the cache"
+    );
+    for number in 0..802 {
+        let key = format!("key/{:05}", (number * 397) % 802).into_bytes();
+        assert_eq!(db.get(&key).unwrap(), model.get(&key).cloned());
+    }
+    for key in [&b""[..], b"a", b"key/", b"key/00000x", b"zzz"] {
+        assert_eq!(db.get(key).unwrap(), None);
+    }
+}
