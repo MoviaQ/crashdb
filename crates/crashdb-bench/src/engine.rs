@@ -156,9 +156,10 @@ impl<F: DiskFile> Engine for Database<F> {
 
     fn scan(&mut self) -> Result<Scanned> {
         let mut scanned = Scanned::default();
-        for item in Database::scan(self, b"key/".as_slice()..b"key0".as_slice())? {
-            let (key, value) = item?;
-            scanned.add(&key, &value);
+        let mut scan = Database::scan(self, b"key/".as_slice()..b"key0".as_slice())?;
+        while let Some(item) = scan.next_entry() {
+            let entry = item?;
+            scanned.add(entry.key, entry.value);
         }
         Ok(scanned)
     }

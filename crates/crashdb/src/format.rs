@@ -134,6 +134,15 @@ impl fmt::Display for FormatError {
 
 impl Error for FormatError {}
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PageRef<'a> {
+    pub(crate) page_type: PageType,
+    pub(crate) page_id: u64,
+    pub(crate) entry_count: u32,
+    pub(crate) generation: u64,
+    pub(crate) body: &'a [u8; PAGE_BODY_SIZE],
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
     pub page_type: PageType,
@@ -175,24 +184,9 @@ impl Page {
         out
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, FormatError> {
-        const KIND: &str = "page";
-        let buf = require_page_size(bytes, KIND)?;
-        check_magic(&buf[0..4], PAGE_MAGIC, KIND)?;
-        verify_checksum(buf)?;
-
-        let page_type = PageType::from_raw(buf[4])?;
-        check_zero_range(buf, 5, 8, KIND)?;
-        check_zero_range(buf, 28, PAGE_HEADER_SIZE, KIND)?;
-
-        let page_id = read_u64_le(&buf[8..16]);
-        let entry_count = read_u32_le(&buf[16..20]);
-        let generation = read_u64_le(&buf[20..28]);
-
-        let mut body = Box::new([0u8; PAGE_BODY_SIZE]);
-        body.copy_from_slice(&buf[PAGE_HEADER_SIZE..CHECKSUM_OFFSET]);
-
-        Ok(Self {
+    pub(crate) fn decode_ref(bytes: &[u8]) -> Result<PageRef<'_>, FormatError> {
+        let (page_type, page_id, entry_count, generation, body) = decode_page_parts(bytes)?;
+        Ok(PageRef {
             page_type,
             page_id,
             entry_count,
@@ -200,6 +194,43 @@ impl Page {
             body,
         })
     }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, FormatError> {
+        let (page_type, page_id, entry_count, generation, body) = decode_page_parts(bytes)?;
+        Ok(Self {
+            page_type,
+            page_id,
+            entry_count,
+            generation,
+            body: Box::new(*body),
+        })
+    }
+}
+
+fn decode_page_parts(
+    bytes: &[u8],
+) -> Result<(PageType, u64, u32, u64, &[u8; PAGE_BODY_SIZE]), FormatError> {
+    const KIND: &str = "page";
+    let buf = require_page_size(bytes, KIND)?;
+    check_magic(&buf[0..4], PAGE_MAGIC, KIND)?;
+    verify_checksum(buf)?;
+
+    let page_type = PageType::from_raw(buf[4])?;
+    check_zero_range(buf, 5, 8, KIND)?;
+    check_zero_range(buf, 28, PAGE_HEADER_SIZE, KIND)?;
+
+    let page_id = read_u64_le(&buf[8..16]);
+    let entry_count = read_u32_le(&buf[16..20]);
+    let generation = read_u64_le(&buf[20..28]);
+    let Ok(body) = buf[PAGE_HEADER_SIZE..CHECKSUM_OFFSET].try_into() else {
+        return Err(FormatError::InvalidLength {
+            kind: KIND,
+            expected: PAGE_SIZE,
+            actual: bytes.len(),
+        });
+    };
+
+    Ok((page_type, page_id, entry_count, generation, body))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

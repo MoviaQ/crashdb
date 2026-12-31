@@ -39,7 +39,6 @@ impl PageCache {
         self.index.len()
     }
 
-    #[cfg(test)]
     pub(crate) fn contains(&self, page_id: u64) -> bool {
         self.index.contains_key(&page_id)
     }
