@@ -3,7 +3,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
-use crashdb::db::{Condition, Database, DbError, Transaction};
+use crashdb::db::{Condition, Database, DbError, Options, Transaction};
 use crashdb::disk::RealFs;
 use crashdb::format::Settings;
 use crashdb::history::{HistoryAnswer, HistoryError};
@@ -44,22 +44,27 @@ fn finish(output: &CliOutput) -> ExitCode {
     } else {
         write_stdout(&output.stdout)
     };
-    let (code, error) = complete_output(stdout_result, output.success);
-    if let Some(error) = error {
-        write_stderr(&error);
-        return ExitCode::from(code);
-    }
-    if !output.stderr.is_empty() {
-        write_stderr(&output.stderr);
+    let (code, stderr) = complete_output(stdout_result, output.success, &output.stderr);
+    if let Some(text) = stderr {
+        write_stderr(&text);
     }
     ExitCode::from(code)
 }
 
-fn complete_output(result: io::Result<()>, success: bool) -> (u8, Option<String>) {
+fn complete_output(result: io::Result<()>, success: bool, stderr: &str) -> (u8, Option<String>) {
     match result {
-        Ok(()) => (u8::from(!success), None),
-        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => (0, None),
-        Err(err) => (1, Some(format!("failed to write output: {err}"))),
+        Ok(()) => (
+            u8::from(!success),
+            (!stderr.is_empty()).then(|| stderr.to_owned()),
+        ),
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => (u8::from(!success), None),
+        Err(err) => (
+            1,
+            Some(append_stderr(
+                format!("failed to write output: {err}"),
+                stderr,
+            )),
+        ),
     }
 }
 
@@ -113,8 +118,21 @@ fn cmd_create(dir: &str, changes: &SettingsChanges) -> CliOutput {
     }
 }
 
-fn warning_line(problem: Option<MarkProblem>) -> String {
-    problem.map_or_default(mark_problem_warning)
+fn warning_line(problem: Option<MarkProblem>, repaired: bool) -> String {
+    problem.map_or_default(|problem| mark_problem_warning(problem, repaired))
+}
+
+fn open_for_text_command(
+    dir: &str,
+    command: &str,
+) -> Result<Database<crashdb::disk::RealFile>, CliOutput> {
+    let disk = RealFs::new(dir).map_err(|e| CliOutput::fail(format!("{command}: {e}")))?;
+    Database::open_with_report(&disk, Options::default()).map_err(|(e, problem)| {
+        CliOutput::fail(append_stderr(
+            format!("{command}: {e}"),
+            &warning_line(problem, false),
+        ))
+    })
 }
 
 fn append_stderr(first: String, second: &str) -> String {
@@ -128,15 +146,11 @@ fn append_stderr(first: String, second: &str) -> String {
 }
 
 fn cmd_check(dir: &str) -> CliOutput {
-    let disk = match RealFs::new(dir) {
-        Ok(disk) => disk,
-        Err(e) => return CliOutput::fail(format!("check: {e}")),
-    };
-    let mut db = match Database::open(&disk) {
+    let mut db = match open_for_text_command(dir, "check") {
         Ok(db) => db,
-        Err(e) => return CliOutput::fail(format!("check: {e}")),
+        Err(output) => return output,
     };
-    let warning = warning_line(db.mark_problem());
+    let warning = warning_line(db.mark_problem(), true);
     match db.check() {
         Ok(()) => CliOutput::ok("OK").with_stderr(warning),
         Err(e) => CliOutput::fail(append_stderr(format!("check: {e}"), &warning)),
@@ -144,15 +158,11 @@ fn cmd_check(dir: &str) -> CliOutput {
 }
 
 fn cmd_settings(dir: &str, changes: &SettingsChanges) -> CliOutput {
-    let disk = match RealFs::new(dir) {
-        Ok(disk) => disk,
-        Err(e) => return CliOutput::fail(format!("settings: {e}")),
-    };
-    let mut db = match Database::open(&disk) {
+    let mut db = match open_for_text_command(dir, "settings") {
         Ok(db) => db,
-        Err(e) => return CliOutput::fail(format!("settings: {e}")),
+        Err(output) => return output,
     };
-    let warning = warning_line(db.mark_problem());
+    let warning = warning_line(db.mark_problem(), true);
     let current = db.superblock().settings;
     let result = if changes.changed() {
         let new_settings = changes.apply(current);
@@ -183,16 +193,27 @@ fn mark_problem_code(problem: MarkProblem) -> String {
     }
 }
 
-fn mark_problem_warning(problem: MarkProblem) -> String {
-    match problem {
-        MarkProblem::Missing => {
+fn mark_problem_warning(problem: MarkProblem, repaired: bool) -> String {
+    match (problem, repaired) {
+        (MarkProblem::Missing, true) => {
             "warning: confirmation mark was missing; a new mark was written".to_owned()
         }
-        MarkProblem::Damaged => {
+        (MarkProblem::Damaged, true) => {
             "warning: confirmation mark was damaged; the mark was rewritten".to_owned()
         }
-        MarkProblem::Unreadable(kind) => format!(
+        (MarkProblem::Unreadable(kind), true) => format!(
             "warning: confirmation mark could not be read ({kind:?}); the mark was rewritten"
+        ),
+        (MarkProblem::Missing, false) => {
+            "warning: confirmation mark was missing (open failed before repair completed)"
+                .to_owned()
+        }
+        (MarkProblem::Damaged, false) => {
+            "warning: confirmation mark was damaged (open failed before repair completed)"
+                .to_owned()
+        }
+        (MarkProblem::Unreadable(kind), false) => format!(
+            "warning: confirmation mark could not be read ({kind:?}) (open failed before repair completed)"
         ),
     }
 }
@@ -282,7 +303,7 @@ impl<'de> Visitor<'de> for StrictVisitor {
         let mut seen = HashSet::new();
         while let Some(key) = map.next_key::<String>()? {
             if !seen.insert(key.clone()) {
-                return Err(de::Error::custom(format!("Duplicate key: {key:?}")));
+                return Err(de::Error::custom(format!("{DUPLICATE_KEY_PREFIX}{key:?}")));
             }
             let StrictValue(value) = map.next_value()?;
             drop(object.insert(key, value));
@@ -291,10 +312,19 @@ impl<'de> Visitor<'de> for StrictVisitor {
     }
 }
 
+const DUPLICATE_KEY_PREFIX: &str = "Duplicate key: ";
+
 fn parse_json_strict(text: &str) -> Result<Value, String> {
     serde_json::from_str::<StrictValue>(text)
         .map(|StrictValue(value)| value)
-        .map_err(|err| format!("Bad JSON: {err}"))
+        .map_err(|err| {
+            let message = err.to_string();
+            if message.starts_with(DUPLICATE_KEY_PREFIX) {
+                message
+            } else {
+                format!("Bad JSON: {message}")
+            }
+        })
 }
 
 fn cmd_request(dir: &str, input: &RequestInput) -> CliOutput {
@@ -330,9 +360,13 @@ fn cmd_request(dir: &str, input: &RequestInput) -> CliOutput {
             );
         }
     };
-    let mut db = match Database::open(&disk) {
+    let mut db = match Database::open_with_report(&disk, Options::default()) {
         Ok(db) => db,
-        Err(e) => return CliOutput::refused(db_error_response(&e).to_string()),
+        Err((e, problem)) => {
+            return CliOutput::refused(
+                attach_mark_problem(db_error_response(&e), problem).to_string(),
+            );
+        }
     };
     let response = attach_mark_problem(handle_request(&mut db, &request), db.mark_problem());
     let warning = db
@@ -466,6 +500,9 @@ fn collect_scan_items(iterator: crashdb::tree::Scan<'_, crashdb::disk::RealFile>
     for item in iterator {
         match item {
             Ok((key, value)) => {
+                if crashdb::history::is_header_key(&key) {
+                    continue;
+                }
                 let (Ok(key_str), Ok(value_str)) =
                     (String::from_utf8(key), String::from_utf8(value))
                 else {
