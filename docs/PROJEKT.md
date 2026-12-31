@@ -259,6 +259,5 @@ They came out when assembling the decisions into one document. Approved on
 
 - When to make a checkpoint: after 4 MiB of journal
   ([decision 0017](decisions/0017-checkpoint-and-journal-lifecycle.md)).
-- React or plain JavaScript: before the player.
 
 None of these blocks the simulated disk, which is where we start.
