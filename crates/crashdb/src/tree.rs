@@ -13,6 +13,7 @@ use std::sync::Arc;
 use crate::breakage::{self, Breakage};
 use crate::cache::PageCache;
 use crate::disk::DiskFile;
+use crate::events::Events;
 use crate::format::{PAGE_BODY_SIZE, PAGE_HEADER_SIZE, PAGE_SIZE, Page, PageType};
 use crate::store::{FIRST_PAGE_ID, StoreError, page_offset, read_page, write_page};
 use node::{Entry, Node, build, cmp_prefixed, divide, read_leaf_cell_ranges, shortest_separator};
@@ -193,8 +194,14 @@ fn check_generation_values(
     Ok(())
 }
 
+pub(crate) fn page_keys(page: &Page) -> Result<Vec<Vec<u8>>, TreeError> {
+    let entries = Node::new(page).entries()?;
+    Ok(entries.into_iter().map(|(key, _value)| key).collect())
+}
+
 #[derive(Debug)]
 pub(crate) struct Tree {
+    events: Events,
     root: u64,
     pending: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
     live: Pages,
@@ -202,6 +209,7 @@ pub(crate) struct Tree {
 }
 
 struct Pager<'a, F> {
+    events: &'a Events,
     file: &'a mut F,
     cache: &'a mut PageCache,
 }
@@ -212,9 +220,13 @@ impl<F: DiskFile> Pager<'_, F> {
             return Ok(page);
         }
         let page = read_page(self.file, page_id)?;
-        let Pager { file, cache } = self;
+        let Pager {
+            file,
+            cache,
+            events,
+        } = self;
         cache
-            .put(page, false, |dirty| write_page(&mut **file, dirty))
+            .put(page, false, |dirty| write_page(&mut **file, dirty, events))
             .map_err(StoreError::from)?;
         cache.get(page_id).ok_or(StoreError::CacheAllInUse)
     }
@@ -264,25 +276,34 @@ impl<F: DiskFile> Pager<'_, F> {
     }
 
     fn put_dirty(&mut self, page: Page) -> Result<(), StoreError> {
-        let Pager { file, cache } = self;
+        let Pager {
+            file,
+            cache,
+            events,
+        } = self;
         cache
-            .put(page, true, |dirty| write_page(&mut **file, dirty))
+            .put(page, true, |dirty| write_page(&mut **file, dirty, events))
             .map_err(StoreError::from)
     }
 
     fn flush_dirty(&mut self) -> Result<(), StoreError> {
-        let Pager { file, cache } = self;
-        cache.flush_dirty(|dirty| write_page(&mut **file, dirty))
+        let Pager {
+            file,
+            cache,
+            events,
+        } = self;
+        cache.flush_dirty(|dirty| write_page(&mut **file, dirty, events))
     }
 }
 
 impl Tree {
-    pub(crate) fn new(root: u64, cache_frames: NonZeroUsize) -> Self {
+    pub(crate) fn new(root: u64, cache_frames: NonZeroUsize, events: Events) -> Self {
         Self {
+            events: events.clone(),
             root,
             pending: BTreeMap::new(),
             live: Pages::Walked(HashSet::from([root])),
-            cache: PageCache::new(cache_frames),
+            cache: PageCache::new(cache_frames, events),
         }
     }
 
@@ -291,8 +312,10 @@ impl Tree {
         generation: u64,
         page_count: u64,
         cache_frames: NonZeroUsize,
+        events: Events,
     ) -> Self {
         Self {
+            events: events.clone(),
             root,
             pending: BTreeMap::new(),
             live: Pages::Unwalked(Visited {
@@ -301,7 +324,7 @@ impl Tree {
                 places: HashMap::new(),
                 internal: HashMap::new(),
             }),
-            cache: PageCache::new(cache_frames),
+            cache: PageCache::new(cache_frames, events),
         }
     }
 
@@ -327,9 +350,17 @@ impl Tree {
             return Ok(value.clone());
         }
         let Tree {
-            root, live, cache, ..
+            events,
+            root,
+            live,
+            cache,
+            ..
         } = self;
-        let mut pager = Pager { file, cache };
+        let mut pager = Pager {
+            events,
+            file,
+            cache,
+        };
         let mut page = pager.load_root(live, *root)?;
         let mut path = vec![*root];
         loop {
@@ -394,8 +425,13 @@ impl Tree {
             pending,
             live,
             cache,
+            events,
         } = &mut *self;
-        let mut pager = Pager { file, cache };
+        let mut pager = Pager {
+            events,
+            file,
+            cache,
+        };
         let mut path: Vec<PathStep> = Vec::new();
         let mut page_id = *root;
         let mut page = pager.load_root(live, page_id)?;
@@ -470,8 +506,14 @@ impl Tree {
             pending,
             live,
             cache,
+            events,
         } = self;
-        rebuild_parts(file, cache, root, pending, live, generation, free_ids)
+        let pager = Pager {
+            events,
+            file,
+            cache,
+        };
+        rebuild_parts(pager, root, pending, live, generation, free_ids)
     }
 
     pub(crate) fn rebuild_in_range<F: DiskFile>(
@@ -492,16 +534,23 @@ impl Tree {
             pending,
             live,
             cache,
+            events,
         } = self;
         let live: &Pages = live;
         let free_ids = (FIRST_PAGE_ID..old_page_count)
             .filter(move |id| !live.contains(*id))
             .chain(old_page_count..u64::MAX);
-        rebuild_parts(file, cache, root, pending, live, generation, free_ids)
+        let pager = Pager {
+            events,
+            file,
+            cache,
+        };
+        rebuild_parts(pager, root, pending, live, generation, free_ids)
     }
 
     pub(crate) fn flush_pages<F: DiskFile>(&mut self, file: &mut F) -> Result<(), StoreError> {
         let mut pager = Pager {
+            events: &self.events,
             file,
             cache: &mut self.cache,
         };
@@ -509,8 +558,10 @@ impl Tree {
     }
 
     pub(crate) fn install(&mut self, rebuilt: Rebuilt) {
-        for page_id in &rebuilt.replaced {
-            let _old = self.cache.remove(*page_id);
+        let mut replaced: Vec<u64> = rebuilt.replaced.iter().copied().collect();
+        replaced.sort_unstable();
+        for page_id in replaced {
+            let _old = self.cache.remove(page_id);
         }
         if let Pages::Walked(ids) = &mut self.live {
             for page_id in &rebuilt.replaced {
@@ -626,9 +677,8 @@ pub(crate) struct Rebuilt {
     pub(crate) replaced: HashSet<u64>,
 }
 
-fn rebuild_parts<'a, F: DiskFile, I: Iterator<Item = u64>>(
-    file: &'a mut F,
-    cache: &'a mut PageCache,
+fn rebuild_parts<F: DiskFile, I: Iterator<Item = u64>>(
+    pager: Pager<'_, F>,
     root: &mut u64,
     pending: &mut BTreeMap<Vec<u8>, Option<Vec<u8>>>,
     live: &Pages,
@@ -641,7 +691,7 @@ fn rebuild_parts<'a, F: DiskFile, I: Iterator<Item = u64>>(
         .map(|(key, value)| (key.as_slice(), value.as_deref()))
         .collect();
     let mut rebuild = Rebuild {
-        pager: Pager { file, cache },
+        pager,
         live,
         generation,
         free_ids,
@@ -1516,10 +1566,11 @@ mod tests {
             Self {
                 file,
                 tree: Tree {
+                    events: Events::default(),
                     root,
                     pending: BTreeMap::new(),
                     live: Pages::Walked(live),
-                    cache: PageCache::new(cache_frames(frames)),
+                    cache: PageCache::new(cache_frames(frames), Events::default()),
                 },
             }
         }
@@ -1791,7 +1842,7 @@ mod tests {
 
     fn unwalked(root: u64, pages: impl IntoIterator<Item = Page>) -> Fixture {
         let mut fixture = Fixture::from_pages(root, pages);
-        fixture.tree = Tree::open(root, 1, 10, cache_frames(16));
+        fixture.tree = Tree::open(root, 1, 10, cache_frames(16), Events::default());
         fixture
     }
 
@@ -1881,7 +1932,7 @@ mod tests {
         let last = u64::try_from(MAX_DEPTH).unwrap() + 3;
         let chain = (2..last).map(|page_id| internal(page_id, &[(b"", page_id + 1)]));
         let mut fixture = Fixture::from_pages(2, chain.chain([leaf(last, &[(b"a", b"")])]));
-        fixture.tree = Tree::open(2, 1, last + 1, cache_frames(16));
+        fixture.tree = Tree::open(2, 1, last + 1, cache_frames(16), Events::default());
         assert_eq!(
             tree_err(fixture.get(b"a")),
             TreeError::CorruptPage {
