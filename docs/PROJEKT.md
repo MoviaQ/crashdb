@@ -158,6 +158,11 @@ Example: the database recovered transactions up to 56, record 57 is corrupt.
   superblock.
 - The mark did not manage to save, and at once both the confirmed transaction and
   the `Begin` records pointing to it get corrupted.
+- With group commit, all transactions of the last group name the same earlier
+  transaction in "confirmed through N". When the disk corrupts one of them before
+  the mark is saved, the database starts without a warning and drops that
+  confirmed transaction and every later one of the group, not only one
+  ([decision 0011](decisions/0011-performance-goal-and-group-commit.md)).
 
 A corrupt mark does not block startup, but the database reports it.
 
