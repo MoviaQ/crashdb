@@ -206,22 +206,22 @@ impl<F: DiskFile> Store<F> {
                 if !Head::read(&file)?.is_unfinished() {
                     return Err(StoreError::AlreadyExists);
                 }
-                file.write_at(page_offset(1)?, &[0; PAGE_SIZE])?;
                 events.emit(|| {
                     Event::new("page_clear")
                         .text("file", DATA_FILE)
                         .number("page", 1_u8)
                 });
-                file.sync()?;
+                file.write_at(page_offset(1)?, &[0; PAGE_SIZE])?;
                 events.sync(DATA_FILE);
+                file.sync()?;
                 file
             }
             Err(err) => return Err(err.into()),
         };
 
         let root = new_root();
-        file.write_at(page_offset(FIRST_PAGE_ID)?, &root.encode())?;
         report_page(&events, &root);
+        file.write_at(page_offset(FIRST_PAGE_ID)?, &root.encode())?;
         let first = first_superblock(settings, log);
         write_superblock(&mut file, &first, &events)?;
         let superblock = second_superblock(first);
@@ -360,11 +360,11 @@ impl<F: DiskFile> Store<F> {
             self.tree.discard_uncommitted();
             return Err(err);
         }
+        self.events.sync(DATA_FILE);
         if let Err(err) = self.file.sync() {
             self.tree.discard_uncommitted();
             return Err(err.into());
         }
-        self.events.sync(DATA_FILE);
         if !superblock_first {
             self.needs_reopen = true;
             if let Err(err) = write_superblock(&mut self.file, &superblock, &self.events) {
@@ -512,7 +512,6 @@ fn write_superblock(
     events: &Events,
 ) -> Result<(), StoreError> {
     let slot = superblock_slot(superblock.generation);
-    file.write_at(page_offset(slot)?, &superblock.encode())?;
     events.emit(|| {
         Event::new("superblock_write")
             .text("file", DATA_FILE)
@@ -520,8 +519,9 @@ fn write_superblock(
             .number("generation", superblock.generation)
             .number("root", superblock.root_page_id)
     });
-    file.sync()?;
+    file.write_at(page_offset(slot)?, &superblock.encode())?;
     events.sync(DATA_FILE);
+    file.sync()?;
     Ok(())
 }
 
@@ -558,8 +558,8 @@ pub(crate) fn write_page(
 ) -> Result<(), StoreError> {
     let mut bytes = [0; PAGE_SIZE];
     page.encode_into(&mut bytes);
-    file.write_at(page_offset(page.page_id)?, &bytes)?;
     report_page(events, page);
+    file.write_at(page_offset(page.page_id)?, &bytes)?;
     Ok(())
 }
 

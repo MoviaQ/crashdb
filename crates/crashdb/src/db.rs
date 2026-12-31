@@ -789,21 +789,19 @@ impl<F: DiskFile> Database<F> {
     }
 
     fn write_journal(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
-        self.journal.write_at(offset, bytes)?;
         wal::report_write(&self.events, offset, bytes.len());
-        Ok(())
+        self.journal.write_at(offset, bytes)
     }
 
     fn sync_journal(&mut self) -> io::Result<()> {
-        self.journal.sync()?;
         self.events.sync(WAL_FILE);
-        Ok(())
+        self.journal.sync()
     }
 
     fn truncate_journal(&mut self) -> io::Result<()> {
-        self.journal.set_len(0)?;
         self.events
             .emit(|| Event::new("truncate").text("file", WAL_FILE));
+        self.journal.set_len(0)?;
         self.sync_journal()
     }
 

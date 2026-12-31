@@ -357,11 +357,11 @@ pub(crate) fn rewrite(file: &mut impl DiskFile, events: &Events) -> io::Result<(
         let left = usize::try_from(len.saturating_sub(offset)).unwrap_or(usize::MAX);
         bytes.truncate(left);
         file.read_exact_at(offset, &mut bytes)?;
-        file.write_at(offset, &bytes)?;
         report_write(events, offset, bytes.len());
+        file.write_at(offset, &bytes)?;
     }
-    file.sync()?;
     events.sync(WAL_FILE);
+    file.sync()?;
     Ok(())
 }
 

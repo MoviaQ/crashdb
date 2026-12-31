@@ -1,4 +1,4 @@
-# 0021: Engine event journal
+# 0022: Engine event journal
 
 Date: 2026-12-31 · Status: accepted
 
@@ -38,7 +38,9 @@ recording is off.
      cannot report it.
 5. Events hold no clock time, journal identifier or checksum. These differ between
    runs with the same seed.
-6. A test counts writes and `fsync` calls on the simulated disk and compares them
+6. A write, truncate or `fsync` is reported before the call, so one cut by a
+   crash or an error is still in the journal.
+7. A test counts writes and `fsync` calls on the simulated disk and compares them
    with the recorded events, so a write site without an event fails.
 
 ## Cost and limits

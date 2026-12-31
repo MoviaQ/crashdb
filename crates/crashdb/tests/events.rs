@@ -117,6 +117,21 @@ fn put(goal: &str, key: &[u8], value: &[u8]) -> Transaction {
     tx
 }
 
+fn disk_events(text: &str) -> Vec<(String, &'static str)> {
+    text.lines()
+        .filter_map(|line| {
+            let call = match field(line, "event")? {
+                "journal_write" | "page_write" | "page_clear" | "superblock_write"
+                | "mark_write" => "write",
+                "sync" => "sync",
+                "truncate" => "truncate",
+                _ => return None,
+            };
+            Some((field(line, "file")?.to_owned(), call))
+        })
+        .collect()
+}
+
 #[test]
 fn every_write_and_sync_has_an_event_in_the_same_order() {
     let spy = Spy {
@@ -140,22 +155,41 @@ fn every_write_and_sync_has_an_event_in_the_same_order() {
     let db = Database::open_with(&spy, recorded(&log)).unwrap();
     db.close().unwrap();
 
-    let calls: Vec<(String, &str)> = spy.calls.lock().unwrap().clone();
-    let text = log.to_jsonl();
-    let events: Vec<(String, &str)> = text
-        .lines()
-        .filter_map(|line| {
-            let call = match field(line, "event")? {
-                "journal_write" | "page_write" | "page_clear" | "superblock_write"
-                | "mark_write" => "write",
-                "sync" => "sync",
-                "truncate" => "truncate",
-                _ => return None,
-            };
-            Some((field(line, "file")?.to_owned(), call))
-        })
-        .collect();
-    assert_eq!(events, calls);
+    let calls = spy.calls.lock().unwrap().clone();
+    assert_eq!(disk_events(&log.to_jsonl()), calls);
+}
+
+fn disk_calls_match_events(fault_at: u64, fault: Fault) -> bool {
+    let spy = Spy {
+        disk: SimDisk::new(11),
+        calls: Calls::default(),
+    };
+    let log = EventLog::new();
+    assert!(matches!(spy.disk.inject(fault_at, fault), Ok(())));
+    let outcome =
+        Database::create_with(&spy, Settings::default(), recorded(&log)).and_then(|mut db| {
+            for number in 0..12_u32 {
+                let value = vec![b'v'; 300];
+                let _tx = db.commit(&put("fill", &number.to_le_bytes(), &value))?;
+            }
+            db.close()
+        });
+    assert_eq!(
+        disk_events(&log.to_jsonl()),
+        *spy.calls.lock().unwrap_or_else(PoisonError::into_inner),
+        "fault at operation {fault_at}"
+    );
+    outcome.is_err()
+}
+
+#[test]
+fn a_call_cut_by_a_crash_or_an_error_still_has_its_event() {
+    for fault in [Fault::Crash, Fault::Error(ErrorKind::Other)] {
+        let failures = (1..150)
+            .filter(|fault_at| disk_calls_match_events(*fault_at, fault))
+            .count();
+        assert!(failures > 50, "only {failures} faults were hit");
+    }
 }
 
 #[test]

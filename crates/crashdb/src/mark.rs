@@ -60,8 +60,8 @@ impl<F: DiskFile> Mark<F> {
         for _slot in SLOT_OFFSETS {
             mark.write(confirmed_through)?;
         }
-        mark.file.sync()?;
         mark.events.sync(MARK_FILE);
+        mark.file.sync()?;
         Ok(mark)
     }
 
@@ -101,13 +101,12 @@ impl<F: DiskFile> Mark<F> {
 
     pub(crate) fn advance(&mut self, confirmed_through: u64) -> io::Result<()> {
         self.write(confirmed_through)?;
-        self.file.sync_soon()?;
         self.events.emit(|| {
             Event::new("sync")
                 .text("file", MARK_FILE)
                 .text("when", "background")
         });
-        Ok(())
+        self.file.sync_soon()
     }
 
     pub(crate) fn check_sync(&self) -> io::Result<()> {
@@ -116,20 +115,19 @@ impl<F: DiskFile> Mark<F> {
 
     pub(crate) fn secure(&mut self, confirmed_through: u64) -> io::Result<()> {
         self.write(confirmed_through)?;
-        self.file.sync()?;
         self.events.sync(MARK_FILE);
-        Ok(())
+        self.file.sync()
     }
 
     fn write(&mut self, confirmed_through: u64) -> io::Result<()> {
         let [first, second] = SLOT_OFFSETS;
         let offset = if self.next_slot == 0 { first } else { second };
-        self.file.write_at(offset, &encode(confirmed_through))?;
         self.events.emit(|| {
             Event::new("mark_write")
                 .text("file", MARK_FILE)
                 .number("confirmed_through", confirmed_through)
         });
+        self.file.write_at(offset, &encode(confirmed_through))?;
         self.next_slot ^= 1;
         Ok(())
     }
