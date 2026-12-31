@@ -745,3 +745,294 @@ and 0.35 ms in LMDB. Numbers are medians from the
 gain without a loss in the other measures; the goal is to be no slower than
 SQLite, and if that is not reachable, the report says why and Maciej decides;
 `scripts/check.sh` and `CI OK` are green.
+
+## CD-044
+
+**Tree page validation after a walk, leaf depth and bounded scan end** · 🟡 Medium · after CD-043
+
+**Why:** after a full tree walk (`check`, first checkpoint) pages loaded without a
+cache hit skip generation and layout/key-range checks; fast startup accepts leaves
+at different depths; a bounded scan loads the next leaf past `end` and can fail on
+damage outside the range ([#79](https://github.com/MoviaQ/crashdb/issues/79),
+[#80](https://github.com/MoviaQ/crashdb/issues/80),
+[#81](https://github.com/MoviaQ/crashdb/issues/81)).
+
+**Requirements:**
+- Enforce `page.generation <= superblock.generation` on every disk page read,
+  including after `Tree::walk`; check layout/limits/range for pages not yet
+  validated in that mode (issue #79).
+- Record the first leaf depth during fast startup and reject a different depth in
+  the incremental check, matching `verify_tree` (issue #80).
+- Stop `Scan::load_next_leaf` before loading a child whose lower bound is outside
+  `end`, and finish the scan when an inclusive `end` key is emitted (issue #81).
+- Add the regression tests described in the issues; keep the guarantees of
+  [PROJEKT.md](PROJEKT.md) and the on-disk format unchanged.
+
+**Acceptance:** each issue's reproduction test fails before and passes after the
+fix; `scripts/check.sh` and `CI OK` are green.
+
+## CD-045
+
+**Store superblock validation and interrupted-creation detection** · 🟡 Medium · after CD-042
+
+**Why:** `Store::open_unwalked` accepts a superblock whose root/page count is
+invalid, so `Database::open` and `commit` succeed before a read fails; detection of
+interrupted creation accepts foreign bytes in the setting/reserved area and lets
+`create` overwrite a non-creation file
+([#82](https://github.com/MoviaQ/crashdb/issues/82),
+[#83](https://github.com/MoviaQ/crashdb/issues/83)).
+
+**Requirements:**
+- Validate `page_count >= NEW_PAGE_COUNT` and
+  `(FIRST_PAGE_ID..page_count).contains(&root_page_id)` in `Store::open_unwalked`,
+  with `Database::open_with` regression tests (issue #82).
+- Restrict `Head::is_unfinished` to the exact variable superblock fields, require
+  valid `require_goal`/zero reserved bytes and expected fixed headers, and test that
+  `Store::create` refuses such files (issue #83).
+- Keep decision 0014 and the on-disk format unchanged.
+
+**Acceptance:** tests reproduce both issues before and pass after the fixes;
+`scripts/check.sh` and `CI OK` are green.
+
+## CD-046
+
+**WAL replay invariants and LSN exhaustion** · 🟢 Easy · after CD-043
+
+**Why:** replay accepts checksum-valid transactions with reserved `_history/` keys,
+duplicate keys or a missing required goal that `commit` forbids; `LsnExhausted`
+reports the next record's LSN instead of the exhausted previous one
+([#84](https://github.com/MoviaQ/crashdb/issues/84)).
+
+**Requirements:**
+- Validate replayed transactions with the same invariants as `Transaction::validate`
+  and return `InconsistentJournal` with the record LSN (issue #84).
+- Store the exhausted previous LSN in `LsnExhausted` (or make field/message
+  consistent) and add a test where the next LSN differs from `u64::MAX`.
+- Do not change the journal format.
+
+**Acceptance:** reproduction tests fail before and pass after the fix;
+`scripts/check.sh` and `CI OK` are green.
+
+## CD-047
+
+**Mark sync failures stop checkpoints and are not missed by `request`** · 🟡 Medium · after CD-043
+
+**Why:** `Flusher::request` can miss a background mark-sync error racing with a
+commit; `checkpoint()`/`close()` start a store checkpoint before discovering a
+failed mark sync; mark repair writes and fsyncs the mark twice
+([#85](https://github.com/MoviaQ/crashdb/issues/85)).
+
+**Requirements:**
+- Take `syncing` in `Flusher::request` around the failure check/send and add a
+  concurrent failing-sync test (issue #85).
+- Check `mark.check_sync()` before `store.checkpoint_with_settings` in
+  `try_checkpoint`, stop writes on failure, and cover it with a `SimDisk` test.
+- Remove the extra `mark.secure` after the open checkpoint on mark repair.
+- Keep decision 0018 guarantees.
+
+**Acceptance:** new tests fail before and pass after the fixes; `scripts/check.sh`
+and `CI OK` are green.
+
+## CD-048
+
+**Bounded memory when `set_settings` purges history** · 🟡 Medium · after CD-031
+
+**Why:** lowering `history_len` collects every entry outside the new window into
+one `Vec` before deleting it, which can exhaust memory on a large valid database
+([#86](https://github.com/MoviaQ/crashdb/issues/86)).
+
+**Requirements:**
+- Stream or chunk the purge with bounded memory while preserving atomic behavior
+  and restore on store-checkpoint failure; document the chosen trade-off (issue
+  #86).
+- Add a test that exercises multiple chunks/large window and failure rollback.
+- No on-disk format change; keep decision 0019 and the history guarantees.
+
+**Acceptance:** test covers bounded purge and failure rollback; `scripts/check.sh`
+and `CI OK` are green.
+
+## CD-049
+
+**CLI request validation before opening and input size cap** · 🟡 Medium · after CD-040
+
+**Why:** an invalid request opens/repairs the database before structural validation
+(writing to disk despite decision 0012's "nothing was written" rule), and stdin or
+`--file` input is read without any size limit
+([#87](https://github.com/MoviaQ/crashdb/issues/87),
+[#88](https://github.com/MoviaQ/crashdb/issues/88)).
+
+**Requirements:**
+- Validate request structure in a pure function after JSON parsing and before
+  `RealFs::new`/`Database::open`; keep database-dependent checks later (issue #87).
+- Return `invalid_request` for malformed structure even when the directory is
+  missing, without blocking on stdin first.
+- Cap request input from stdin/file and return `invalid_request` when exceeded
+  (issue #88); add tests for both.
+- Update decision 0012 only if the size limit needs a documented value.
+
+**Acceptance:** reproduction tests fail before and pass after; `scripts/check.sh`
+and `CI OK` are green.
+
+## CD-050
+
+**CLI flag errors and `--version` placement** · 🟢 Easy · after CD-040
+
+**Why:** a known flag without a positional argument is reported as an unknown
+argument, and `--version`/`-V` is only recognized as the first argument despite the
+usage text promising flags anywhere ([#89](https://github.com/MoviaQ/crashdb/issues/89)).
+
+**Requirements:**
+- Report the actual missing operand/unknown option instead of calling a known flag
+  unknown (issue #89).
+- Make `--version`/`-V` handling consistent with `--help` (document precedence) or
+  state the sole-argument rule in usage; add parser tests.
+
+**Acceptance:** new parser tests pass and usage matches behavior; `scripts/check.sh`
+and `CI OK` are green.
+
+## CD-051
+
+**CI macOS filter, temp cleanup and Python requirement** · 🟢 Easy · after CD-043
+
+**Why:** the macOS CI filter skips `checksum.rs`, benchmark platform files and check
+scripts; `check-disk-gate.sh` leaks `$files.unsorted`; `check_repo.py` requires
+Python 3.11+ while docs only say `python3`
+([#90](https://github.com/MoviaQ/crashdb/issues/90),
+[#91](https://github.com/MoviaQ/crashdb/issues/91)).
+
+**Requirements:**
+- Include platform-sensitive checksum/benchmark/script paths in the macOS filter
+  and add the CD-016 note: at least one default-feature test/clippy step in
+  `scripts/check.sh` (issue #90 and CD-016 card).
+- Clean both temp files in `check-disk-gate.sh` and test the failure path (issue #91).
+- Add a Python version check with a clear message plus docs, or a `tomllib`
+  fallback; test it.
+- Extend the filter/script tests.
+
+**Acceptance:** filter table and script tests pass; `scripts/check.sh` and `CI OK`
+are green.
+
+## CD-052
+
+**README status, decision 0007 and KANBAN duplicate sections** · 🟢 Easy · after CD-043
+
+**Why:** README still calls CD-018 next work; decision 0007 contradicts decision
+0019/PROJEKT on goal-less history; KANBAN has duplicate `Przegląd`/`Gotowe`
+sections that `check_repo.py` does not detect
+([#92](https://github.com/MoviaQ/crashdb/issues/92),
+[#93](https://github.com/MoviaQ/crashdb/issues/93)).
+
+**Requirements:**
+- Refresh README status/merged list or mark it as pending CD-023 (issue #92).
+- Reword decision 0007 (with Maciej's approval if it changes the decision) to match
+  0019/PROJEKT; merge duplicate KANBAN sections and extend
+  `scripts/check_repo.py` to reject duplicate status headings/order with a negative
+  test (issue #93).
+
+**Acceptance:** `python3 scripts/check_repo.py` reports 0 errors and new tests
+reject duplicate headings; `scripts/check.sh` and `CI OK` are green.
+
+## CD-053
+
+**Benchmark fairness, metadata and cleanup** · 🟡 Medium · after CD-018
+
+**Why:** benchmark timers include harness allocations, thread-count rows reuse one
+growing database, LMDB map size is omitted from settings, the report filter hides
+sync rows it describes, Linux CPU model is missing and failed runs leave data behind
+([#94](https://github.com/MoviaQ/crashdb/issues/94),
+[#95](https://github.com/MoviaQ/crashdb/issues/95)).
+
+**Requirements:**
+- Precompute keys/values outside timed regions and measure only engine work (issue
+  #94); add a rerun/compare note.
+- Use a fresh/reset database per thread-count run or normalize and document state
+  (issue #94).
+- Include `map_size` in LMDB settings, match sync rows with `contains("sync")`,
+  detect Linux CPU model, and clean up `bench-data` on all exit paths (issue #95).
+- Update tests and `docs/benchmarks` guidance; no guarantee/format change.
+
+**Acceptance:** tests cover settings/report/cleanup; benchmark report states changed
+numbers if re-measured; `scripts/check.sh` and `CI OK` are green.
+
+## CD-054
+
+**Test assertions, corruption checks and mutation exclusions** · 🟡 Medium · after CD-036
+
+**Why:** failure/corruption tests accept errors or half-states as success, batch
+scan and `decode_ref` lack damaged-leaf tests, helpers silently truncate scans, kill
+tests do not assert the write phase, and `mutants.toml` hides all `sync_file`
+mutants ([#96](https://github.com/MoviaQ/crashdb/issues/96),
+[#97](https://github.com/MoviaQ/crashdb/issues/97),
+[#98](https://github.com/MoviaQ/crashdb/issues/98),
+[#99](https://github.com/MoviaQ/crashdb/issues/99)).
+
+**Requirements:**
+- Tighten `mark.rs` crash tests and `db.rs`/`history.rs` in-flight model with
+  outcome-aware expectations (issue #96).
+- Add `decode_ref` malformed tests, corrupt batch-scan leaf tests, and scan/history
+  checks on damaged databases (issue #97).
+- Remove or fail on scan truncation caps; assert `write_phase_kills > 0` and proper
+  kill classification in kill tests (issue #98).
+- Narrow/document the `sync_file` mutation exclusion; take the remaining CD-016
+  notes (line-number `omit_checksum` exclusions if still present) (issue #99).
+- Each tightened test must fail when the target behavior is deliberately broken.
+
+**Acceptance:** new tests reject broken implementations; `scripts/check.sh`,
+`coverage` and `mutants` pass; `CI OK` is green.
+
+## CD-055
+
+**Faster commit/replay encoding without extra copies** · 🟡 Medium · after CD-019
+
+**Why:** journal encoding and `apply_committed` allocate and copy excessively:
+measured 21–32 → 4–13 allocations per commit and ~35–60% CPU less in the commit
+CPU path; recovery allocates 247k → 107k times on a ~3.1 MB journal
+([#100](https://github.com/MoviaQ/crashdb/issues/100)).
+
+**Requirements:**
+- Add incremental/parts CRC32C and borrowed `Record::encode_into`; build journal
+  bytes directly from borrowed transaction fields with exact capacity (issue #100).
+- Add owned tree/store insert/delete paths used by `apply_committed` and replay,
+  preserving validate-before-mutation atomicity; use `next_entry()` for history key
+  collection; avoid the per-commit `HashSet` allocation and optionally the extra
+  clean-journal read.
+- Coordinate with CD-019/PR #77 (same commit code). Byte-for-byte journal tests,
+  crash scenarios and no format/guarantee change.
+
+**Acceptance:** before/after measurement on the same machine shows the allocation
+and CPU gain; `scripts/check.sh` and `CI OK` are green.
+
+## CD-056
+
+**History keys without `format!`** · 🟢 Easy · after CD-019
+
+**Why:** every history key is built with `format!` on commit and replay, costing
+25–34% in the in-memory commit/recovery measurements
+([#101](https://github.com/MoviaQ/crashdb/issues/101)).
+
+**Requirements:**
+- Build fixed-width decimal keys in a stack buffer/reserved `Vec` with identical
+  bytes and zero padding (issue #101).
+- Add tests for edge values and random values; keep ordering and format.
+
+**Acceptance:** tests compare exact bytes; before/after measurement confirms the
+gain; `scripts/check.sh` and `CI OK` are green.
+
+## CD-057
+
+**Faster point reads: O(1) cache eviction and allocation-free get** · 🟡 Medium · after CD-042
+
+**Why:** cache eviction scans all 1024 frames on every miss (prototype ~25–30%
+faster reads) and `Tree::get` allocates a path `Vec` plus a concatenated key on
+every call ([#102](https://github.com/MoviaQ/crashdb/issues/102)).
+
+**Requirements:**
+- Replace linear victim scan with intrusive LRU list preserving pin protection,
+  dirty-write-before-eviction and failed-write behavior; add pinned-head test (issue
+  #102).
+- Avoid per-get path allocation and full-key concatenation (reuse buffer or stack
+  array; compare prefixed key directly), preserving cycle and malformed-page errors.
+- Keep cache policy internal; no format/guarantee change.
+
+**Acceptance:** cache/point-read tests pass, benchmark shows the gain without loss
+elsewhere; `scripts/check.sh` and `CI OK` are green.
