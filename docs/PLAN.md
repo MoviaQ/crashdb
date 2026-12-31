@@ -19,7 +19,7 @@ testing.
   compiler works like an extra reviewer of code written by AI.
 - **Visualizer: a static player of recorded events** ([decision 0003](decisions/0003-event-player-instead-of-live-visualizer.md)) —
   B+ tree, pages, cache, WAL and a recovery timeline; GitHub Pages. React +
-  TypeScript or plain JavaScript: to be decided.
+  TypeScript ([decision 0021](decisions/0021-player-in-react.md)).
 - **Communication: an event journal file** — the engine writes events, the page
   replays them. No server; a live version is possible later.
 - **CI: GitHub Actions** — unit tests, property tests and crash tests.
