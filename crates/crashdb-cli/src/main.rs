@@ -3,7 +3,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
-use crashdb::db::{Condition, Database, DbError, Transaction};
+use crashdb::db::{Condition, Database, DbError, Options, Transaction};
 use crashdb::disk::RealFs;
 use crashdb::format::Settings;
 use crashdb::history::{HistoryAnswer, HistoryError};
@@ -58,7 +58,7 @@ fn finish(output: &CliOutput) -> ExitCode {
 fn complete_output(result: io::Result<()>, success: bool) -> (u8, Option<String>) {
     match result {
         Ok(()) => (u8::from(!success), None),
-        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => (0, None),
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => (u8::from(!success), None),
         Err(err) => (1, Some(format!("failed to write output: {err}"))),
     }
 }
@@ -132,9 +132,11 @@ fn cmd_check(dir: &str) -> CliOutput {
         Ok(disk) => disk,
         Err(e) => return CliOutput::fail(format!("check: {e}")),
     };
-    let mut db = match Database::open(&disk) {
+    let mut db = match Database::open_with_report(&disk, Options::default()) {
         Ok(db) => db,
-        Err(e) => return CliOutput::fail(format!("check: {e}")),
+        Err((e, problem)) => {
+            return CliOutput::fail(append_stderr(format!("check: {e}"), &warning_line(problem)));
+        }
     };
     let warning = warning_line(db.mark_problem());
     match db.check() {
@@ -148,9 +150,14 @@ fn cmd_settings(dir: &str, changes: &SettingsChanges) -> CliOutput {
         Ok(disk) => disk,
         Err(e) => return CliOutput::fail(format!("settings: {e}")),
     };
-    let mut db = match Database::open(&disk) {
+    let mut db = match Database::open_with_report(&disk, Options::default()) {
         Ok(db) => db,
-        Err(e) => return CliOutput::fail(format!("settings: {e}")),
+        Err((e, problem)) => {
+            return CliOutput::fail(append_stderr(
+                format!("settings: {e}"),
+                &warning_line(problem),
+            ));
+        }
     };
     let warning = warning_line(db.mark_problem());
     let current = db.superblock().settings;
@@ -282,7 +289,7 @@ impl<'de> Visitor<'de> for StrictVisitor {
         let mut seen = HashSet::new();
         while let Some(key) = map.next_key::<String>()? {
             if !seen.insert(key.clone()) {
-                return Err(de::Error::custom(format!("Duplicate key: {key:?}")));
+                return Err(de::Error::custom(format!("{DUPLICATE_KEY_PREFIX}{key:?}")));
             }
             let StrictValue(value) = map.next_value()?;
             drop(object.insert(key, value));
@@ -291,10 +298,19 @@ impl<'de> Visitor<'de> for StrictVisitor {
     }
 }
 
+const DUPLICATE_KEY_PREFIX: &str = "Duplicate key: ";
+
 fn parse_json_strict(text: &str) -> Result<Value, String> {
     serde_json::from_str::<StrictValue>(text)
         .map(|StrictValue(value)| value)
-        .map_err(|err| format!("Bad JSON: {err}"))
+        .map_err(|err| {
+            let message = err.to_string();
+            if message.starts_with(DUPLICATE_KEY_PREFIX) {
+                message
+            } else {
+                format!("Bad JSON: {message}")
+            }
+        })
 }
 
 fn cmd_request(dir: &str, input: &RequestInput) -> CliOutput {
@@ -330,9 +346,13 @@ fn cmd_request(dir: &str, input: &RequestInput) -> CliOutput {
             );
         }
     };
-    let mut db = match Database::open(&disk) {
+    let mut db = match Database::open_with_report(&disk, Options::default()) {
         Ok(db) => db,
-        Err(e) => return CliOutput::refused(db_error_response(&e).to_string()),
+        Err((e, problem)) => {
+            return CliOutput::refused(
+                attach_mark_problem(db_error_response(&e), problem).to_string(),
+            );
+        }
     };
     let response = attach_mark_problem(handle_request(&mut db, &request), db.mark_problem());
     let warning = db
@@ -466,6 +486,9 @@ fn collect_scan_items(iterator: crashdb::tree::Scan<'_, crashdb::disk::RealFile>
     for item in iterator {
         match item {
             Ok((key, value)) => {
+                if crashdb::history::is_header_key(&key) {
+                    continue;
+                }
                 let (Ok(key_str), Ok(value_str)) =
                     (String::from_utf8(key), String::from_utf8(value))
                 else {

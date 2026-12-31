@@ -980,6 +980,35 @@ fn a_commit_after_a_failed_settings_change_survives_a_power_loss() {
 }
 
 #[test]
+fn open_with_report_preserves_mark_problem_when_open_fails() {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    let _tx = db.commit(&put("a", "1")).unwrap();
+    db.close().unwrap();
+
+    let mut file = disk.open(DATA_FILE).unwrap();
+    let mut buf = [0_u8; 4096];
+    let last_page = (file.len().unwrap() / 4096) - 1;
+    file.read_exact_at(last_page * 4096, &mut buf).unwrap();
+    buf[100] ^= 1;
+    file.write_at(last_page * 4096, &buf).unwrap();
+    file.sync().unwrap();
+    drop(file);
+
+    let mut mark = disk.open(crashdb::mark::MARK_FILE).unwrap();
+    mark.write_at(0, &[0_u8; 20]).unwrap();
+    mark.sync().unwrap();
+    drop(mark);
+
+    let (err, problem) = Database::open_with_report(&disk, Options::default()).unwrap_err();
+    assert!(
+        matches!(err, DbError::Store(StoreError::DamagedPage { .. })),
+        "{err:?}"
+    );
+    assert_eq!(problem, Some(crashdb::mark::MarkProblem::Damaged));
+}
+
+#[test]
 fn point_reads_of_data_larger_than_the_cache_find_present_and_missing_keys() {
     let disk = SimDisk::new(1);
     let mut db = Database::create_with(&disk, Settings::default(), SMALL).unwrap();

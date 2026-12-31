@@ -549,7 +549,11 @@ fn duplicate_and_escaped_keys_are_handled_by_json_rules() {
     ] {
         let value = err_json(&dir, request, "invalid_request");
         let message = value["message"].as_str().unwrap();
-        assert!(message.contains("Duplicate key"), "{request}: {message}");
+        assert!(
+            message.starts_with("Duplicate key:"),
+            "{request}: {message}"
+        );
+        assert!(!message.contains("Bad JSON"), "{request}: {message}");
     }
     let value = err_json(
         &dir,
@@ -1298,4 +1302,127 @@ fn file_flag_and_double_dash_reach_command_named_directory() {
         json!({"ok": true, "value": "1"})
     );
     cleanup(&parent);
+}
+
+#[test]
+fn scan_hides_history_headers_without_counting_them_as_skipped() {
+    let dir = create_cli_db("scan-hides-headers");
+    for i in 1..=20 {
+        drop(write_tx(
+            &dir,
+            &format!("goal {i}"),
+            &format!("k{i:02}"),
+            "v",
+        ));
+    }
+    let response = ok_json(&dir, r#"{"scan": {}}"#);
+    assert_eq!(response["skipped"], json!(0));
+    let items = response["items"].as_array().unwrap();
+    for item in items {
+        let key = item["key"].as_str().unwrap();
+        assert!(!key.ends_with("/0000"), "leaked history header: {key}");
+    }
+    assert_eq!(items.len(), 40);
+    cleanup(&dir);
+}
+
+#[test]
+fn broken_stdout_pipe_on_refusal_exits_one_quietly() {
+    let dir = create_cli_db("broken-pipe-refusal");
+    let unknown = "u".repeat(200_000);
+    let request = json!({unknown: 1}).to_string();
+    let mut child = cli()
+        .arg(&dir)
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let mut stdin = child.stdin.take().unwrap();
+    drop(stdin.write_all(request.as_bytes()));
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{:?}", output.status.code());
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    cleanup(&dir);
+}
+
+#[test]
+fn missing_mark_is_reported_when_open_checkpoint_fails() {
+    let dir = create_cli_db("mark-missing-open-fail");
+    drop(write_tx(&dir, "first", "a", "1"));
+
+    let data = dir.join("data.db");
+    let mut bytes = std::fs::read(&data).unwrap();
+    for page in bytes.chunks_mut(4096).skip(2) {
+        page[100] ^= 1;
+    }
+    std::fs::write(&data, bytes).unwrap();
+
+    std::fs::remove_file(dir.join(MARK_FILE)).unwrap();
+    let output = cli().arg(&dir).arg("check").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, Vec::<u8>::new());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("check: "), "{stderr}");
+    assert!(
+        stderr.contains("warning: confirmation mark was missing"),
+        "{stderr}"
+    );
+
+    std::fs::remove_file(dir.join(MARK_FILE)).unwrap();
+    let output = cli().arg(&dir).arg("settings").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, Vec::<u8>::new());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("settings: "), "{stderr}");
+    assert!(
+        stderr.contains("warning: confirmation mark was missing"),
+        "{stderr}"
+    );
+
+    std::fs::remove_file(dir.join(MARK_FILE)).unwrap();
+    let output = cli().arg(&dir).arg(r#"{"get": "a"}"#).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    let value = parse_stdout_json(&output);
+    assert_eq!(value["ok"], json!(false));
+    assert_eq!(value["error"], json!("storage_error"));
+    assert_eq!(value["mark_problem"], json!("missing"));
+    cleanup(&dir);
+}
+
+#[test]
+fn history_returns_not_text_for_invalid_utf8_goal() {
+    let dir = create_cli_db("history-not-text");
+    let marker = b"goal-marker-for-utf8";
+    drop(write_tx(&dir, "goal-marker-for-utf8", "k", "v"));
+
+    let data = dir.join("data.db");
+    let mut bytes = std::fs::read(&data).unwrap();
+    let mut patched = false;
+    for page in bytes.chunks_mut(4096).skip(2) {
+        if let Some(pos) = page.windows(marker.len()).position(|w| w == marker) {
+            page[pos] = 0xff;
+            let crc = crashdb::checksum::crc32c(&page[..4092]);
+            page[4092..4096].copy_from_slice(&crc.to_le_bytes());
+            patched = true;
+            break;
+        }
+    }
+    assert!(patched, "did not find goal marker in data.db");
+    std::fs::write(&data, bytes).unwrap();
+
+    let error = err_json(&dir, r#"{"history": "k"}"#, "not_text");
+    assert_eq!(
+        error,
+        json!({
+            "ok": false,
+            "error": "not_text",
+            "message": "Stored history goal is not valid UTF-8"
+        })
+    );
+    cleanup(&dir);
 }

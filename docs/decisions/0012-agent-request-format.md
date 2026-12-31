@@ -116,7 +116,9 @@ library itself accepts any bytes. Binary data in JSON comes later (for example a
   The `check` and `settings` text commands print a warning line instead.
 - `crashdb-cli` exit status: `0` only when the response has `"ok": true` or a
   text command succeeds; `1` for every `"ok": false`, usage error or failed text
-  command. A closed stdout pipe exits `0` without a message.
+  command. On a closed stdout pipe, a successful response or command exits `0`
+  without a message, and a refusal or failed command exits `1` without a message
+  (clarified in CD-040, approved by Maciej, 2026-12-31).
 - A write request with an empty `changes` array is `invalid_request`.
   `if_absent` may only be `true`; `false` or a non-boolean value is
   `invalid_request`.

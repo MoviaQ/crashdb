@@ -460,53 +460,75 @@ impl<F: DiskFile> Database<F> {
     }
 
     pub fn open_with<D: Disk<File = F>>(disk: &D, options: Options) -> Result<Self, DbError> {
-        let store = Store::open_unwalked(disk, options.cache_frames)?;
+        Self::open_with_report(disk, options).map_err(|(err, _problem)| err)
+    }
+
+    pub fn open_with_report<D: Disk<File = F>>(
+        disk: &D,
+        options: Options,
+    ) -> Result<Self, (DbError, Option<MarkProblem>)> {
+        let store =
+            Store::open_unwalked(disk, options.cache_frames).map_err(|e| (e.into(), None))?;
         let superblock = *store.superblock();
         let journal = match disk.open(WAL_FILE) {
             Ok(journal) => journal,
             Err(err) if err.kind() == ErrorKind::NotFound && superblock.generation == 2 => {
-                disk.create(WAL_FILE)?
+                disk.create(WAL_FILE).map_err(|e| (e.into(), None))?
             }
-            Err(err) if err.kind() == ErrorKind::NotFound => return Err(DbError::MissingJournal),
-            Err(err) => return Err(err.into()),
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                return Err((DbError::MissingJournal, None));
+            }
+            Err(err) => return Err((err.into(), None)),
         };
-        let loaded = Mark::load(disk)?;
+        let loaded = Mark::load(disk).map_err(|e| (e.into(), None))?;
+        let problem = loaded.problem;
         let mut recovery = Recovery {
             store,
             last_tx: superblock.checkpoint_tx_id,
             last_lsn: superblock.checkpoint_lsn,
             confirmed: loaded.confirmed_through,
         };
-        let ends_cleanly = recovery.replay(&journal, &superblock.wal_id)?;
+        let ends_cleanly = recovery
+            .replay(&journal, &superblock.wal_id)
+            .map_err(|e| (e, problem))?;
         if recovery.confirmed > recovery.last_tx {
-            return Err(DbError::ConfirmedDataLost {
-                recovered: recovery.last_tx,
-                confirmed: recovery.confirmed,
-            });
+            return Err((
+                DbError::ConfirmedDataLost {
+                    recovered: recovery.last_tx,
+                    confirmed: recovery.confirmed,
+                },
+                problem,
+            ));
         }
         let mark = match loaded.mark {
             Some(mark) => mark,
-            None => Mark::create(disk, superblock.checkpoint_tx_id)?,
+            None => {
+                Mark::create(disk, superblock.checkpoint_tx_id).map_err(|e| (e.into(), problem))?
+            }
         };
         let mut db = Self {
             store: recovery.store,
-            journal_len: journal.len()?,
+            journal_len: journal.len().map_err(|e| (e.into(), problem))?,
             journal,
             mark,
-            mark_problem: loaded.problem,
+            mark_problem: problem,
             checkpoint_bytes: options.checkpoint_bytes,
             last_tx: recovery.last_tx,
             last_lsn: recovery.last_lsn,
             read_only: false,
         };
         if db.mark_problem.is_some() {
-            db.checkpoint()?;
-            db.mark.secure(db.last_tx)?;
+            db.checkpoint().map_err(|e| (e, problem))?;
+            db.mark
+                .secure(db.last_tx)
+                .map_err(|e| (e.into(), problem))?;
         } else if !ends_cleanly {
-            db.checkpoint()?;
+            db.checkpoint().map_err(|e| (e, problem))?;
         } else if db.journal_len > 0 {
-            wal::rewrite(&mut db.journal)?;
-            db.mark.advance(db.last_tx)?;
+            wal::rewrite(&mut db.journal).map_err(|e| (e.into(), problem))?;
+            db.mark
+                .advance(db.last_tx)
+                .map_err(|e| (e.into(), problem))?;
         }
         Ok(db)
     }

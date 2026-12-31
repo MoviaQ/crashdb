@@ -35,6 +35,15 @@ fn formats_iso8601_leap_day() {
 }
 
 #[test]
+fn formats_iso8601_century_boundaries() {
+    assert_eq!(format_iso8601(4_107_456_000), "2100-02-28T00:00:00Z");
+    assert_eq!(format_iso8601(4_107_542_400), "2100-03-01T00:00:00Z");
+    assert_eq!(format_iso8601(7_263_216_000), "2200-03-01T00:00:00Z");
+    assert_eq!(format_iso8601(10_418_889_600), "2300-03-01T00:00:00Z");
+    assert_eq!(format_iso8601(13_574_563_200), "2400-02-29T00:00:00Z");
+}
+
+#[test]
 fn formats_iso8601_extreme_value_without_loop() {
     assert_eq!(format_iso8601(u64::MAX), "584554051223-11-09T07:00:15Z");
 }
@@ -49,13 +58,29 @@ fn parses_json_without_duplicate_keys() {
 
 #[test]
 fn rejects_duplicate_keys_at_every_level() {
-    let top = parse_json_strict(r#"{"get":"a","get":"b"}"#).unwrap_err();
-    assert!(top.contains("Duplicate key"), "{top}");
-    let nested =
-        parse_json_strict(r#"{"changes":[{"put":"k","value":"v","value":"w"}]}"#).unwrap_err();
-    assert!(nested.contains("Duplicate key"), "{nested}");
-    let escaped = parse_json_strict(r#"{"get":"a","\u0067et":"b"}"#).unwrap_err();
-    assert!(escaped.contains("Duplicate key"), "{escaped}");
+    for input in [
+        r#"{"get":"a","get":"b"}"#,
+        r#"{"changes":[{"put":"k","value":"v","value":"w"}]}"#,
+        r#"{"get":"a","\u0067et":"b"}"#,
+    ] {
+        let error = parse_json_strict(input).unwrap_err();
+        assert!(error.starts_with("Duplicate key:"), "{input}: {error}");
+    }
+}
+
+#[test]
+fn strict_visitor_describes_expected_json() {
+    struct CaptureDisplay;
+    impl std::fmt::Display for CaptureDisplay {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            serde::de::Visitor::expecting(&super::StrictVisitor, f)
+        }
+    }
+    let rendered = format!("{CaptureDisplay}");
+    assert!(
+        rendered.contains("without duplicate object keys"),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -303,8 +328,12 @@ fn maps_stdout_write_results_to_exit_codes() {
     assert_eq!(complete_output(Ok(()), true), (0, None));
     assert_eq!(complete_output(Ok(()), false), (1, None));
     assert_eq!(
-        complete_output(Err(io::Error::from(io::ErrorKind::BrokenPipe)), false),
+        complete_output(Err(io::Error::from(io::ErrorKind::BrokenPipe)), true),
         (0, None)
+    );
+    assert_eq!(
+        complete_output(Err(io::Error::from(io::ErrorKind::BrokenPipe)), false),
+        (1, None)
     );
     let (code, message) = complete_output(Err(io::Error::other("disk full")), true);
     assert_eq!(code, 1);
