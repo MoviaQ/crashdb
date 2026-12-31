@@ -44,22 +44,27 @@ fn finish(output: &CliOutput) -> ExitCode {
     } else {
         write_stdout(&output.stdout)
     };
-    let (code, error) = complete_output(stdout_result, output.success);
-    if let Some(error) = error {
-        write_stderr(&error);
-        return ExitCode::from(code);
-    }
-    if !output.stderr.is_empty() {
-        write_stderr(&output.stderr);
+    let (code, stderr) = complete_output(stdout_result, output.success, &output.stderr);
+    if let Some(text) = stderr {
+        write_stderr(&text);
     }
     ExitCode::from(code)
 }
 
-fn complete_output(result: io::Result<()>, success: bool) -> (u8, Option<String>) {
+fn complete_output(result: io::Result<()>, success: bool, stderr: &str) -> (u8, Option<String>) {
     match result {
-        Ok(()) => (u8::from(!success), None),
+        Ok(()) => (
+            u8::from(!success),
+            (!stderr.is_empty()).then(|| stderr.to_owned()),
+        ),
         Err(err) if err.kind() == io::ErrorKind::BrokenPipe => (u8::from(!success), None),
-        Err(err) => (1, Some(format!("failed to write output: {err}"))),
+        Err(err) => (
+            1,
+            Some(append_stderr(
+                format!("failed to write output: {err}"),
+                stderr,
+            )),
+        ),
     }
 }
 
@@ -113,8 +118,21 @@ fn cmd_create(dir: &str, changes: &SettingsChanges) -> CliOutput {
     }
 }
 
-fn warning_line(problem: Option<MarkProblem>) -> String {
-    problem.map_or_default(mark_problem_warning)
+fn warning_line(problem: Option<MarkProblem>, repaired: bool) -> String {
+    problem.map_or_default(|problem| mark_problem_warning(problem, repaired))
+}
+
+fn open_for_text_command(
+    dir: &str,
+    command: &str,
+) -> Result<Database<crashdb::disk::RealFile>, CliOutput> {
+    let disk = RealFs::new(dir).map_err(|e| CliOutput::fail(format!("{command}: {e}")))?;
+    Database::open_with_report(&disk, Options::default()).map_err(|(e, problem)| {
+        CliOutput::fail(append_stderr(
+            format!("{command}: {e}"),
+            &warning_line(problem, false),
+        ))
+    })
 }
 
 fn append_stderr(first: String, second: &str) -> String {
@@ -128,17 +146,11 @@ fn append_stderr(first: String, second: &str) -> String {
 }
 
 fn cmd_check(dir: &str) -> CliOutput {
-    let disk = match RealFs::new(dir) {
-        Ok(disk) => disk,
-        Err(e) => return CliOutput::fail(format!("check: {e}")),
-    };
-    let mut db = match Database::open_with_report(&disk, Options::default()) {
+    let mut db = match open_for_text_command(dir, "check") {
         Ok(db) => db,
-        Err((e, problem)) => {
-            return CliOutput::fail(append_stderr(format!("check: {e}"), &warning_line(problem)));
-        }
+        Err(output) => return output,
     };
-    let warning = warning_line(db.mark_problem());
+    let warning = warning_line(db.mark_problem(), true);
     match db.check() {
         Ok(()) => CliOutput::ok("OK").with_stderr(warning),
         Err(e) => CliOutput::fail(append_stderr(format!("check: {e}"), &warning)),
@@ -146,20 +158,11 @@ fn cmd_check(dir: &str) -> CliOutput {
 }
 
 fn cmd_settings(dir: &str, changes: &SettingsChanges) -> CliOutput {
-    let disk = match RealFs::new(dir) {
-        Ok(disk) => disk,
-        Err(e) => return CliOutput::fail(format!("settings: {e}")),
-    };
-    let mut db = match Database::open_with_report(&disk, Options::default()) {
+    let mut db = match open_for_text_command(dir, "settings") {
         Ok(db) => db,
-        Err((e, problem)) => {
-            return CliOutput::fail(append_stderr(
-                format!("settings: {e}"),
-                &warning_line(problem),
-            ));
-        }
+        Err(output) => return output,
     };
-    let warning = warning_line(db.mark_problem());
+    let warning = warning_line(db.mark_problem(), true);
     let current = db.superblock().settings;
     let result = if changes.changed() {
         let new_settings = changes.apply(current);
@@ -190,16 +193,27 @@ fn mark_problem_code(problem: MarkProblem) -> String {
     }
 }
 
-fn mark_problem_warning(problem: MarkProblem) -> String {
-    match problem {
-        MarkProblem::Missing => {
+fn mark_problem_warning(problem: MarkProblem, repaired: bool) -> String {
+    match (problem, repaired) {
+        (MarkProblem::Missing, true) => {
             "warning: confirmation mark was missing; a new mark was written".to_owned()
         }
-        MarkProblem::Damaged => {
+        (MarkProblem::Damaged, true) => {
             "warning: confirmation mark was damaged; the mark was rewritten".to_owned()
         }
-        MarkProblem::Unreadable(kind) => format!(
+        (MarkProblem::Unreadable(kind), true) => format!(
             "warning: confirmation mark could not be read ({kind:?}); the mark was rewritten"
+        ),
+        (MarkProblem::Missing, false) => {
+            "warning: confirmation mark was missing (open failed before repair completed)"
+                .to_owned()
+        }
+        (MarkProblem::Damaged, false) => {
+            "warning: confirmation mark was damaged (open failed before repair completed)"
+                .to_owned()
+        }
+        (MarkProblem::Unreadable(kind), false) => format!(
+            "warning: confirmation mark could not be read ({kind:?}) (open failed before repair completed)"
         ),
     }
 }

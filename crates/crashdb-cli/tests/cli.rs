@@ -1368,7 +1368,9 @@ fn missing_mark_is_reported_when_open_checkpoint_fails() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("check: "), "{stderr}");
     assert!(
-        stderr.contains("warning: confirmation mark was missing"),
+        stderr.contains(
+            "warning: confirmation mark was missing (open failed before repair completed)"
+        ),
         "{stderr}"
     );
 
@@ -1379,7 +1381,9 @@ fn missing_mark_is_reported_when_open_checkpoint_fails() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("settings: "), "{stderr}");
     assert!(
-        stderr.contains("warning: confirmation mark was missing"),
+        stderr.contains(
+            "warning: confirmation mark was missing (open failed before repair completed)"
+        ),
         "{stderr}"
     );
 
