@@ -94,7 +94,7 @@ fn losses_name_the_factor_and_mark_noise() {
 #[test]
 fn the_goal_is_reached_only_when_every_repetition_beats_sqlite() {
     let config = Config {
-        threads: vec![1, 8, 50, 64],
+        threads: vec![1, 8, 50, 64, 65, 66],
         ..config()
     };
     let mut measured = results(|_, _| [3.0, 3.0], vec![part("x", 1000.0)]);
@@ -103,6 +103,8 @@ fn the_goal_is_reached_only_when_every_repetition_beats_sqlite() {
             (8, [30.0, 40.0], [10.0, 10.0]),
             (50, [8.0, 8.0], [10.0, 10.0]),
             (64, [9.0, 15.0], [10.0, 10.0]),
+            (65, [10.0, 20.0], [10.0, 10.0]),
+            (66, [5.0, 10.0], [10.0, 10.0]),
         ] {
             let values = match kind {
                 Kind::Crashdb => ours,
@@ -129,6 +131,8 @@ fn the_goal_is_reached_only_when_every_repetition_beats_sqlite() {
         "- 8 threads: reached, 3.50x SQLite; 7.00x crashdb without grouping",
         "- 50 threads: not reached, 0.80x SQLite; 1.60x crashdb without grouping",
         "- 64 threads: not decided (ranges overlap), 1.20x SQLite; 2.40x crashdb without grouping",
+        "- 65 threads: not decided (ranges overlap), 1.50x SQLite; 3.00x crashdb without grouping",
+        "- 66 threads: not decided (ranges overlap), 0.75x SQLite; 1.50x crashdb without grouping",
     ] {
         assert!(text.contains(line), "missing {line:?} in:\n{text}");
     }

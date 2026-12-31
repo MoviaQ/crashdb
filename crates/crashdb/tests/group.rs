@@ -2,6 +2,7 @@ use std::error::Error;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use crashdb::db::{Condition, Database, DbError, Transaction};
@@ -12,6 +13,22 @@ use crashdb::sim::{SimDisk, SimFile};
 use crashdb::wal::{self, Found, RecordBody, WAL_FILE};
 
 type TestResult = Result<(), Box<dyn Error>>;
+
+const HANG_LIMIT: Duration = Duration::from_secs(30);
+
+fn within<T>(limit: Duration, body: impl FnOnce() -> T) -> T {
+    let (done, finished) = mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        if finished.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
+            eprintln!("a writer thread is still waiting after {limit:?}");
+            std::process::abort();
+        }
+    });
+    let result = body();
+    drop(done);
+    assert!(watchdog.join().is_ok(), "the watchdog failed");
+    result
+}
 
 #[derive(Default)]
 struct Probe {
@@ -264,71 +281,76 @@ fn a_full_journal_is_checkpointed_between_groups() -> TestResult {
 
 #[test]
 fn threads_committing_at_once_share_syncs_and_lose_no_update() -> TestResult {
-    let disk = ProbeDisk::new();
-    let db = SharedDatabase::new(create(&disk)?);
-    let _id = db.commit(put("counter", "0"))?;
-    disk.probe.slow_wal_sync.store(true, Ordering::SeqCst);
-    let before = disk.syncs();
-    std::thread::scope(|scope| {
-        for _ in 0..8 {
-            let _writer = scope.spawn(|| {
-                for _ in 0..5 {
-                    loop {
-                        let Ok(Some(current)) = db.get(b"counter") else {
-                            panic!("counter is missing");
-                        };
-                        let number: u32 = String::from_utf8_lossy(&current).parse().unwrap();
-                        let next = (number + 1).to_string();
-                        match db.commit(put_if("counter", &next, Condition::Value(current))) {
-                            Ok(_) => break,
-                            Err(DbError::ConditionFailed { .. }) => {}
-                            Err(err) => panic!("{err}"),
+    within(HANG_LIMIT, || {
+        let disk = ProbeDisk::new();
+        let db = SharedDatabase::new(create(&disk)?);
+        let _id = db.commit(put("counter", "0"))?;
+        disk.probe.slow_wal_sync.store(true, Ordering::SeqCst);
+        let before = disk.syncs();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let _writer = scope.spawn(|| {
+                    for _ in 0..5 {
+                        loop {
+                            let Ok(Some(current)) = db.get(b"counter") else {
+                                panic!("counter is missing");
+                            };
+                            let number: u32 = String::from_utf8_lossy(&current).parse().unwrap();
+                            let next = (number + 1).to_string();
+                            match db.commit(put_if("counter", &next, Condition::Value(current))) {
+                                Ok(_) => break,
+                                Err(DbError::ConditionFailed { .. }) => {}
+                                Err(err) => panic!("{err}"),
+                            }
                         }
                     }
-                }
-            });
-        }
-    });
-    assert_eq!(db.get(b"counter")?, Some(b"40".to_vec()));
-    let before_puts = disk.syncs();
-    std::thread::scope(|scope| {
-        for writer in 0..16 {
-            let db = &db;
-            let _writer = scope.spawn(move || db.commit(put(&format!("k{writer}"), "v")).unwrap());
-        }
-    });
-    assert!(
-        disk.syncs() - before_puts < 16,
-        "no transactions were grouped"
-    );
-    assert!(disk.syncs() > before);
-    assert_eq!(db.into_inner()?.last_tx(), 57);
-    Ok(())
+                });
+            }
+        });
+        assert_eq!(db.get(b"counter")?, Some(b"40".to_vec()));
+        let before_puts = disk.syncs();
+        std::thread::scope(|scope| {
+            for writer in 0..16 {
+                let db = &db;
+                let _writer =
+                    scope.spawn(move || db.commit(put(&format!("k{writer}"), "v")).unwrap());
+            }
+        });
+        assert!(
+            disk.syncs() - before_puts < 16,
+            "no transactions were grouped"
+        );
+        assert!(disk.syncs() > before);
+        assert_eq!(db.into_inner()?.last_tx(), 57);
+        Ok(())
+    })
 }
 
 #[test]
 fn a_panic_in_the_leader_leaves_no_thread_waiting() -> TestResult {
-    let disk = ProbeDisk::new();
-    let db = SharedDatabase::new(create(&disk)?);
-    disk.probe.panic_wal_sync.store(true, Ordering::SeqCst);
-    let failed = std::thread::scope(|scope| {
-        let writers: Vec<_> = (0..8)
-            .map(|writer| {
-                let db = &db;
-                scope.spawn(move || db.commit(put(&format!("k{writer}"), "v")).is_err())
-            })
-            .collect();
-        writers
-            .into_iter()
-            .map(|writer| writer.join().unwrap_or(true))
-            .filter(|failed| *failed)
-            .count()
-    });
-    assert_eq!(failed, 8);
-    assert!(matches!(
-        db.commit(put("late", "v")),
-        Err(DbError::ReadOnly)
-    ));
-    assert!(matches!(db.get(b"k0"), Err(DbError::ReadOnly)));
-    Ok(())
+    within(HANG_LIMIT, || {
+        let disk = ProbeDisk::new();
+        let db = SharedDatabase::new(create(&disk)?);
+        disk.probe.panic_wal_sync.store(true, Ordering::SeqCst);
+        let failed = std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..8)
+                .map(|writer| {
+                    let db = &db;
+                    scope.spawn(move || db.commit(put(&format!("k{writer}"), "v")).is_err())
+                })
+                .collect();
+            writers
+                .into_iter()
+                .map(|writer| writer.join().unwrap_or(true))
+                .filter(|failed| *failed)
+                .count()
+        });
+        assert_eq!(failed, 8);
+        assert!(matches!(
+            db.commit(put("late", "v")),
+            Err(DbError::ReadOnly)
+        ));
+        assert!(matches!(db.get(b"k0"), Err(DbError::ReadOnly)));
+        Ok(())
+    })
 }

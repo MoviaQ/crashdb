@@ -16,15 +16,6 @@ struct Waiting {
     turn: Sender<Turn>,
 }
 
-impl std::fmt::Debug for Turn {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Lead => f.write_str("Lead"),
-            Self::Done(answer) => f.debug_tuple("Done").field(answer).finish(),
-        }
-    }
-}
-
 #[derive(Debug, Default)]
 struct Queue {
     waiting: Vec<Waiting>,

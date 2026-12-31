@@ -1,4 +1,6 @@
 use std::collections::BTreeSet;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
 use crashdb::db::{Database, DbError, Transaction};
 use crashdb::shared::SharedDatabase;
@@ -11,6 +13,7 @@ use crate::{TestResult, env_u64};
 
 const SCENARIOS: u64 = 600;
 const THREADED_SCENARIOS: u64 = 200;
+const HANG_LIMIT: Duration = Duration::from_secs(30);
 const WRITERS: u32 = 6;
 const COMMITS_PER_WRITER: u32 = 6;
 
@@ -215,6 +218,24 @@ fn threaded_scenario(seed: u64) -> TestResult<bool> {
 }
 
 pub(crate) fn run_threaded_suite() -> TestResult {
+    within(HANG_LIMIT, threaded_suite)
+}
+
+fn within<T>(limit: Duration, body: impl FnOnce() -> T) -> T {
+    let (done, finished) = mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        if finished.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
+            eprintln!("a writer thread is still waiting after {limit:?}");
+            std::process::abort();
+        }
+    });
+    let result = body();
+    drop(done);
+    drop(watchdog.join());
+    result
+}
+
+fn threaded_suite() -> TestResult {
     let seeds = match env_u64("CRASHDB_SEED")? {
         Some(seed) => seed..seed.saturating_add(1),
         None => 0..THREADED_SCENARIOS,
