@@ -48,7 +48,7 @@ Brak.
 | CD-040 | [Błędy CLI po CD-033](docs/tasks.md#cd-040) | Poprawki | 🟡 Średnie | — |
 | CD-019 | [Zatwierdzanie grupowe i ponowny pomiar](docs/tasks.md#cd-019) | 5 | 🔴 Trudne | — |
 
-Następne w kolejce: CD-021 (CD-015 w przeglądzie).
+Następne w kolejce: CD-019 (CD-015 w przeglądzie).
 
 ## Backlog
 
