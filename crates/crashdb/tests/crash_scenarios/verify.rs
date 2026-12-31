@@ -203,29 +203,36 @@ pub(crate) fn verify_crash_state<F: DiskFile>(
     after: Option<&Model>,
     context: &str,
 ) -> TestResult<Model> {
+    let allowed: Vec<&Model> = std::iter::once(before).chain(after).collect();
+    let found = verify_one_of(db, &allowed, context)?;
+    allowed
+        .get(found)
+        .map(|model| (*model).clone())
+        .ok_or_else(|| format!("{context}: no such state").into())
+}
+
+pub(crate) fn verify_one_of<F: DiskFile>(
+    db: &mut Database<F>,
+    allowed: &[&Model],
+    context: &str,
+) -> TestResult<usize> {
     db.check()
         .map_err(|err| format!("{context}: check failed: {err}"))?;
     let data = read_user_data(db)?;
     let history = read_history(db)?;
     let recovered_tx = db.last_tx();
-    let matches_before = data == before.data
-        && history_matches(&history, &before.history)
-        && recovered_tx == before.next_tx_id.saturating_sub(1);
-    if matches_before {
-        verify_history_queries(db, &history, before).map_err(|err| format!("{context}: {err}"))?;
-        return Ok(before.clone());
-    }
-    if let Some(after) = after
-        && data == after.data
-        && history_matches(&history, &after.history)
-        && recovered_tx == after.next_tx_id.saturating_sub(1)
-    {
-        verify_history_queries(db, &history, after).map_err(|err| format!("{context}: {err}"))?;
-        return Ok(after.clone());
-    }
-    Err(format!(
-        "{context}: state matches neither confirmed (tx<{}) nor in-flight (recovered tx={recovered_tx})",
-        before.next_tx_id
-    )
-    .into())
+    let found = allowed.iter().position(|model| {
+        data == model.data
+            && history_matches(&history, &model.history)
+            && recovered_tx == model.next_tx_id.saturating_sub(1)
+    });
+    let Some((index, model)) = found.and_then(|index| Some((index, allowed.get(index)?))) else {
+        return Err(format!(
+            "{context}: state matches none of the {} allowed states (recovered tx={recovered_tx})",
+            allowed.len()
+        )
+        .into());
+    };
+    verify_history_queries(db, &history, model).map_err(|err| format!("{context}: {err}"))?;
+    Ok(index)
 }

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::error::Error;
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
@@ -297,6 +297,55 @@ impl From<HistoryError> for DbError {
     }
 }
 
+type Pending<'a> = BTreeMap<&'a [u8], Option<&'a [u8]>>;
+
+enum Verdict {
+    Accepted,
+    Refused { error: DbError, saw_group: bool },
+}
+
+enum GroupFailure {
+    NotWritten(DbError),
+    Unknown(io::Error),
+}
+
+impl From<DbError> for GroupFailure {
+    fn from(err: DbError) -> Self {
+        Self::NotWritten(err)
+    }
+}
+
+fn answer_group(
+    verdicts: Vec<Verdict>,
+    written: Result<u64, GroupFailure>,
+) -> Vec<Result<u64, DbError>> {
+    let failed = written.is_err();
+    let mut next_tx = 0;
+    let mut cause = None;
+    let mut unknown = None;
+    match written {
+        Ok(first_tx) => next_tx = first_tx,
+        Err(GroupFailure::NotWritten(err)) => cause = Some(err),
+        Err(GroupFailure::Unknown(err)) => unknown = Some(err),
+    }
+    verdicts
+        .into_iter()
+        .map(|verdict| match verdict {
+            Verdict::Refused { saw_group, .. } if saw_group && failed => Err(DbError::ReadOnly),
+            Verdict::Refused { error, .. } => Err(error),
+            Verdict::Accepted if failed => Err(match &unknown {
+                Some(err) => DbError::CommitUnknown(io::Error::new(err.kind(), err.to_string())),
+                None => cause.take().unwrap_or(DbError::ReadOnly),
+            }),
+            Verdict::Accepted => {
+                let tx_id = next_tx;
+                next_tx = next_tx.saturating_add(1);
+                Ok(tx_id)
+            }
+        })
+        .collect()
+}
+
 struct OpenTransaction {
     tx_id: u64,
     goal: String,
@@ -519,14 +568,65 @@ impl<F: DiskFile> Database<F> {
     }
 
     pub fn commit(&mut self, transaction: &Transaction) -> Result<u64, DbError> {
-        if self.read_only {
-            return Err(DbError::ReadOnly);
-        }
-        if self.mark.check_sync().is_err() {
+        self.commit_group(std::slice::from_ref(transaction))
+            .pop()
+            .unwrap_or(Err(DbError::ReadOnly))
+    }
+
+    pub fn commit_group(&mut self, transactions: &[Transaction]) -> Vec<Result<u64, DbError>> {
+        if self.read_only || self.mark.check_sync().is_err() {
             self.read_only = true;
-            return Err(DbError::ReadOnly);
+            return transactions
+                .iter()
+                .map(|_| Err(DbError::ReadOnly))
+                .collect();
         }
+        let verdicts = self.judge(transactions);
+        let accepted: Vec<&Transaction> = transactions
+            .iter()
+            .zip(&verdicts)
+            .filter(|(_, verdict)| matches!(verdict, Verdict::Accepted))
+            .map(|(transaction, _)| transaction)
+            .collect();
+        let written = if accepted.is_empty() {
+            Ok(0)
+        } else {
+            self.write_group(&accepted)
+        };
+        answer_group(verdicts, written)
+    }
+
+    fn judge(&mut self, transactions: &[Transaction]) -> Vec<Verdict> {
+        let mut pending = Pending::new();
+        transactions
+            .iter()
+            .map(|transaction| {
+                let mut saw_group = false;
+                match self.check_transaction(transaction, &pending, &mut saw_group) {
+                    Ok(()) => {
+                        for change in &transaction.changes {
+                            let _earlier =
+                                pending.insert(change.key.as_slice(), change.value.as_deref());
+                        }
+                        Verdict::Accepted
+                    }
+                    Err(error) => Verdict::Refused { error, saw_group },
+                }
+            })
+            .collect()
+    }
+
+    fn check_transaction(
+        &mut self,
+        transaction: &Transaction,
+        pending: &Pending<'_>,
+        saw_group: &mut bool,
+    ) -> Result<(), DbError> {
         transaction.validate(self.store.superblock().settings)?;
+        #[cfg(feature = "test-breakage")]
+        let ignore_group = breakage::armed(Breakage::ConditionsIgnoreGroup);
+        #[cfg(not(feature = "test-breakage"))]
+        let ignore_group = false;
         for change in &transaction.changes {
             let Some(condition) = &change.condition else {
                 continue;
@@ -535,7 +635,13 @@ impl<F: DiskFile> Database<F> {
                 Condition::Value(value) => Some(value),
                 Condition::Absent => None,
             };
-            let actual = self.store.get(&change.key)?;
+            let actual = match pending.get(change.key.as_slice()) {
+                Some(value) if !ignore_group => {
+                    *saw_group = true;
+                    value.map(<[u8]>::to_vec)
+                }
+                _ => self.store.get(&change.key)?,
+            };
             if actual.as_ref() != expected {
                 return Err(DbError::ConditionFailed {
                     key: change.key.clone(),
@@ -544,56 +650,90 @@ impl<F: DiskFile> Database<F> {
                 });
             }
         }
+        Ok(())
+    }
+
+    fn write_group(&mut self, group: &[&Transaction]) -> Result<u64, GroupFailure> {
         if self.journal_len >= self.checkpoint_bytes {
             self.checkpoint()?;
         }
-
-        let tx_id = self
+        let commit_time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|err| DbError::Io(io::Error::other(err)))?
+            .as_secs();
+        let first_tx = self
             .last_tx
             .checked_add(1)
             .ok_or(DbError::NumbersExhausted)?;
-        let commit_time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_secs();
-        let (bytes, last_lsn) = self.encode(tx_id, transaction, commit_time)?;
-        let written = u64::try_from(bytes.len()).map_err(io::Error::other)?;
+        let mut bytes = Vec::new();
+        let mut first_len = 0;
+        let mut tx_id = self.last_tx;
+        let mut last_lsn = self.last_lsn;
+        for transaction in group {
+            tx_id = tx_id.checked_add(1).ok_or(DbError::NumbersExhausted)?;
+            last_lsn = self.encode(&mut bytes, tx_id, last_lsn, transaction, commit_time)?;
+            if tx_id == first_tx {
+                first_len = bytes.len();
+            }
+        }
+        let written =
+            u64::try_from(bytes.len()).map_err(|err| DbError::Io(io::Error::other(err)))?;
 
         self.read_only = true;
-        #[cfg(feature = "test-breakage")]
-        let skip_sync = breakage::armed(Breakage::NoCommitSync);
-        #[cfg(not(feature = "test-breakage"))]
-        let skip_sync = false;
-        self.store.make_superblock_durable()?;
-        self.journal
-            .write_at(self.journal_len, &bytes)
-            .map_err(DbError::CommitUnknown)?;
-        if !skip_sync {
-            self.journal.sync().map_err(DbError::CommitUnknown)?;
-        }
-        if let Err(err) = apply_committed(
-            &mut self.store,
-            tx_id,
-            commit_time,
-            &transaction.goal,
-            &transaction.changes,
-        ) {
-            return Err(DbError::CommitUnknown(io::Error::other(err)));
+        self.store
+            .make_superblock_durable()
+            .map_err(DbError::from)?;
+        self.append_durably(&bytes, first_len)
+            .map_err(GroupFailure::Unknown)?;
+        for (tx_id, transaction) in (first_tx..).zip(group) {
+            apply_committed(
+                &mut self.store,
+                tx_id,
+                commit_time,
+                &transaction.goal,
+                &transaction.changes,
+            )
+            .map_err(|err| GroupFailure::Unknown(io::Error::other(err)))?;
         }
         self.journal_len = self.journal_len.saturating_add(written);
         self.last_tx = tx_id;
         self.last_lsn = last_lsn;
-        self.mark.advance(tx_id).map_err(DbError::CommitUnknown)?;
+        self.mark.advance(tx_id).map_err(GroupFailure::Unknown)?;
         self.read_only = false;
-        Ok(tx_id)
+        Ok(first_tx)
+    }
+
+    fn append_durably(&mut self, bytes: &[u8], first_len: usize) -> io::Result<()> {
+        #[cfg(feature = "test-breakage")]
+        {
+            if breakage::armed(Breakage::NoCommitSync) {
+                return self.journal.write_at(self.journal_len, bytes);
+            }
+            if breakage::armed(Breakage::AnswerBeforeGroupSync)
+                && let Some((first, rest)) = bytes.split_at_checked(first_len)
+            {
+                self.journal.write_at(self.journal_len, first)?;
+                self.journal.sync()?;
+                let offset = self
+                    .journal_len
+                    .saturating_add(u64::try_from(first.len()).map_err(io::Error::other)?);
+                return self.journal.write_at(offset, rest);
+            }
+        }
+        #[cfg(not(feature = "test-breakage"))]
+        let _only_used_by_broken_versions = first_len;
+        self.journal.write_at(self.journal_len, bytes)?;
+        self.journal.sync()
     }
 
     fn encode(
         &self,
+        bytes: &mut Vec<u8>,
         tx_id: u64,
+        after_lsn: u64,
         transaction: &Transaction,
         commit_time: u64,
-    ) -> Result<(Vec<u8>, u64), DbError> {
+    ) -> Result<u64, DbError> {
         let journal_id = self.store.superblock().wal_id;
         let change_count = u32::try_from(transaction.changes.len()).map_err(io::Error::other)?;
         let begin = RecordBody::Begin {
@@ -615,15 +755,14 @@ impl<F: DiskFile> Database<F> {
             change_count,
         };
 
-        let mut bytes = Vec::new();
-        let mut lsn = self.last_lsn;
+        let mut lsn = after_lsn;
         for body in std::iter::once(begin).chain(changes).chain([commit]) {
             lsn = lsn.checked_add(1).ok_or(DbError::NumbersExhausted)?;
             let written = u64::try_from(bytes.len()).map_err(io::Error::other)?;
             let offset = self.journal_len.saturating_add(written);
             bytes.extend(Record { lsn, tx_id, body }.encode(offset, &journal_id)?);
         }
-        Ok((bytes, lsn))
+        Ok(lsn)
     }
 
     pub fn checkpoint(&mut self) -> Result<(), DbError> {

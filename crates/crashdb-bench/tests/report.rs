@@ -84,9 +84,55 @@ fn losses_name_the_factor_and_mark_noise() {
         ]
     );
     assert!(
-        text.contains("| commits/s, 1 thread | 10 (10–10) | 7 (7–7) | 20 (20–20) | 7 (7–7) |"),
+        text.contains(
+            "| commits/s, 1 thread | 10 (10–10) | 7 (7–7) | 7 (7–7) | 20 (20–20) | 7 (7–7) |"
+        ),
         "{text}"
     );
+}
+
+#[test]
+fn the_goal_is_reached_only_when_every_repetition_beats_sqlite() {
+    let config = Config {
+        threads: vec![1, 8, 50, 64],
+        ..config()
+    };
+    let mut measured = results(|_, _| [3.0, 3.0], vec![part("x", 1000.0)]);
+    for kind in Kind::ALL {
+        for (threads, ours, sqlite) in [
+            (8, [30.0, 40.0], [10.0, 10.0]),
+            (50, [8.0, 8.0], [10.0, 10.0]),
+            (64, [9.0, 15.0], [10.0, 10.0]),
+        ] {
+            let values = match kind {
+                Kind::Crashdb => ours,
+                Kind::Sqlite => sqlite,
+                _ => [5.0, 5.0],
+            };
+            for metric in [
+                Metric::Commits(threads),
+                Metric::CommitP50(threads),
+                Metric::CommitP99(threads),
+            ] {
+                for value in values {
+                    measured.samples.push(Sample {
+                        kind,
+                        metric,
+                        value,
+                    });
+                }
+            }
+        }
+    }
+    let text = report::render(&config, &measured, "machine").unwrap();
+    for line in [
+        "- 8 threads: reached, 3.50x SQLite; 7.00x crashdb without grouping",
+        "- 50 threads: not reached, 0.80x SQLite; 1.60x crashdb without grouping",
+        "- 64 threads: not decided (ranges overlap), 1.20x SQLite; 2.40x crashdb without grouping",
+    ] {
+        assert!(text.contains(line), "missing {line:?} in:\n{text}");
+    }
+    assert!(!text.contains("- 1 threads"), "{text}");
 }
 
 #[test]

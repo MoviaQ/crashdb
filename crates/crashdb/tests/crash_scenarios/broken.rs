@@ -3,6 +3,7 @@ use crashdb::breakage::{self, Breakage};
 use crate::TestResult;
 use crate::corruption;
 use crate::crash;
+use crate::group;
 use crate::trace::CrashMoment;
 
 struct Armed(Breakage);
@@ -54,7 +55,42 @@ fn expect_checksum_detection() -> TestResult {
     Err("broken version OmittedChecksum was not detected at seed 16".into())
 }
 
+const GROUP_SEEDS: u64 = 64;
+
+fn expect_group_detection(variant: Breakage, moment: CrashMoment, expected: &str) -> TestResult {
+    for seed in 0..GROUP_SEEDS {
+        let _survived = group::run_single_scenario(seed, moment)?;
+    }
+    let _armed = Armed::new(variant);
+    for seed in 0..GROUP_SEEDS {
+        match group::run_single_scenario(seed, moment) {
+            Err(err) if err.to_string().contains(expected) => {
+                eprintln!("breakage report: {variant:?} detected at seed {seed}: {err}");
+                return Ok(());
+            }
+            Err(err) => {
+                return Err(format!(
+                    "broken version {variant:?} failed before expected detection: {err}"
+                )
+                .into());
+            }
+            Ok(_) => {}
+        }
+    }
+    Err(format!("broken version {variant:?} survived {GROUP_SEEDS} group seeds").into())
+}
+
 pub(crate) fn run_suite() -> TestResult {
+    expect_group_detection(
+        Breakage::AnswerBeforeGroupSync,
+        CrashMoment::AfterAnswerBeforeMark,
+        "confirmed data is lost",
+    )?;
+    expect_group_detection(
+        Breakage::ConditionsIgnoreGroup,
+        CrashMoment::AfterAnswerBeforeMark,
+        "group answer mismatch",
+    )?;
     expect_crash_detection(
         Breakage::NoCommitSync,
         CrashMoment::AfterAnswerBeforeMark,

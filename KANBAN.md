@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie | Właściciel |
+|---|---|---|
+| CD-019 | [Zatwierdzanie grupowe i ponowny pomiar](docs/tasks.md#cd-019) | Claude Code |
 
 ## Przegląd
 
@@ -46,7 +48,6 @@ Brak.
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
 | CD-040 | [Błędy CLI po CD-033](docs/tasks.md#cd-040) | Poprawki | 🟡 Średnie | — |
-| CD-019 | [Zatwierdzanie grupowe i ponowny pomiar](docs/tasks.md#cd-019) | 5 | 🔴 Trudne | — |
 
 Następne w kolejce: CD-019 (CD-015 w przeglądzie).
 

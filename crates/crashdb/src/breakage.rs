@@ -7,6 +7,8 @@ pub enum Breakage {
     EarlyJournalTruncate,
     EarlyOldPageReuse,
     OmittedChecksum,
+    AnswerBeforeGroupSync,
+    ConditionsIgnoreGroup,
 }
 
 impl Breakage {
@@ -17,6 +19,8 @@ impl Breakage {
             Self::EarlyJournalTruncate => 1 << 2,
             Self::EarlyOldPageReuse => 1 << 3,
             Self::OmittedChecksum => 1 << 4,
+            Self::AnswerBeforeGroupSync => 1 << 5,
+            Self::ConditionsIgnoreGroup => 1 << 6,
         }
     }
 }
@@ -39,16 +43,18 @@ pub fn armed(value: Breakage) -> bool {
 mod tests {
     use super::*;
 
-    const ALL: [Breakage; 5] = [
+    const ALL: [Breakage; 7] = [
         Breakage::NoCommitSync,
         Breakage::SuperblockBeforePages,
         Breakage::EarlyJournalTruncate,
         Breakage::EarlyOldPageReuse,
         Breakage::OmittedChecksum,
+        Breakage::AnswerBeforeGroupSync,
+        Breakage::ConditionsIgnoreGroup,
     ];
 
     #[test]
     fn bits_are_independent() {
-        assert_eq!(ALL.map(Breakage::bit), [1, 2, 4, 8, 16]);
+        assert_eq!(ALL.map(Breakage::bit), [1, 2, 4, 8, 16, 32, 64]);
     }
 }

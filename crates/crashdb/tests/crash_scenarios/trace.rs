@@ -337,6 +337,22 @@ impl TracingDisk {
         self.inner.operations()
     }
 
+    pub(crate) fn crash_after(&self, operations: u64) -> io::Result<()> {
+        let at = self.inner.operations()?.saturating_add(operations);
+        self.inner.inject(at, Fault::Crash)
+    }
+
+    pub(crate) fn run_into_pending_crash(&self) -> io::Result<()> {
+        while !self.inner.is_crashed()? {
+            match self.inner.open(WAL_FILE) {
+                Ok(_) => {}
+                Err(err) if self.inner.is_crashed()? => drop(err),
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn crash(&self) -> io::Result<()> {
         self.inner.crash()
     }
