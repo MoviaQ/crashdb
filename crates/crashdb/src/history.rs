@@ -31,6 +31,16 @@ pub fn header_key(tx_id: u64) -> Vec<u8> {
     entry_key(tx_id, HEADER_ENTRY)
 }
 
+pub fn is_header_key(key: &[u8]) -> bool {
+    let Some(rest) = key.strip_prefix(HISTORY_PREFIX) else {
+        return false;
+    };
+    let Some(digits) = rest.strip_suffix(b"/0000") else {
+        return false;
+    };
+    digits.len() == 20 && digits.iter().all(u8::is_ascii_digit)
+}
+
 pub fn tx_key_range(tx_id: u64) -> (Vec<u8>, Vec<u8>) {
     let start = format!("_history/{tx_id:020}/").into_bytes();
     let end = format!("_history/{tx_id:020}0").into_bytes();
