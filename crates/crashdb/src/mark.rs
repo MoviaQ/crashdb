@@ -14,16 +14,6 @@ const VERSION: u32 = 1;
 const SLOT_LEN: usize = 20;
 const SLOT_BYTES: u64 = 20;
 
-#[cfg(feature = "test-breakage")]
-fn omit_checksum() -> bool {
-    breakage::armed(Breakage::OmittedChecksum)
-}
-
-#[cfg(not(feature = "test-breakage"))]
-fn omit_checksum() -> bool {
-    false
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarkProblem {
     Missing,
@@ -142,7 +132,11 @@ fn encode(confirmed_through: u64) -> [u8; SLOT_LEN] {
     for (target, byte) in bytes.iter_mut().zip(fields) {
         *target = byte;
     }
-    if !omit_checksum() {
+    #[cfg(feature = "test-breakage")]
+    let omit = breakage::armed(Breakage::OmittedChecksum);
+    #[cfg(not(feature = "test-breakage"))]
+    let omit = false;
+    if !omit {
         let (content, checksum) = bytes.split_at_mut(SLOT_LEN - 4);
         checksum.copy_from_slice(&crc32c(content).to_le_bytes());
     }
@@ -153,7 +147,11 @@ fn decode(bytes: &[u8; SLOT_LEN]) -> Option<u64> {
     let value = bytes.get(8..16)?.try_into().ok()?;
     let confirmed_through = u64::from_le_bytes(value);
     let expected = encode(confirmed_through);
-    let matches = if omit_checksum() {
+    #[cfg(feature = "test-breakage")]
+    let omit = breakage::armed(Breakage::OmittedChecksum);
+    #[cfg(not(feature = "test-breakage"))]
+    let omit = false;
+    let matches = if omit {
         bytes.get(..(SLOT_LEN - 4))? == expected.get(..(SLOT_LEN - 4))?
     } else {
         *bytes == expected

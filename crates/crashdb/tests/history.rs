@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::ErrorKind;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crashdb::db::{Condition, Database, DbError, Options, Transaction};
 use crashdb::disk::{Disk, DiskFile};
@@ -497,14 +499,120 @@ struct ExpectedTx {
     keys: Vec<Vec<u8>>,
 }
 
+struct TrackingDisk<D> {
+    inner: D,
+    wal_written: Arc<AtomicBool>,
+}
+
+struct TrackingFile<F> {
+    inner: F,
+    is_wal: bool,
+    wal_written: Arc<AtomicBool>,
+}
+
+impl<D: Disk> TrackingDisk<D> {
+    fn new(inner: D) -> Self {
+        Self {
+            inner,
+            wal_written: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn reset_wal_written(&self) {
+        self.wal_written.store(false, Ordering::SeqCst);
+    }
+
+    fn wal_written(&self) -> bool {
+        self.wal_written.load(Ordering::SeqCst)
+    }
+}
+
+impl<D: Disk> Disk for TrackingDisk<D> {
+    type File = TrackingFile<D::File>;
+
+    fn create(&self, name: &str) -> std::io::Result<Self::File> {
+        self.inner.create(name).map(|inner| TrackingFile {
+            inner,
+            is_wal: name == WAL_FILE,
+            wal_written: Arc::clone(&self.wal_written),
+        })
+    }
+
+    fn open(&self, name: &str) -> std::io::Result<Self::File> {
+        self.inner.open(name).map(|inner| TrackingFile {
+            inner,
+            is_wal: name == WAL_FILE,
+            wal_written: Arc::clone(&self.wal_written),
+        })
+    }
+}
+
+impl<F: DiskFile> DiskFile for TrackingFile<F> {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> std::io::Result<()> {
+        if self.is_wal && !buf.is_empty() {
+            self.wal_written.store(true, Ordering::SeqCst);
+        }
+        self.inner.write_at(offset, buf)
+    }
+
+    fn sync(&mut self) -> std::io::Result<()> {
+        self.inner.sync()
+    }
+
+    fn sync_soon(&mut self) -> std::io::Result<()> {
+        self.inner.sync_soon()
+    }
+
+    fn check_sync(&self) -> std::io::Result<()> {
+        self.inner.check_sync()
+    }
+
+    fn set_len(&mut self, len: u64) -> std::io::Result<()> {
+        self.inner.set_len(len)
+    }
+
+    fn len(&self) -> std::io::Result<u64> {
+        self.inner.len()
+    }
+
+    fn try_lock(&mut self) -> std::io::Result<bool> {
+        self.inner.try_lock()
+    }
+}
+
 #[derive(Default)]
 struct Model {
     committed: Vec<ExpectedTx>,
     in_flight: Option<ExpectedTx>,
 }
 
+fn record_commit_outcome(
+    model: &mut Model,
+    next: ExpectedTx,
+    outcome: &Result<u64, DbError>,
+    wal_written: bool,
+) {
+    match outcome {
+        Ok(_) => {
+            model.committed.push(next);
+            model.in_flight = None;
+        }
+        Err(DbError::CommitUnknown(_)) if wal_written => {
+            model.in_flight = Some(next);
+        }
+        Err(_) => {
+            model.in_flight = None;
+        }
+    }
+}
+
 fn scenario(disk: &SimDisk, model: &mut Model) -> Result<(), DbError> {
-    let mut db = Database::create_with(disk, limited_history(), SMALL)?;
+    let tracked = TrackingDisk::new(disk.clone());
+    let mut db = Database::create_with(&tracked, limited_history(), SMALL)?;
     for round in 0..6_u32 {
         let goal = format!("round {round}");
         let mut tx = Transaction::new(goal.clone());
@@ -519,11 +627,15 @@ fn scenario(disk: &SimDisk, model: &mut Model) -> Result<(), DbError> {
             }
             keys.push(key);
         }
-        model.in_flight = Some(ExpectedTx { goal, keys });
-        let _tx = db.commit(&tx)?;
-        if let Some(done) = model.in_flight.take() {
-            model.committed.push(done);
-        }
+        tracked.reset_wal_written();
+        let outcome = db.commit(&tx);
+        record_commit_outcome(
+            model,
+            ExpectedTx { goal, keys },
+            &outcome,
+            tracked.wal_written(),
+        );
+        let _tx = outcome?;
     }
     Ok(())
 }
@@ -677,7 +789,7 @@ fn verify(disk: &SimDisk, model: &Model, context: &str) -> TestResult {
     };
     let candidate = if matches(&actual, &model.committed) {
         model.committed.clone()
-    } else {
+    } else if model.in_flight.is_some() {
         let extended = with_flight();
         if matches(&actual, &extended) {
             extended
@@ -689,8 +801,49 @@ fn verify(disk: &SimDisk, model: &Model, context: &str) -> TestResult {
             )
             .into());
         }
+    } else {
+        return Err(format!(
+            "{context}: history {actual:?} does not match confirmed {} (in_flight disallowed)",
+            model.committed.len()
+        )
+        .into());
     };
     check_queries(&mut db, &actual, &candidate).map_err(|err| format!("{context}: {err}").into())
+}
+
+#[test]
+fn history_commit_outcome_and_verify_reject_disallowed_in_flight() -> TestResult {
+    let mut model = Model::default();
+    let next = ExpectedTx {
+        goal: "g".to_owned(),
+        keys: vec![b"k".to_vec()],
+    };
+    record_commit_outcome(&mut model, next.clone(), &Err(DbError::ReadOnly), true);
+    assert!(model.in_flight.is_none());
+    record_commit_outcome(
+        &mut model,
+        next.clone(),
+        &Err(DbError::CommitUnknown(std::io::Error::other("before wal"))),
+        false,
+    );
+    assert!(model.in_flight.is_none());
+    record_commit_outcome(
+        &mut model,
+        next.clone(),
+        &Err(DbError::CommitUnknown(std::io::Error::other("after wal"))),
+        true,
+    );
+    assert!(model.in_flight.is_some());
+
+    let disk = SimDisk::new(1);
+    let mut db = Database::create_with(&disk, limited_history(), SMALL)?;
+    let mut tx = Transaction::new("extra");
+    tx.put("k", "v");
+    let _tx = db.commit(&tx)?;
+    drop(db);
+    let strict = Model::default();
+    assert!(verify(&disk, &strict, "disallowed in_flight").is_err());
+    Ok(())
 }
 
 fn operations_of_scenario() -> TestResult<u64> {

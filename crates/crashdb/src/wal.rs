@@ -35,16 +35,6 @@ pub const TYPE_COMMIT: u8 = 4;
 
 const RESERVED_START: usize = 25;
 
-#[cfg(feature = "test-breakage")]
-fn omit_checksum() -> bool {
-    breakage::armed(Breakage::OmittedChecksum)
-}
-
-#[cfg(not(feature = "test-breakage"))]
-fn omit_checksum() -> bool {
-    false
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordBody {
     Begin {
@@ -88,7 +78,11 @@ impl Record {
         out.push(body_type(&self.body));
         out.extend_from_slice(&[0; HEADER_SIZE - RESERVED_START]);
         out.extend_from_slice(&payload);
-        if omit_checksum() {
+        #[cfg(feature = "test-breakage")]
+        let omit = breakage::armed(Breakage::OmittedChecksum);
+        #[cfg(not(feature = "test-breakage"))]
+        let omit = false;
+        if omit {
             out.extend_from_slice(&[0; CHECKSUM_LEN]);
         } else {
             let checksum = record_checksum(wal_id, offset, &out);
@@ -472,7 +466,11 @@ pub fn decode_record(
     expected_raw.copy_from_slice(checksum_bytes);
     let expected = u32::from_le_bytes(expected_raw);
     let actual = record_checksum(wal_id, offset, content);
-    if !omit_checksum() && expected != actual {
+    #[cfg(feature = "test-breakage")]
+    let omit = breakage::armed(Breakage::OmittedChecksum);
+    #[cfg(not(feature = "test-breakage"))]
+    let omit = false;
+    if !omit && expected != actual {
         return Err(WalError::ChecksumMismatch { expected, actual });
     }
 

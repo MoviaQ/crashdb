@@ -3131,10 +3131,7 @@ mod tests {
         assert_eq!(excluded_override, vec![(b"a".to_vec(), b"1".to_vec())]);
     }
 
-    #[test]
-    fn scan_detects_wrong_page_id_and_corrupt_leaf_in_batch() {
-        let mut bad_id = leaf(99, &[(b"b", b"2")]);
-        bad_id.page_id = 99;
+    fn fixture_with_page(bytes: &[u8; PAGE_SIZE]) -> Fixture {
         let mut fixture = Fixture::with_cache(
             0,
             [
@@ -3146,8 +3143,16 @@ mod tests {
         );
         fixture
             .file
-            .write_at(crate::store::page_offset(2).unwrap(), &bad_id.encode())
+            .write_at(crate::store::page_offset(2).unwrap(), bytes)
             .unwrap();
+        fixture
+    }
+
+    #[test]
+    fn scan_detects_wrong_page_id_and_corrupt_leaf_in_batch() {
+        let mut bad_id = leaf(99, &[(b"b", b"2")]);
+        bad_id.page_id = 99;
+        let mut fixture = fixture_with_page(&bad_id.encode());
         let err = collect_next_entry(&mut fixture.tree.scan(&mut fixture.file, ..).unwrap());
         assert!(matches!(
             err,
@@ -3155,6 +3160,73 @@ mod tests {
                 page_id: 2,
                 found: 99
             })
+        ));
+
+        let mut bad_checksum = leaf(2, &[(b"b", b"2")]).encode();
+        bad_checksum[PAGE_SIZE - 1] ^= 0x01;
+        let mut fixture = fixture_with_page(&bad_checksum);
+        let err = collect_next_entry(&mut fixture.tree.scan(&mut fixture.file, ..).unwrap());
+        assert!(matches!(
+            err,
+            Err(StoreError::DamagedPage {
+                page_id: 2,
+                cause: crate::format::FormatError::ChecksumMismatch { .. }
+            })
+        ));
+
+        let mut bad_body = leaf(2, &[(b"b", b"2")]).encode();
+        bad_body[crate::format::PAGE_HEADER_SIZE + 2] ^= 0x01;
+        let mut fixture = fixture_with_page(&bad_body);
+        let err = collect_next_entry(&mut fixture.tree.scan(&mut fixture.file, ..).unwrap());
+        assert!(matches!(
+            err,
+            Err(StoreError::DamagedPage {
+                page_id: 2,
+                cause: crate::format::FormatError::ChecksumMismatch { .. }
+            })
+        ));
+
+        let mut bad_reserved = leaf(2, &[(b"b", b"2")]).encode();
+        bad_reserved[6] = 1;
+        let checksum = crate::checksum::crc32c(&bad_reserved[..PAGE_SIZE - 4]);
+        bad_reserved[PAGE_SIZE - 4..].copy_from_slice(&checksum.to_le_bytes());
+        let mut fixture = fixture_with_page(&bad_reserved);
+        let err = collect_next_entry(&mut fixture.tree.scan(&mut fixture.file, ..).unwrap());
+        assert!(matches!(
+            err,
+            Err(StoreError::DamagedPage {
+                page_id: 2,
+                cause: crate::format::FormatError::NonZeroReserved {
+                    kind: "page",
+                    offset: 6
+                }
+            })
+        ));
+
+        let mut fixture = Fixture::with_cache(
+            0,
+            [
+                internal(0, &[(b"", 1), (b"b", 2), (b"c", 3)]),
+                leaf(1, &[(b"a", b"1")]),
+                leaf(2, &[(b"b", b"2")]),
+                leaf(3, &[(b"c", b"3")]),
+            ],
+            4,
+        );
+        fixture
+            .file
+            .write_at(crate::store::page_offset(2).unwrap(), &bad_body)
+            .unwrap();
+        let mut fallback = CountingFile::new(fixture.file);
+        fallback.fail_after_offset = Some(crate::store::page_offset(3).unwrap());
+        let mut scan = fixture.tree.scan(&mut fallback, ..).unwrap();
+        assert_eq!(scan.next_entry().unwrap().unwrap().key, b"a");
+        assert!(matches!(
+            scan.next_entry(),
+            Some(Err(StoreError::DamagedPage {
+                page_id: 2,
+                cause: crate::format::FormatError::ChecksumMismatch { .. }
+            }))
         ));
     }
 

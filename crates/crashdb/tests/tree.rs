@@ -51,7 +51,12 @@ type Rows = Vec<(Vec<u8>, Vec<u8>)>;
 
 const MAX_ROWS: usize = 200_000;
 
-fn scan(tree: &mut Tree, start: Bound<&[u8]>, end: Bound<&[u8]>) -> TestResult<Rows> {
+fn scan_limited(
+    tree: &mut Tree,
+    start: Bound<&[u8]>,
+    end: Bound<&[u8]>,
+    limit: usize,
+) -> TestResult<Rows> {
     let mut rows = Vec::new();
     for entry in tree.scan((start, end))? {
         let row = entry?;
@@ -60,12 +65,32 @@ fn scan(tree: &mut Tree, start: Bound<&[u8]>, end: Bound<&[u8]>) -> TestResult<R
         {
             return Err(format!("scan order violation: {:?} followed by {:?}", last, row.0).into());
         }
-        if rows.len() >= MAX_ROWS {
-            break;
+        if rows.len() >= limit {
+            return Err(format!("scan exceeded limit of {limit} rows").into());
         }
         rows.push(row);
     }
     Ok(rows)
+}
+
+fn scan(tree: &mut Tree, start: Bound<&[u8]>, end: Bound<&[u8]>) -> TestResult<Rows> {
+    scan_limited(tree, start, end, MAX_ROWS)
+}
+
+#[test]
+fn scan_limited_rejects_exceeding_cap() {
+    let mut tree = new_tree().unwrap();
+    for key in [b"a", b"b", b"c"] {
+        tree.insert(key, b"v").unwrap();
+    }
+    let err = scan_limited(&mut tree, Bound::Unbounded, Bound::Unbounded, 2).unwrap_err();
+    assert!(err.to_string().contains("exceeded limit of 2"));
+    assert_eq!(
+        scan_limited(&mut tree, Bound::Unbounded, Bound::Unbounded, 3)
+            .unwrap()
+            .len(),
+        3
+    );
 }
 
 fn assert_matches(tree: &mut Tree, model: &Model) {
@@ -396,10 +421,12 @@ fn scan_accepts_plain_ranges() {
         tree.insert(key, b"").unwrap();
     }
     let keys = |entries: crashdb::tree::Scan<'_, SimFile>| {
-        entries
-            .take(MAX_ROWS)
-            .map(|entry| entry.unwrap().0)
-            .collect::<Vec<_>>()
+        let mut out = Vec::new();
+        for entry in entries {
+            assert!(out.len() < MAX_ROWS, "scan exceeded limit of {MAX_ROWS}");
+            out.push(entry.unwrap().0);
+        }
+        out
     };
     assert_eq!(keys(tree.scan(..).unwrap()).len(), 3);
     let range = b"a".as_slice()..b"c".as_slice();
