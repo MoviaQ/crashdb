@@ -23,6 +23,8 @@ const INDEX_MIN_WIDTH: usize = 4;
 
 const INDEX_MAX_WIDTH: usize = 10;
 
+pub(crate) const MAX_KEY_LEN: usize = HISTORY_PREFIX.len() + TX_ID_WIDTH + 1 + INDEX_MAX_WIDTH;
+
 pub const NOT_FOUND_MESSAGE: &str = "No entry: the key was never changed, the change is older than the stored history, or it had no goal.";
 
 pub fn is_reserved_key(key: &[u8]) -> bool {
@@ -114,26 +116,30 @@ pub struct HistoryEntry {
     pub goal: String,
 }
 
+pub(crate) fn encode_header_value(commit_time: u64, goal: &str) -> Result<Vec<u8>, HistoryError> {
+    let chars = goal.chars().count();
+    if chars > MAX_GOAL_CHARS {
+        return Err(HistoryError::GoalTooManyChars { chars });
+    }
+    let bytes = goal.len();
+    if bytes > MAX_GOAL_BYTES {
+        return Err(HistoryError::GoalTooLong { bytes });
+    }
+    let Ok(goal_len) = u16::try_from(bytes) else {
+        return Err(HistoryError::GoalTooLong { bytes });
+    };
+    let total = HEADER_MIN_LEN.saturating_add(bytes);
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&HISTORY_FORMAT_VERSION.to_le_bytes());
+    out.extend_from_slice(&commit_time.to_le_bytes());
+    out.extend_from_slice(&goal_len.to_le_bytes());
+    out.extend_from_slice(goal.as_bytes());
+    Ok(out)
+}
+
 impl HistoryEntry {
     pub fn encode_value(&self) -> Result<Vec<u8>, HistoryError> {
-        let chars = self.goal.chars().count();
-        if chars > MAX_GOAL_CHARS {
-            return Err(HistoryError::GoalTooManyChars { chars });
-        }
-        let bytes = self.goal.len();
-        if bytes > MAX_GOAL_BYTES {
-            return Err(HistoryError::GoalTooLong { bytes });
-        }
-        let Ok(goal_len) = u16::try_from(bytes) else {
-            return Err(HistoryError::GoalTooLong { bytes });
-        };
-        let total = HEADER_MIN_LEN.saturating_add(bytes);
-        let mut out = Vec::with_capacity(total);
-        out.extend_from_slice(&HISTORY_FORMAT_VERSION.to_le_bytes());
-        out.extend_from_slice(&self.commit_time.to_le_bytes());
-        out.extend_from_slice(&goal_len.to_le_bytes());
-        out.extend_from_slice(self.goal.as_bytes());
-        Ok(out)
+        encode_header_value(self.commit_time, &self.goal)
     }
 
     pub fn decode_value(tx_id: u64, bytes: &[u8]) -> Result<Self, HistoryError> {
@@ -248,4 +254,14 @@ fn read_u64(bytes: &[u8]) -> u64 {
     let mut raw = [0_u8; 8];
     raw.copy_from_slice(bytes);
     u64::from_le_bytes(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_KEY_LEN, entry_key};
+
+    #[test]
+    fn max_key_len_matches_widest_entry_key() {
+        assert_eq!(entry_key(u64::MAX, u32::MAX).len(), MAX_KEY_LEN);
+    }
 }

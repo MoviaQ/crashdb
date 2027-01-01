@@ -147,7 +147,19 @@ fn update_by_processor(mut crc: u32, data: &[u8]) -> u32 {
     crc
 }
 
-fn update(crc: u32, data: &[u8]) -> u32 {
+pub fn crc32c(data: &[u8]) -> u32 {
+    crc32c_parts(&[data])
+}
+
+fn crc32c_parts_by_table(parts: &[&[u8]]) -> u32 {
+    let mut crc = !0u32;
+    for part in parts {
+        crc = update_by_table(crc, part);
+    }
+    !crc
+}
+
+pub fn crc32c_parts(parts: &[&[u8]]) -> u32 {
     #[cfg(target_arch = "aarch64")]
     let supported = std::arch::is_aarch64_feature_detected!("crc");
     #[cfg(target_arch = "x86_64")]
@@ -155,23 +167,24 @@ fn update(crc: u32, data: &[u8]) -> u32 {
 
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     if supported {
-        #[expect(
-            unsafe_code,
-            reason = "the processor instruction for CRC32C may be called only after detecting it"
-        )]
-        // SAFETY: the processor feature that the function enables was detected above.
-        return unsafe { update_by_processor(crc, data) };
+        let mut crc = !0u32;
+        for part in parts {
+            #[expect(
+                unsafe_code,
+                reason = "the processor instruction for CRC32C may be called only after detecting it"
+            )]
+            // SAFETY: the processor feature that the function enables was detected above.
+            let next = unsafe { update_by_processor(crc, part) };
+            crc = next;
+        }
+        return !crc;
     }
-    update_by_table(crc, data)
-}
-
-pub fn crc32c(data: &[u8]) -> u32 {
-    !update(!0, data)
+    crc32c_parts_by_table(parts)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CRC32C_POLY, crc32c, update, update_by_table};
+    use super::{CRC32C_POLY, crc32c, crc32c_parts, crc32c_parts_by_table, update_by_table};
 
     #[test]
     fn both_ways_of_counting_agree_at_every_length_and_alignment() {
@@ -179,7 +192,7 @@ mod tests {
         for start in 0..8 {
             for end in start..=data.len() {
                 let part = &data[start..end];
-                assert_eq!(update(!0, part), update_by_table(!0, part));
+                assert_eq!(crc32c(part), !update_by_table(!0, part));
             }
         }
     }
@@ -204,8 +217,8 @@ mod tests {
         }
         for len in (0..=65).chain([127, 128, 255, 1024, 4079, 4080, 4081, 4092, 8192]) {
             assert_eq!(
-                update(!0, &buf[..len]),
-                update_by_table(!0, &buf[..len]),
+                crc32c(&buf[..len]),
+                !update_by_table(!0, &buf[..len]),
                 "len={len}"
             );
         }
@@ -250,6 +263,36 @@ mod tests {
                 assert_ne!(crc32c(&mutated), expected);
                 assert_ne!(!update_by_table(!0, &mutated), expected);
             }
+        }
+    }
+
+    #[test]
+    fn parts_matches_single_buffer_across_splits_and_lengths() {
+        assert_eq!(crc32c_parts(&[]), crc32c(&[]));
+        assert_eq!(crc32c_parts(&[b""]), crc32c(&[]));
+        assert_eq!(crc32c_parts(&[b"123456789"]), 0xE306_9283);
+        assert_eq!(crc32c_parts(&[b"123", b"", b"4567", b"89"]), 0xE306_9283);
+
+        let data: Vec<u8> = (0..8200_u32)
+            .map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()[3])
+            .collect();
+        for &(a, b, c) in &[
+            (0, 0, 16),
+            (1, 3, 7),
+            (16, 24, 64),
+            (16, 24, 4120),
+            (13, 21, 5000),
+            (4079, 4081, 8200),
+            (4080, 4088, 8200),
+        ] {
+            let expected = crc32c(&data[..c]);
+            let parts = [&data[..a], &data[a..b], &data[b..c]];
+            assert_eq!(crc32c_parts(&parts), expected, "splits {a}, {b}, {c}");
+            assert_eq!(
+                crc32c_parts_by_table(&parts),
+                expected,
+                "table splits {a}, {b}, {c}"
+            );
         }
     }
 }
