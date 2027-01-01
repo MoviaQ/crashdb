@@ -646,9 +646,7 @@ fn a_journal_that_the_engine_could_not_have_written_is_refused() {
 
 #[test]
 fn replay_rejects_reserved_history_keys() {
-    let disk = SimDisk::new(1);
-    let wal_id = create(&disk).unwrap().superblock().wal_id;
-    let records = vec![
+    let records = [
         (
             1,
             1,
@@ -674,30 +672,18 @@ fn replay_rejects_reserved_history_keys() {
             },
         ),
     ];
-    let mut bytes = Vec::new();
-    for (lsn, tx_id, body) in &records {
-        let record = Record {
-            lsn: *lsn,
-            tx_id: *tx_id,
-            body: body.clone(),
-        };
-        let offset = u64::try_from(bytes.len()).unwrap();
-        bytes.extend(record.encode(offset, &wal_id).unwrap());
-    }
-    let mut file = disk.open(WAL_FILE).unwrap();
-    file.write_at(0, &bytes).unwrap();
-    file.sync().unwrap();
-    assert!(matches!(
-        Database::open(&disk),
-        Err(DbError::InconsistentJournal { .. })
-    ));
+    assert!(
+        matches!(
+            open_with_journal(&records).unwrap(),
+            Err(DbError::InconsistentJournal { lsn: 3 })
+        ),
+        "{records:?}"
+    );
 }
 
 #[test]
 fn replay_rejects_duplicate_keys_in_one_transaction() {
-    let disk = SimDisk::new(1);
-    let wal_id = create(&disk).unwrap().superblock().wal_id;
-    let records = vec![
+    let records = [
         (
             1,
             1,
@@ -731,31 +717,18 @@ fn replay_rejects_duplicate_keys_in_one_transaction() {
             },
         ),
     ];
-    let mut bytes = Vec::new();
-    for (lsn, tx_id, body) in &records {
-        let record = Record {
-            lsn: *lsn,
-            tx_id: *tx_id,
-            body: body.clone(),
-        };
-        let offset = u64::try_from(bytes.len()).unwrap();
-        bytes.extend(record.encode(offset, &wal_id).unwrap());
-    }
-    let mut file = disk.open(WAL_FILE).unwrap();
-    file.write_at(0, &bytes).unwrap();
-    file.sync().unwrap();
-    assert!(matches!(
-        Database::open(&disk),
-        Err(DbError::InconsistentJournal { .. })
-    ));
+    assert!(
+        matches!(
+            open_with_journal(&records).unwrap(),
+            Err(DbError::InconsistentJournal { lsn: 4 })
+        ),
+        "{records:?}"
+    );
 }
 
 #[test]
 fn replay_rejects_empty_goal_when_required() {
-    // Settings::default() has require_goal = true
-    let disk = SimDisk::new(1);
-    let wal_id = create(&disk).unwrap().superblock().wal_id;
-    let records = vec![
+    let records = [
         (
             1,
             1,
@@ -781,23 +754,13 @@ fn replay_rejects_empty_goal_when_required() {
             },
         ),
     ];
-    let mut bytes = Vec::new();
-    for (lsn, tx_id, body) in &records {
-        let record = Record {
-            lsn: *lsn,
-            tx_id: *tx_id,
-            body: body.clone(),
-        };
-        let offset = u64::try_from(bytes.len()).unwrap();
-        bytes.extend(record.encode(offset, &wal_id).unwrap());
-    }
-    let mut file = disk.open(WAL_FILE).unwrap();
-    file.write_at(0, &bytes).unwrap();
-    file.sync().unwrap();
-    assert!(matches!(
-        Database::open(&disk),
-        Err(DbError::InconsistentJournal { .. })
-    ));
+    assert!(
+        matches!(
+            open_with_journal(&records).unwrap(),
+            Err(DbError::InconsistentJournal { lsn: 3 })
+        ),
+        "{records:?}"
+    );
 }
 
 #[test]

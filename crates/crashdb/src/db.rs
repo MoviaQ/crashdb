@@ -434,14 +434,11 @@ impl<F: DiskFile> Recovery<F> {
                     if tx.tx_id != tx_id || usize::try_from(change_count) != Ok(tx.changes.len()) {
                         return Err(inconsistent());
                     }
-                    // Validate the replayed transaction with the same invariants
-                    // as `Transaction::validate`: reserved keys, duplicate keys,
-                    // and the goal requirement.
                     let settings = self.store.superblock().settings;
                     if settings.require_goal && tx.goal.is_empty() {
                         return Err(inconsistent());
                     }
-                    let mut keys = std::collections::HashSet::new();
+                    let mut keys = HashSet::new();
                     for change in &tx.changes {
                         if history::is_reserved_key(&change.key) {
                             return Err(inconsistent());
