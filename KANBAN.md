@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-044 | [Drzewo: walidacja stron po przejściu, głębokość liści i koniec skanu](docs/tasks.md#cd-044) ([#79](https://github.com/MoviaQ/crashdb/issues/79), [#80](https://github.com/MoviaQ/crashdb/issues/80), [#81](https://github.com/MoviaQ/crashdb/issues/81)) | OpenCode | — |
 
 ## Przegląd
 
@@ -49,8 +51,6 @@ Brak.
 
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
-| CD-044 | [Drzewo: walidacja stron po przejściu, głębokość liści i koniec skanu](docs/tasks.md#cd-044) ([#79](https://github.com/MoviaQ/crashdb/issues/79), [#80](https://github.com/MoviaQ/crashdb/issues/80), [#81](https://github.com/MoviaQ/crashdb/issues/81)) | Poprawki | 🟡 Średnie | — |
-
 | CD-047 | [Znacznik: błąd syncu zatrzymuje checkpoint i wyścig request](docs/tasks.md#cd-047) ([#85](https://github.com/MoviaQ/crashdb/issues/85)) | Poprawki | 🟡 Średnie | — |
 | CD-048 | [Historia: ograniczona pamięć przy czyszczeniu w set_settings](docs/tasks.md#cd-048) ([#86](https://github.com/MoviaQ/crashdb/issues/86)) | Poprawki | 🟡 Średnie | — |
 | CD-049 | [CLI: walidacja żądania przed otwarciem bazy i limit wejścia](docs/tasks.md#cd-049) ([#87](https://github.com/MoviaQ/crashdb/issues/87), [#88](https://github.com/MoviaQ/crashdb/issues/88)) | Poprawki | 🟡 Średnie | — |
