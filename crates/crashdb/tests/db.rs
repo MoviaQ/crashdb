@@ -4,7 +4,7 @@ use std::io::ErrorKind;
 
 use crashdb::db::{Condition, Database, DbError, Limit, Options, Transaction};
 use crashdb::disk::{Disk, DiskFile};
-use crashdb::format::Settings;
+use crashdb::format::{Settings, Superblock};
 use crashdb::history::{HistoryAnswer, HistoryEntry, header_key, is_reserved_key};
 use crashdb::mark::MARK_FILE;
 use crashdb::sim::{Fault, SimDisk, SimFile};
@@ -646,6 +646,125 @@ fn a_journal_that_the_engine_could_not_have_written_is_refused() {
 }
 
 #[test]
+fn replay_rejects_reserved_history_keys() {
+    let records = [
+        (
+            1,
+            1,
+            RecordBody::Begin {
+                goal: "test".to_string(),
+                confirmed_through: 0,
+            },
+        ),
+        (
+            2,
+            1,
+            RecordBody::Put {
+                key: b"_history/evil".to_vec(),
+                value: b"v".to_vec(),
+            },
+        ),
+        (
+            3,
+            1,
+            RecordBody::Commit {
+                commit_time: 0,
+                change_count: 1,
+            },
+        ),
+    ];
+    assert!(
+        matches!(
+            open_with_journal(&records).unwrap(),
+            Err(DbError::InconsistentJournal { lsn: 3 })
+        ),
+        "{records:?}"
+    );
+}
+
+#[test]
+fn replay_rejects_duplicate_keys_in_one_transaction() {
+    let records = [
+        (
+            1,
+            1,
+            RecordBody::Begin {
+                goal: "test".to_string(),
+                confirmed_through: 0,
+            },
+        ),
+        (
+            2,
+            1,
+            RecordBody::Put {
+                key: b"k".to_vec(),
+                value: b"v1".to_vec(),
+            },
+        ),
+        (
+            3,
+            1,
+            RecordBody::Put {
+                key: b"k".to_vec(),
+                value: b"v2".to_vec(),
+            },
+        ),
+        (
+            4,
+            1,
+            RecordBody::Commit {
+                commit_time: 0,
+                change_count: 2,
+            },
+        ),
+    ];
+    assert!(
+        matches!(
+            open_with_journal(&records).unwrap(),
+            Err(DbError::InconsistentJournal { lsn: 4 })
+        ),
+        "{records:?}"
+    );
+}
+
+#[test]
+fn replay_rejects_empty_goal_when_required() {
+    let records = [
+        (
+            1,
+            1,
+            RecordBody::Begin {
+                goal: String::new(),
+                confirmed_through: 0,
+            },
+        ),
+        (
+            2,
+            1,
+            RecordBody::Put {
+                key: b"k".to_vec(),
+                value: b"v".to_vec(),
+            },
+        ),
+        (
+            3,
+            1,
+            RecordBody::Commit {
+                commit_time: 0,
+                change_count: 1,
+            },
+        ),
+    ];
+    assert!(
+        matches!(
+            open_with_journal(&records).unwrap(),
+            Err(DbError::InconsistentJournal { lsn: 3 })
+        ),
+        "{records:?}"
+    );
+}
+
+#[test]
 fn a_journal_with_more_changes_than_a_transaction_may_have_is_refused() {
     let mut records = vec![(
         1,
@@ -978,6 +1097,67 @@ fn a_commit_after_a_failed_settings_change_survives_a_power_loss() {
         let passed = (1..100).find(|failed| !kept_after_failed_settings(seed, *failed).unwrap());
         assert!(passed.is_some_and(|first| first > 5), "{passed:?}");
     }
+}
+
+fn rewrite_newest_superblock_and_open(
+    edit: impl FnOnce(&mut Superblock),
+) -> TestResult<Result<Database<SimFile>, DbError>> {
+    let disk = SimDisk::new(1);
+    let db = create(&disk)?;
+    assert_eq!(db.superblock().generation, 2);
+    drop(db);
+    let mut file = disk.open(DATA_FILE)?;
+    let mut bytes = [0_u8; 4096];
+    file.read_exact_at(4096, &mut bytes)?;
+    let mut superblock = Superblock::decode(&bytes)?;
+    edit(&mut superblock);
+    file.write_at(4096, &superblock.encode())?;
+    file.sync()?;
+    drop(file);
+    Ok(Database::open_with(&disk, Options::default()))
+}
+
+#[test]
+fn open_with_refuses_a_superblock_whose_root_lies_outside_the_pages() -> TestResult {
+    for root in [1, 3, 13] {
+        let err = rewrite_newest_superblock_and_open(|superblock| {
+            superblock.root_page_id = root;
+        })?
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                DbError::Store(StoreError::PageOutOfRange {
+                    page_id,
+                    page_count: 3
+                }) if page_id == root
+            ),
+            "root {root}: {err:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn open_with_refuses_a_superblock_with_too_few_pages() -> TestResult {
+    for page_count in [0, 2] {
+        let err = rewrite_newest_superblock_and_open(|superblock| {
+            superblock.page_count = page_count;
+            superblock.root_page_id = 2;
+        })?
+        .unwrap_err();
+        assert!(
+            matches!(err, DbError::Store(StoreError::PageCountTooSmall { .. })),
+            "page_count {page_count}: {err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "storage error: the superblock has {page_count} pages, but a database needs at least 3"
+            )
+        );
+    }
+    Ok(())
 }
 
 #[test]

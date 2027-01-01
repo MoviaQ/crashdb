@@ -1062,6 +1062,40 @@ fn lsn_at_the_top_of_the_range_cannot_repeat() {
     assert_eq!(read.after_damage, Vec::new());
 }
 
+#[test]
+fn lsn_exhausted_reports_the_previous_lsn_not_the_next_one() {
+    let records = vec![
+        rec(
+            u64::MAX - 1,
+            1,
+            RecordBody::Put {
+                key: b"a".to_vec(),
+                value: b"1".to_vec(),
+            },
+        ),
+        rec(u64::MAX, 1, RecordBody::Delete { key: b"a".to_vec() }),
+        rec(
+            42,
+            1,
+            RecordBody::Commit {
+                commit_time: 5,
+                change_count: 0,
+            },
+        ),
+    ];
+    let (bytes, starts, _) = build(&records);
+    let read = read_bytes(&bytes, &wal_id());
+    assert_eq!(read.records, records[..2]);
+    assert_eq!(
+        read.damaged,
+        Some(crashdb::wal::Corruption {
+            offset: off(starts[2]),
+            error: WalError::LsnExhausted { found: u64::MAX }
+        })
+    );
+    assert_eq!(read.after_damage, Vec::new());
+}
+
 struct MeasuredFile {
     bytes: Vec<u8>,
     largest_read: Cell<usize>,

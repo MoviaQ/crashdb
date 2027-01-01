@@ -511,6 +511,33 @@ fn half_written_second_superblock_means_unfinished_creation() {
 }
 
 #[test]
+fn foreign_bytes_in_a_creation_superblock_are_not_an_interrupted_creation() {
+    let page = Page::new(PageType::Leaf, 2, 0, 1).encode();
+    let first = Superblock::new(1, 2, 3, 0, 0, Settings::default(), [0; 16]).encode();
+    for (place, value) in [(48, 0xFF), (49, 1), (55, 0x80)] {
+        let mut slot_a = first;
+        slot_a[place] = value;
+        let disk = SimDisk::new(1);
+        let mut file = disk.create(DATA_FILE).unwrap();
+        file.write_at(0, &slot_a).unwrap();
+        file.write_at(2 * PAGE, &page).unwrap();
+        drop(file);
+        assert!(
+            matches!(create(&disk), Err(StoreError::AlreadyExists)),
+            "position {place}"
+        );
+        let mut readback = vec![0; 3 * 4096];
+        let file = disk.open(DATA_FILE).unwrap();
+        file.read_exact_at(0, &mut readback).unwrap();
+        assert_eq!(&readback[..4096], &slot_a[..], "position {place}");
+        assert!(
+            matches!(Store::open(&disk), Err(StoreError::Superblock(_))),
+            "position {place}"
+        );
+    }
+}
+
+#[test]
 fn repeated_changes_do_not_grow_the_file_forever() {
     let (disk, mut store, mut model) = prepared(1).unwrap();
     let file = disk.open(DATA_FILE).unwrap();

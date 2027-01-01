@@ -400,7 +400,7 @@ fn walk<S: Source, E: From<S::Error>>(
                     let Some(expected) = previous.checked_add(1) else {
                         damaged = Some(Corruption {
                             offset: offset_u64,
-                            error: WalError::LsnExhausted { found: record.lsn },
+                            error: WalError::LsnExhausted { found: previous },
                         });
                         break;
                     };
