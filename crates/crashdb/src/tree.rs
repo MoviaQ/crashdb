@@ -23,6 +23,8 @@ pub const MAX_VALUE_LEN: usize = 1024;
 
 const MAX_DEPTH: usize = 64;
 
+const MAX_PATH_LEN: usize = MAX_DEPTH.saturating_add(1);
+
 const NO_CHILDREN: &str = "internal page has no children";
 const MANY_PATHS: &str = "more than one path leads to it";
 const OUTSIDE_RANGE: &str = "key outside the range given by the higher page";
@@ -354,7 +356,8 @@ impl Tree {
         } = self;
         let mut pager = Pager { file, cache };
         let mut page = pager.load_root(live, *root)?;
-        let mut path = vec![*root];
+        let mut path = [*root; MAX_PATH_LEN];
+        let mut path_len = 1_usize;
         loop {
             let node = Node::new(&page);
             match node.page_type() {
@@ -363,8 +366,7 @@ impl Tree {
                     if index == node.len()? {
                         return Ok(None);
                     }
-                    let (found, value) = node.entry(index)?;
-                    return Ok((found == key).then(|| value.to_vec()));
+                    return Ok(node.value_if_key_eq(index, key)?.map(<[u8]>::to_vec));
                 }
                 PageType::Internal => {
                     let not_after = node.count_while(key, Ordering::is_le)?;
@@ -372,15 +374,26 @@ impl Tree {
                         return Err(node.corrupt(NO_CHILDREN).into());
                     };
                     let child = node.child(index)?;
-                    if path.contains(&child) {
+                    if path
+                        .get(..path_len)
+                        .is_some_and(|seen| seen.contains(&child))
+                    {
                         return Err(TreeError::CorruptPage {
                             page_id: child,
                             reason: CYCLE,
                         }
                         .into());
                     }
-                    path.push(child);
                     page = pager.load_child(live, page, index)?;
+                    let Some(slot) = path.get_mut(path_len) else {
+                        return Err(TreeError::CorruptPage {
+                            page_id: child,
+                            reason: TOO_DEEP,
+                        }
+                        .into());
+                    };
+                    *slot = child;
+                    path_len = path_len.saturating_add(1);
                 }
             }
         }
@@ -1950,6 +1963,31 @@ mod tests {
             fixture.insert(b"z", b"").unwrap();
             assert_eq!(tree_err(fixture.rebuild(1, 10..)), cycle);
         }
+    }
+
+    #[test]
+    fn get_reports_malformed_leaf_page() {
+        let mut bad_leaf = Page::new(PageType::Leaf, 0, 1, 1);
+        bad_leaf.body[1..4].copy_from_slice(&[5, 0, 2]);
+        let mut fixture = Fixture::from_pages(0, [bad_leaf]);
+        assert_eq!(
+            tree_err(fixture.get(b"a")),
+            TreeError::CorruptPage {
+                page_id: 0,
+                reason: "entry extends past the page",
+            }
+        );
+
+        let mut bad_prefix = Page::new(PageType::Leaf, 0, 1, 1);
+        bad_prefix.body[0] = u8::MAX;
+        let mut fixture = Fixture::from_pages(0, [bad_prefix]);
+        assert_eq!(
+            tree_err(fixture.get(b"a")),
+            TreeError::CorruptPage {
+                page_id: 0,
+                reason: "entry extends past the page",
+            }
+        );
     }
 
     fn unwalked(root: u64, pages: impl IntoIterator<Item = Page>) -> Fixture {
