@@ -15,9 +15,38 @@ use crate::mark::{MARK_FILE, Mark, MarkProblem};
 use crate::store::{DEFAULT_CACHE_FRAMES, LogPosition, Store, StoreError};
 use crate::tree::{MAX_KEY_LEN, MAX_VALUE_LEN, Scan};
 use crate::wal::{
-    self, Found, MAX_GOAL_BYTES, MAX_GOAL_CHARS, MAX_TX_CHANGES, Record, RecordBody, WAL_FILE,
-    WalError,
+    self, Found, MAX_GOAL_BYTES, MAX_GOAL_CHARS, MAX_TX_CHANGES, Record, RecordBody, RecordBodyRef,
+    RecordRef, WAL_FILE, WalError,
 };
+
+const _: () = assert!(history::MAX_KEY_LEN <= MAX_KEY_LEN);
+const _: () = assert!(MAX_KEY_LEN <= MAX_VALUE_LEN);
+
+const SMALL_TX_LINEAR_LIMIT: usize = 16;
+
+enum SeenKeys<'a> {
+    Small,
+    Large(HashSet<&'a [u8]>),
+}
+
+impl<'a> SeenKeys<'a> {
+    fn for_changes(len: usize) -> Self {
+        if len <= SMALL_TX_LINEAR_LIMIT {
+            Self::Small
+        } else {
+            Self::Large(HashSet::with_capacity(len))
+        }
+    }
+
+    fn insert(&mut self, changes: &'a [Change], index: usize, key: &'a [u8]) -> bool {
+        match self {
+            Self::Small => changes
+                .get(..index)
+                .is_none_or(|earlier| earlier.iter().all(|c| c.key.as_slice() != key)),
+            Self::Large(set) => set.insert(key),
+        }
+    }
+}
 
 pub const DEFAULT_CHECKPOINT_BYTES: u64 = 4_194_304;
 
@@ -99,8 +128,8 @@ impl Transaction {
         within(Limit::GoalChars, self.goal.chars().count())?;
         within(Limit::GoalBytes, self.goal.len())?;
         within(Limit::Changes, self.changes.len())?;
-        let mut keys = HashSet::new();
-        for change in &self.changes {
+        let mut keys = SeenKeys::for_changes(self.changes.len());
+        for (index, change) in self.changes.iter().enumerate() {
             within(Limit::KeyBytes, change.key.len())?;
             if history::is_reserved_key(&change.key) {
                 return Err(DbError::ReservedKey {
@@ -110,7 +139,7 @@ impl Transaction {
             if let Some(value) = &change.value {
                 within(Limit::ValueBytes, value.len())?;
             }
-            if !keys.insert(change.key.as_slice()) {
+            if !keys.insert(&self.changes, index, change.key.as_slice()) {
                 return Err(DbError::DuplicateKey {
                     key: change.key.clone(),
                 });
@@ -438,16 +467,22 @@ impl<F: DiskFile> Recovery<F> {
                     if settings.require_goal && tx.goal.is_empty() {
                         return Err(inconsistent());
                     }
-                    let mut keys = HashSet::new();
-                    for change in &tx.changes {
+                    let mut keys = SeenKeys::for_changes(tx.changes.len());
+                    for (index, change) in tx.changes.iter().enumerate() {
                         if history::is_reserved_key(&change.key) {
                             return Err(inconsistent());
                         }
-                        if !keys.insert(change.key.as_slice()) {
+                        if !keys.insert(&tx.changes, index, change.key.as_slice()) {
                             return Err(inconsistent());
                         }
                     }
-                    apply_committed(&mut self.store, tx_id, commit_time, &tx.goal, &tx.changes)?;
+                    apply_committed_owned(
+                        &mut self.store,
+                        tx_id,
+                        commit_time,
+                        &tx.goal,
+                        tx.changes,
+                    )?;
                     self.last_tx = tx_id;
                     self.last_lsn = lsn;
                 }
@@ -639,7 +674,10 @@ impl<F: DiskFile> Database<F> {
             .last_tx
             .checked_add(1)
             .ok_or(DbError::NumbersExhausted)?;
-        let mut bytes = Vec::new();
+        let total_len = group.iter().fold(0_usize, |acc, transaction| {
+            acc.saturating_add(encoded_tx_len(transaction, self.last_tx, commit_time))
+        });
+        let mut bytes = Vec::with_capacity(total_len);
         let mut first_len = 0;
         let mut tx_id = self.last_tx;
         let mut last_lsn = self.last_lsn;
@@ -660,7 +698,7 @@ impl<F: DiskFile> Database<F> {
         self.append_durably(&bytes, first_len)
             .map_err(GroupFailure::Unknown)?;
         for (tx_id, transaction) in (first_tx..).zip(group) {
-            apply_committed(
+            apply_committed_borrowed(
                 &mut self.store,
                 tx_id,
                 commit_time,
@@ -710,32 +748,32 @@ impl<F: DiskFile> Database<F> {
     ) -> Result<u64, DbError> {
         let journal_id = self.store.superblock().wal_id;
         let change_count = u32::try_from(transaction.changes.len()).map_err(io::Error::other)?;
-        let begin = RecordBody::Begin {
-            goal: transaction.goal.clone(),
-            confirmed_through: self.last_tx,
-        };
-        let changes = transaction.changes.iter().map(|change| {
-            let key = change.key.clone();
-            match &change.value {
-                Some(value) => RecordBody::Put {
-                    key,
-                    value: value.clone(),
-                },
-                None => RecordBody::Delete { key },
-            }
-        });
-        let commit = RecordBody::Commit {
-            commit_time,
-            change_count,
-        };
-
         let mut lsn = after_lsn;
-        for body in std::iter::once(begin).chain(changes).chain([commit]) {
+        let mut append = |body: RecordBodyRef<'_>| -> Result<(), DbError> {
             lsn = lsn.checked_add(1).ok_or(DbError::NumbersExhausted)?;
             let written = u64::try_from(bytes.len()).map_err(io::Error::other)?;
             let offset = self.journal_len.saturating_add(written);
-            bytes.extend(Record { lsn, tx_id, body }.encode(offset, &journal_id)?);
+            RecordRef { lsn, tx_id, body }.encode_into(bytes, offset, &journal_id)?;
+            Ok(())
+        };
+        append(RecordBodyRef::Begin {
+            goal: &transaction.goal,
+            confirmed_through: self.last_tx,
+        })?;
+        for change in &transaction.changes {
+            let body = match &change.value {
+                Some(value) => RecordBodyRef::Put {
+                    key: &change.key,
+                    value,
+                },
+                None => RecordBodyRef::Delete { key: &change.key },
+            };
+            append(body)?;
         }
+        append(RecordBodyRef::Commit {
+            commit_time,
+            change_count,
+        })?;
         Ok(lsn)
     }
 
@@ -871,70 +909,161 @@ impl<F: DiskFile> Database<F> {
     }
 }
 
-type BatchEntry = (Vec<u8>, Option<Vec<u8>>);
+fn encoded_tx_len(transaction: &Transaction, confirmed_through: u64, commit_time: u64) -> usize {
+    let mut len = wal::encoded_record_len_hint(RecordBodyRef::Begin {
+        goal: &transaction.goal,
+        confirmed_through,
+    });
+    for change in &transaction.changes {
+        let body = match &change.value {
+            Some(value) => RecordBodyRef::Put {
+                key: &change.key,
+                value,
+            },
+            None => RecordBodyRef::Delete { key: &change.key },
+        };
+        len = len.saturating_add(wal::encoded_record_len_hint(body));
+    }
+    len.saturating_add(wal::encoded_record_len_hint(RecordBodyRef::Commit {
+        commit_time,
+        change_count: 0,
+    }))
+}
 
-fn apply_committed<F: DiskFile>(
+struct HistoryUpdate {
+    header: Option<(Vec<u8>, Vec<u8>)>,
+    expired_keys: Vec<Vec<u8>>,
+    record_entries: bool,
+}
+
+fn check_entry_len(key: &[u8], value: Option<&[u8]>) -> Result<(), DbError> {
+    if key.len() > MAX_KEY_LEN {
+        return Err(DbError::LimitExceeded {
+            limit: Limit::KeyBytes,
+            actual: key.len(),
+        });
+    }
+    if let Some(value) = value
+        && value.len() > MAX_VALUE_LEN
+    {
+        return Err(DbError::LimitExceeded {
+            limit: Limit::ValueBytes,
+            actual: value.len(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_and_prepare_history<F: DiskFile>(
+    store: &mut Store<F>,
+    tx_id: u64,
+    commit_time: u64,
+    goal: &str,
+    changes: &[Change],
+) -> Result<HistoryUpdate, DbError> {
+    for change in changes {
+        check_entry_len(&change.key, change.value.as_deref())?;
+    }
+    let limit = store.superblock().settings.history_len;
+    let record_entries = limit != 0;
+    let header = if record_entries && !goal.is_empty() {
+        let key = history::header_key(tx_id);
+        let value = history::encode_header_value(commit_time, goal)?;
+        check_entry_len(&key, Some(&value))?;
+        Some((key, value))
+    } else {
+        None
+    };
+    if record_entries {
+        let Ok(count) = u32::try_from(changes.len()) else {
+            return Err(DbError::NumbersExhausted);
+        };
+        if 1_u32.checked_add(count).is_none() {
+            return Err(DbError::NumbersExhausted);
+        }
+    }
+    let expired_keys = if limit != u64::MAX
+        && limit != 0
+        && let Some(old_tx) = tx_id.checked_sub(limit)
+        && old_tx != 0
+    {
+        let keys = collect_history_tx(store, old_tx)?;
+        for key in &keys {
+            check_entry_len(key, None)?;
+        }
+        keys
+    } else {
+        Vec::new()
+    };
+    Ok(HistoryUpdate {
+        header,
+        expired_keys,
+        record_entries,
+    })
+}
+
+fn finish_history<F: DiskFile>(
+    store: &mut Store<F>,
+    header: Option<(Vec<u8>, Vec<u8>)>,
+    expired_keys: Vec<Vec<u8>>,
+) -> Result<(), DbError> {
+    if let Some((key, value)) = header {
+        store.insert_owned(key, value).map_err(StoreError::from)?;
+    }
+    for key in expired_keys {
+        store.delete_owned(key).map_err(StoreError::from)?;
+    }
+    Ok(())
+}
+
+fn apply_committed_borrowed<F: DiskFile>(
     store: &mut Store<F>,
     tx_id: u64,
     commit_time: u64,
     goal: &str,
     changes: &[Change],
 ) -> Result<(), DbError> {
-    let mut batch: Vec<BatchEntry> =
-        Vec::with_capacity(changes.len().saturating_mul(2).saturating_add(1));
+    let history = validate_and_prepare_history(store, tx_id, commit_time, goal, changes)?;
+    let mut index = 1_u32;
     for change in changes {
-        batch.push((change.key.clone(), change.value.clone()));
-    }
-    let limit = store.superblock().settings.history_len;
-    if limit != 0 {
-        if !goal.is_empty() {
-            let header = HistoryEntry {
-                tx_id,
-                commit_time,
-                goal: goal.to_owned(),
-            }
-            .encode_value()?;
-            batch.push((history::header_key(tx_id), Some(header)));
+        match &change.value {
+            Some(value) => store.insert(&change.key, value),
+            None => store.delete(&change.key),
         }
-        let mut index = 1_u32;
-        for change in changes {
-            batch.push((history::entry_key(tx_id, index), Some(change.key.clone())));
-            index = index.checked_add(1).ok_or(DbError::NumbersExhausted)?;
+        .map_err(StoreError::from)?;
+        if history.record_entries {
+            store
+                .insert_owned(history::entry_key(tx_id, index), change.key.clone())
+                .map_err(StoreError::from)?;
+            index = index.saturating_add(1);
         }
     }
-    if limit != u64::MAX
-        && limit != 0
-        && let Some(old_tx) = tx_id.checked_sub(limit)
-        && old_tx != 0
-    {
-        for key in collect_history_tx(store, old_tx)? {
-            batch.push((key, None));
+    finish_history(store, history.header, history.expired_keys)
+}
+
+fn apply_committed_owned<F: DiskFile>(
+    store: &mut Store<F>,
+    tx_id: u64,
+    commit_time: u64,
+    goal: &str,
+    changes: Vec<Change>,
+) -> Result<(), DbError> {
+    let history = validate_and_prepare_history(store, tx_id, commit_time, goal, &changes)?;
+    let mut index = 1_u32;
+    for change in changes {
+        if history.record_entries {
+            store
+                .insert_owned(history::entry_key(tx_id, index), change.key.clone())
+                .map_err(StoreError::from)?;
+            index = index.saturating_add(1);
         }
-    }
-    for (key, value) in &batch {
-        if key.len() > MAX_KEY_LEN {
-            return Err(DbError::LimitExceeded {
-                limit: Limit::KeyBytes,
-                actual: key.len(),
-            });
-        }
-        if let Some(value) = value
-            && value.len() > MAX_VALUE_LEN
-        {
-            return Err(DbError::LimitExceeded {
-                limit: Limit::ValueBytes,
-                actual: value.len(),
-            });
-        }
-    }
-    for (key, value) in batch {
-        match value {
-            Some(value) => store.insert(&key, &value),
-            None => store.delete(&key),
+        match change.value {
+            Some(value) => store.insert_owned(change.key, value),
+            None => store.delete_owned(change.key),
         }
         .map_err(StoreError::from)?;
     }
-    Ok(())
+    finish_history(store, history.header, history.expired_keys)
 }
 
 fn collect_history_tx<F: DiskFile>(
@@ -943,10 +1072,9 @@ fn collect_history_tx<F: DiskFile>(
 ) -> Result<Vec<Vec<u8>>, DbError> {
     let (start, end) = history::tx_key_range(tx_id);
     let mut keys = Vec::new();
-    let scan = store.scan(start.as_slice()..end.as_slice())?;
-    for entry in scan {
-        let (key, _value) = entry?;
-        keys.push(key);
+    let mut scan = store.scan(start.as_slice()..end.as_slice())?;
+    while let Some(entry) = scan.next_entry() {
+        keys.push(entry?.key.to_vec());
     }
     Ok(keys)
 }
@@ -1043,4 +1171,69 @@ fn new_journal_id() -> [u8; WAL_ID_LEN] {
         *half = RandomState::new().hash_one(0_u8).to_le_bytes();
     }
     id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::SimDisk;
+
+    #[test]
+    fn seen_keys_switches_at_small_tx_limit() {
+        assert!(matches!(
+            SeenKeys::for_changes(SMALL_TX_LINEAR_LIMIT),
+            SeenKeys::Small
+        ));
+        assert!(matches!(
+            SeenKeys::for_changes(SMALL_TX_LINEAR_LIMIT.saturating_add(1)),
+            SeenKeys::Large(_)
+        ));
+    }
+
+    #[test]
+    fn encoded_tx_len_matches_actual_encoded_bytes() {
+        let disk = SimDisk::new(1);
+        let db = Database::create(&disk, Settings::default()).unwrap();
+        let mut tx = Transaction::new("size check");
+        tx.put(b"a", b"value");
+        tx.delete(b"b");
+        let mut buf = Vec::new();
+        let _lsn = db.encode(&mut buf, 1, 0, &tx, 42).unwrap();
+        assert_eq!(encoded_tx_len(&tx, 0, 42), buf.len());
+    }
+
+    #[test]
+    fn apply_committed_validates_all_entries_before_mutating_store() {
+        let disk = SimDisk::new(1);
+        let mut db = Database::create(&disk, Settings::default()).unwrap();
+        let changes = vec![
+            Change {
+                key: b"first".to_vec(),
+                value: Some(b"ok".to_vec()),
+                condition: None,
+            },
+            Change {
+                key: vec![b'k'; MAX_KEY_LEN.saturating_add(1)],
+                value: Some(b"bad".to_vec()),
+                condition: None,
+            },
+        ];
+        assert!(matches!(
+            apply_committed_borrowed(&mut db.store, 1, 10, "g", &changes),
+            Err(DbError::LimitExceeded {
+                limit: Limit::KeyBytes,
+                ..
+            })
+        ));
+        assert_eq!(db.store.get(b"first").unwrap(), None);
+
+        assert!(matches!(
+            apply_committed_owned(&mut db.store, 1, 10, "g", changes),
+            Err(DbError::LimitExceeded {
+                limit: Limit::KeyBytes,
+                ..
+            })
+        ));
+        assert_eq!(db.store.get(b"first").unwrap(), None);
+    }
 }
