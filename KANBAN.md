@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-046 | [WAL: niezmienniki odtwarzania i diagnostyka LSN](docs/tasks.md#cd-046) ([#84](https://github.com/MoviaQ/crashdb/issues/84)) | Mistral Vibe | Gałąź `cd-046-wal-replay-invariants-v2`. (1) `Recovery::replay` waliduje odtwarzane transakcje przy `Commit` z tymi samymi niezmiennikami co `Transaction::validate`: zarezerwowane klucze `_history/`, duplikaty kluczy w jednej transakcji, pusty cel przy `require_goal = true` — zwraca `InconsistentJournal` z LSN rekordu. (2) `WalError::LsnExhausted` przechowuje wygaszony poprzedni LSN zamiast LSN następnego rekordu. Nowe testy: `replay_rejects_reserved_history_keys`, `replay_rejects_duplicate_keys_in_one_transaction`, `replay_rejects_empty_goal_when_required`, `lsn_exhausted_reports_the_previous_lsn_not_the_next_one`. Lokalnie na macOS: `scripts/check.sh` OK (exit 0). Nie sprawdzono: Linux, CI. |
 
 ## Przegląd
 
@@ -49,7 +51,6 @@ Brak.
 |---|---|---|---|---|
 | CD-044 | [Drzewo: walidacja stron po przejściu, głębokość liści i koniec skanu](docs/tasks.md#cd-044) ([#79](https://github.com/MoviaQ/crashdb/issues/79), [#80](https://github.com/MoviaQ/crashdb/issues/80), [#81](https://github.com/MoviaQ/crashdb/issues/81)) | Poprawki | 🟡 Średnie | — |
 | CD-045 | [Store: walidacja superblocka i przerwanego tworzenia](docs/tasks.md#cd-045) ([#82](https://github.com/MoviaQ/crashdb/issues/82), [#83](https://github.com/MoviaQ/crashdb/issues/83)) | Poprawki | 🟡 Średnie | — |
-| CD-046 | [WAL: niezmienniki odtwarzania i diagnostyka LSN](docs/tasks.md#cd-046) ([#84](https://github.com/MoviaQ/crashdb/issues/84)) | Poprawki | 🟢 Łatwe | — |
 | CD-047 | [Znacznik: błąd syncu zatrzymuje checkpoint i wyścig request](docs/tasks.md#cd-047) ([#85](https://github.com/MoviaQ/crashdb/issues/85)) | Poprawki | 🟡 Średnie | — |
 | CD-048 | [Historia: ograniczona pamięć przy czyszczeniu w set_settings](docs/tasks.md#cd-048) ([#86](https://github.com/MoviaQ/crashdb/issues/86)) | Poprawki | 🟡 Średnie | — |
 | CD-049 | [CLI: walidacja żądania przed otwarciem bazy i limit wejścia](docs/tasks.md#cd-049) ([#87](https://github.com/MoviaQ/crashdb/issues/87), [#88](https://github.com/MoviaQ/crashdb/issues/88)) | Poprawki | 🟡 Średnie | — |

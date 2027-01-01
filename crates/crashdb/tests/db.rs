@@ -645,6 +645,162 @@ fn a_journal_that_the_engine_could_not_have_written_is_refused() {
 }
 
 #[test]
+fn replay_rejects_reserved_history_keys() {
+    let disk = SimDisk::new(1);
+    let wal_id = create(&disk).unwrap().superblock().wal_id;
+    let records = vec![
+        (
+            1,
+            1,
+            RecordBody::Begin {
+                goal: "test".to_string(),
+                confirmed_through: 0,
+            },
+        ),
+        (
+            2,
+            1,
+            RecordBody::Put {
+                key: b"_history/evil".to_vec(),
+                value: b"v".to_vec(),
+            },
+        ),
+        (
+            3,
+            1,
+            RecordBody::Commit {
+                commit_time: 0,
+                change_count: 1,
+            },
+        ),
+    ];
+    let mut bytes = Vec::new();
+    for (lsn, tx_id, body) in &records {
+        let record = Record {
+            lsn: *lsn,
+            tx_id: *tx_id,
+            body: body.clone(),
+        };
+        let offset = u64::try_from(bytes.len()).unwrap();
+        bytes.extend(record.encode(offset, &wal_id).unwrap());
+    }
+    let mut file = disk.open(WAL_FILE).unwrap();
+    file.write_at(0, &bytes).unwrap();
+    file.sync().unwrap();
+    assert!(matches!(
+        Database::open(&disk),
+        Err(DbError::InconsistentJournal { .. })
+    ));
+}
+
+#[test]
+fn replay_rejects_duplicate_keys_in_one_transaction() {
+    let disk = SimDisk::new(1);
+    let wal_id = create(&disk).unwrap().superblock().wal_id;
+    let records = vec![
+        (
+            1,
+            1,
+            RecordBody::Begin {
+                goal: "test".to_string(),
+                confirmed_through: 0,
+            },
+        ),
+        (
+            2,
+            1,
+            RecordBody::Put {
+                key: b"k".to_vec(),
+                value: b"v1".to_vec(),
+            },
+        ),
+        (
+            3,
+            1,
+            RecordBody::Put {
+                key: b"k".to_vec(),
+                value: b"v2".to_vec(),
+            },
+        ),
+        (
+            4,
+            1,
+            RecordBody::Commit {
+                commit_time: 0,
+                change_count: 2,
+            },
+        ),
+    ];
+    let mut bytes = Vec::new();
+    for (lsn, tx_id, body) in &records {
+        let record = Record {
+            lsn: *lsn,
+            tx_id: *tx_id,
+            body: body.clone(),
+        };
+        let offset = u64::try_from(bytes.len()).unwrap();
+        bytes.extend(record.encode(offset, &wal_id).unwrap());
+    }
+    let mut file = disk.open(WAL_FILE).unwrap();
+    file.write_at(0, &bytes).unwrap();
+    file.sync().unwrap();
+    assert!(matches!(
+        Database::open(&disk),
+        Err(DbError::InconsistentJournal { .. })
+    ));
+}
+
+#[test]
+fn replay_rejects_empty_goal_when_required() {
+    // Settings::default() has require_goal = true
+    let disk = SimDisk::new(1);
+    let wal_id = create(&disk).unwrap().superblock().wal_id;
+    let records = vec![
+        (
+            1,
+            1,
+            RecordBody::Begin {
+                goal: String::new(),
+                confirmed_through: 0,
+            },
+        ),
+        (
+            2,
+            1,
+            RecordBody::Put {
+                key: b"k".to_vec(),
+                value: b"v".to_vec(),
+            },
+        ),
+        (
+            3,
+            1,
+            RecordBody::Commit {
+                commit_time: 0,
+                change_count: 1,
+            },
+        ),
+    ];
+    let mut bytes = Vec::new();
+    for (lsn, tx_id, body) in &records {
+        let record = Record {
+            lsn: *lsn,
+            tx_id: *tx_id,
+            body: body.clone(),
+        };
+        let offset = u64::try_from(bytes.len()).unwrap();
+        bytes.extend(record.encode(offset, &wal_id).unwrap());
+    }
+    let mut file = disk.open(WAL_FILE).unwrap();
+    file.write_at(0, &bytes).unwrap();
+    file.sync().unwrap();
+    assert!(matches!(
+        Database::open(&disk),
+        Err(DbError::InconsistentJournal { .. })
+    ));
+}
+
+#[test]
 fn a_journal_with_more_changes_than_a_transaction_may_have_is_refused() {
     let mut records = vec![(
         1,
