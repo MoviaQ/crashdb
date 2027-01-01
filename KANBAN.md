@@ -47,8 +47,21 @@ Brak.
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
 | CD-019 | [Zatwierdzanie grupowe i ponowny pomiar](docs/tasks.md#cd-019) | 5 | 🔴 Trudne | — |
+| CD-044 | [Drzewo: walidacja stron po przejściu, głębokość liści i koniec skanu](docs/tasks.md#cd-044) ([#79](https://github.com/MoviaQ/crashdb/issues/79), [#80](https://github.com/MoviaQ/crashdb/issues/80), [#81](https://github.com/MoviaQ/crashdb/issues/81)) | Poprawki | 🟡 Średnie | — |
+| CD-045 | [Store: walidacja superblocka i przerwanego tworzenia](docs/tasks.md#cd-045) ([#82](https://github.com/MoviaQ/crashdb/issues/82), [#83](https://github.com/MoviaQ/crashdb/issues/83)) | Poprawki | 🟡 Średnie | — |
+| CD-046 | [WAL: niezmienniki odtwarzania i diagnostyka LSN](docs/tasks.md#cd-046) ([#84](https://github.com/MoviaQ/crashdb/issues/84)) | Poprawki | 🟢 Łatwe | — |
+| CD-047 | [Znacznik: błąd syncu zatrzymuje checkpoint i wyścig request](docs/tasks.md#cd-047) ([#85](https://github.com/MoviaQ/crashdb/issues/85)) | Poprawki | 🟡 Średnie | — |
+| CD-048 | [Historia: ograniczona pamięć przy czyszczeniu w set_settings](docs/tasks.md#cd-048) ([#86](https://github.com/MoviaQ/crashdb/issues/86)) | Poprawki | 🟡 Średnie | — |
+| CD-049 | [CLI: walidacja żądania przed otwarciem bazy i limit wejścia](docs/tasks.md#cd-049) ([#87](https://github.com/MoviaQ/crashdb/issues/87), [#88](https://github.com/MoviaQ/crashdb/issues/88)) | Poprawki | 🟡 Średnie | — |
+| CD-050 | [CLI: komunikaty flag i pozycja --version](docs/tasks.md#cd-050) ([#89](https://github.com/MoviaQ/crashdb/issues/89)) | Poprawki | 🟢 Łatwe | — |
+| CD-051 | [CI i skrypty: filtr macOS, porządek temp, Python](docs/tasks.md#cd-051) ([#90](https://github.com/MoviaQ/crashdb/issues/90), [#91](https://github.com/MoviaQ/crashdb/issues/91)) | Poprawki | 🟢 Łatwe | — |
+| CD-052 | [Dokumentacja: status README, decyzja 0007, sekcje KANBAN](docs/tasks.md#cd-052) ([#92](https://github.com/MoviaQ/crashdb/issues/92), [#93](https://github.com/MoviaQ/crashdb/issues/93)) | Poprawki | 🟢 Łatwe | — |
+| CD-053 | [Benchmark: pomiar bez narzutu harnessu i metadane raportu](docs/tasks.md#cd-053) ([#94](https://github.com/MoviaQ/crashdb/issues/94), [#95](https://github.com/MoviaQ/crashdb/issues/95)) | Poprawki | 🟡 Średnie | — |
+| CD-054 | [Testy: mocniejsze asercje awarii, korupcji i mutantów](docs/tasks.md#cd-054) ([#96](https://github.com/MoviaQ/crashdb/issues/96), [#97](https://github.com/MoviaQ/crashdb/issues/97), [#98](https://github.com/MoviaQ/crashdb/issues/98), [#99](https://github.com/MoviaQ/crashdb/issues/99)) | Poprawki | 🟡 Średnie | — |
+| CD-056 | [Wydajność: klucze historii bez format!](docs/tasks.md#cd-056) ([#101](https://github.com/MoviaQ/crashdb/issues/101)) | 5 | 🟢 Łatwe | — |
+| CD-057 | [Wydajność: szybsze odczyty po kluczu (cache LRU i Tree::get)](docs/tasks.md#cd-057) ([#102](https://github.com/MoviaQ/crashdb/issues/102)) | 5 | 🟡 Średnie | — |
 
-Następne w kolejce: CD-019 (CD-015 w przeglądzie).
+Następne w kolejce: CD-044–CD-054, CD-056 i CD-057 z przeglądu 2026-12-31 oraz CD-019 (CD-015 w przeglądzie).
 
 ## Backlog
 
@@ -78,6 +91,12 @@ Zadania z tego etapu są w „Gotowe do wzięcia”.
 |---|---|---|---|
 | CD-037 | [Wydajność zapytań historii](docs/tasks.md#cd-037) ([#57](https://github.com/MoviaQ/crashdb/issues/57)) | 🟡 Średnie | CD-031 (zmiana formatu wymaga decyzji Macieja) |
 | CD-038 | [Ergonomia API biblioteki](docs/tasks.md#cd-038) ([#58](https://github.com/MoviaQ/crashdb/issues/58)) | 🟡 Średnie | CD-031 |
+
+### Poprawki po przeglądzie 2026-12-31
+
+| ID | Zadanie (1 PR) | Trudność | Warunek startu |
+|---|---|---|---|
+| CD-055 | [Wydajność: kodowanie dziennika i odtwarzanie bez zbędnych kopii](docs/tasks.md#cd-055) ([#100](https://github.com/MoviaQ/crashdb/issues/100)) | 🟡 Średnie | CD-019 (po scaleniu PR #77; wspólny kod commita) |
 
 ## Wersja 2 (poza MVP)
 
@@ -151,3 +170,4 @@ Zadania z tego etapu są w „Gotowe do wzięcia”.
 - 2026-12-26: Przegląd PR #65 i #66. Doszła karta CD-040 (błędy CLI), uwagi do PR #66 dopisane w karcie CD-016. CD-033 przeniesiono do „Gotowe”; CD-034 i CD-040 są gotowe do wzięcia.
 - 2026-12-28: Maciej zatwierdził decyzję 0020 (start bez czytania całej bazy). Claude Code skończył kod CD-043; karta w „Przegląd”.
 - 2026-12-28: PR #66 (CD-016) jest scalony (`395db33`) z otwartymi uwagami z karty CD-016. Scalono też CD-034 (PR #68), CD-039 (PR #69) i CD-018 (PR #70).
+- 2026-12-31: Przegląd całego repozytorium na `main` (`b0d61c1`) w dwóch rundach (5 + 4 subagentów `deepseek-v4.1-flash`) z rundą weryfikacji: zgłoszono 24 issues ([#79](https://github.com/MoviaQ/crashdb/issues/79)–[#102](https://github.com/MoviaQ/crashdb/issues/102)) i spakowano je w 14 paczek PR: CD-044–CD-057 (karty w `docs/tasks.md`). Gotowe do wzięcia: CD-044–CD-054, CD-056, CD-057; CD-055 czeka na CD-019/PR #77. Uwagi z CD-016 o `--all-features` i wykluczeniach po numerze linii nadal otwarte (nie dublowano ich jako nowych issues). Nie sprawdzono w tym przeglądzie: pełnego `scripts/check.sh` na `main`, Linux/CI, prawdziwego zaniku zasilania; reprodukcje badanych defektów robiono w tymczasowych kopiach.
