@@ -695,7 +695,7 @@ impl<F: DiskFile> Database<F> {
             }
         }
         #[cfg(not(feature = "test-breakage"))]
-        let _only_used_by_broken_versions = first_len;
+        let _ = first_len;
         self.journal.write_at(self.journal_len, bytes)?;
         self.journal.sync()
     }
