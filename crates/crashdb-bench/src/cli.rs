@@ -82,7 +82,7 @@ fn detect_cpu_with(
     uname_m.trim().to_owned()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn output_ok(program: &str, arguments: &[&str]) -> Option<String> {
     Command::new(program)
         .args(arguments)
@@ -214,6 +214,20 @@ mod tests {
     }
 
     #[test]
+    fn output_ok_returns_trimmed_stdout_only_on_success() {
+        assert_eq!(output_ok("echo", &["found"]), Some("found".to_owned()));
+        assert_eq!(output_ok("false", &[]), None);
+        assert_eq!(output_ok("no-such-program-here", &[]), None);
+    }
+
+    #[test]
+    fn detect_cpu_returns_a_non_empty_name() {
+        let cpu = detect_cpu();
+        assert_ne!(cpu.trim(), "");
+        assert_ne!(cpu, "xyzzy");
+    }
+
+    #[test]
     fn dir_guard_removes_directory_on_drop_and_remove() {
         let base = std::env::temp_dir().join(format!("crashdb-bench-guard-{}", std::process::id()));
         let dropped = base.join("dropped");
@@ -227,6 +241,11 @@ mod tests {
         std::fs::create_dir_all(&removed).unwrap();
         DirGuard::new(&removed).remove().unwrap();
         assert!(!removed.exists());
+
+        let file = base.join("not-a-dir");
+        std::fs::write(&file, b"file").unwrap();
+        let err = DirGuard::new(&file).remove().unwrap_err();
+        assert!(file.exists(), "{err}");
 
         std::fs::remove_dir_all(&base).unwrap();
     }
