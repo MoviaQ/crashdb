@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::{
     append_stderr, args::parse_bool, attach_mark_problem, complete_output, condition_value,
     db_error_response, format_iso8601, mark_problem_code, mark_problem_warning, parse_condition,
-    parse_json_strict, version_line, warning_line,
+    parse_json_strict, read_bounded, version_line, warning_line,
 };
 
 #[test]
@@ -378,5 +378,23 @@ fn maps_stdout_write_results_to_exit_codes() {
     assert_eq!(
         message.as_deref(),
         Some("failed to write output: disk full\nwarn")
+    );
+}
+
+#[test]
+fn read_bounded_accepts_exact_limit_and_rejects_one_byte_over() {
+    let ok = read_bounded(&b"12345"[..], 5, "from stdin").unwrap();
+    assert_eq!(ok, "12345");
+
+    let err = read_bounded(&b"123456"[..], 5, "from stdin").unwrap_err();
+    assert_eq!(err, "request from stdin exceeds maximum size of 5 bytes");
+
+    let err = read_bounded(&[0xff_u8; 6][..], 5, "file req.json").unwrap_err();
+    assert_eq!(err, "request file req.json exceeds maximum size of 5 bytes");
+
+    let err = read_bounded(&[0xff_u8; 5][..], 5, "from stdin").unwrap_err();
+    assert!(
+        err.starts_with("failed to read request from stdin:"),
+        "{err}"
     );
 }

@@ -313,6 +313,7 @@ impl<'de> Visitor<'de> for StrictVisitor {
 }
 
 const DUPLICATE_KEY_PREFIX: &str = "Duplicate key: ";
+const MAX_REQUEST_BYTES: u64 = 16 * 1024 * 1024;
 
 fn parse_json_strict(text: &str) -> Result<Value, String> {
     serde_json::from_str::<StrictValue>(text)
@@ -334,30 +335,20 @@ fn cmd_request(dir: &str, input: &RequestInput) -> CliOutput {
             return CliOutput::refused(error_response("invalid_request", &message).to_string());
         }
     };
-    let request: Value = match parse_json_strict(&request_str) {
+    let request_value: Value = match parse_json_strict(&request_str) {
         Ok(value) => value,
         Err(message) => {
-            return CliOutput::refused(
-                json!({
-                    "ok": false,
-                    "error": "invalid_request",
-                    "message": message
-                })
-                .to_string(),
-            );
+            return CliOutput::refused(error_response("invalid_request", &message).to_string());
         }
+    };
+    let request = match parse_request(&request_value) {
+        Ok(request) => request,
+        Err(response) => return CliOutput::refused(response.to_string()),
     };
     let disk = match RealFs::new(dir) {
         Ok(disk) => disk,
         Err(e) => {
-            return CliOutput::refused(
-                json!({
-                    "ok": false,
-                    "error": "storage_error",
-                    "message": e.to_string()
-                })
-                .to_string(),
-            );
+            return CliOutput::refused(error_response("storage_error", &e.to_string()).to_string());
         }
     };
     let mut db = match Database::open_with_report(&disk, Options::default()) {
@@ -368,7 +359,7 @@ fn cmd_request(dir: &str, input: &RequestInput) -> CliOutput {
             );
         }
     };
-    let response = attach_mark_problem(handle_request(&mut db, &request), db.mark_problem());
+    let response = attach_mark_problem(execute_request(&mut db, request), db.mark_problem());
     let warning = db
         .close()
         .err()
@@ -384,38 +375,77 @@ fn cmd_request(dir: &str, input: &RequestInput) -> CliOutput {
 fn read_request(input: &RequestInput) -> Result<String, String> {
     match input {
         RequestInput::Inline(text) => Ok(text.clone()),
-        RequestInput::File(path) => std::fs::read_to_string(path)
-            .map_err(|e| format!("failed to read request file {path}: {e}")),
-        RequestInput::Stdin => {
-            let mut text = String::new();
-            let _bytes = io::stdin()
-                .read_to_string(&mut text)
-                .map_err(|e| format!("failed to read request from stdin: {e}"))?;
-            Ok(text)
+        RequestInput::File(path) => {
+            let file = std::fs::File::open(path)
+                .map_err(|e| format!("failed to read request file {path}: {e}"))?;
+            read_bounded(file, MAX_REQUEST_BYTES, &format!("file {path}"))
         }
+        RequestInput::Stdin => read_bounded(io::stdin(), MAX_REQUEST_BYTES, "from stdin"),
     }
 }
 
-fn handle_request(db: &mut Database<crashdb::disk::RealFile>, request: &Value) -> Value {
+fn read_bounded(reader: impl Read, max_bytes: u64, source: &str) -> Result<String, String> {
+    let mut buf = Vec::new();
+    let _bytes = reader
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed to read request {source}: {e}"))?;
+    if u64::try_from(buf.len())
+        .ok()
+        .is_none_or(|len| len > max_bytes)
+    {
+        return Err(format!(
+            "request {source} exceeds maximum size of {max_bytes} bytes"
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("failed to read request {source}: {e}"))
+}
+
+enum ParsedRequest<'a> {
+    Get { key: &'a str },
+    Scan { from: &'a str, to: Option<&'a str> },
+    History { key: &'a str },
+    Write(Transaction),
+}
+
+fn parse_request(request: &Value) -> Result<ParsedRequest<'_>, Value> {
     let Some(obj) = request.as_object() else {
-        return error_response("invalid_request", "Request must be a JSON object");
+        return Err(error_response(
+            "invalid_request",
+            "Request must be a JSON object",
+        ));
     };
-    if obj.contains_key("get") {
-        return handle_get(db, obj);
+    if let Some(key) = obj.get("get") {
+        return parse_get_request(obj, key);
     }
-    if obj.contains_key("scan") {
-        return handle_scan(db, obj);
+    if let Some(scan) = obj.get("scan") {
+        return parse_scan_request(obj, scan);
     }
-    if obj.contains_key("history") {
-        return handle_history(db, obj);
+    if let Some(key) = obj.get("history") {
+        return parse_history_request(obj, key);
     }
     if obj.contains_key("changes") || obj.contains_key("goal") {
-        return handle_write(db, obj);
+        return parse_write_request(obj);
     }
-    error_response(
+    Err(error_response(
         "invalid_request",
         "Unknown request type. Expected get, scan, history, or a write with changes.",
-    )
+    ))
+}
+
+fn execute_request(
+    db: &mut Database<crashdb::disk::RealFile>,
+    request: ParsedRequest<'_>,
+) -> Value {
+    match request {
+        ParsedRequest::Get { key } => execute_get(db, key),
+        ParsedRequest::Scan { from, to } => execute_scan(db, from, to),
+        ParsedRequest::History { key } => execute_history(db, key),
+        ParsedRequest::Write(tx) => match db.commit(&tx) {
+            Ok(tx_id) => json!({"ok": true, "tx": tx_id}),
+            Err(e) => db_error_response(&e),
+        },
+    }
 }
 
 fn validate_fields(obj: &serde_json::Map<String, Value>, allowed: &[&str]) -> Result<(), Value> {
@@ -430,19 +460,21 @@ fn validate_fields(obj: &serde_json::Map<String, Value>, allowed: &[&str]) -> Re
     Ok(())
 }
 
-fn handle_get(
-    db: &mut Database<crashdb::disk::RealFile>,
-    obj: &serde_json::Map<String, Value>,
-) -> Value {
-    if let Err(e) = validate_fields(obj, &["get"]) {
-        return e;
-    }
-    let Some(key) = obj.get("get") else {
-        return error_response("invalid_request", "Missing get field");
-    };
+fn parse_get_request<'a>(
+    obj: &'a serde_json::Map<String, Value>,
+    key: &'a Value,
+) -> Result<ParsedRequest<'a>, Value> {
+    validate_fields(obj, &["get"])?;
     let Some(key_str) = key.as_str() else {
-        return error_response("invalid_request", "get: key must be a string");
+        return Err(error_response(
+            "invalid_request",
+            "get: key must be a string",
+        ));
     };
+    Ok(ParsedRequest::Get { key: key_str })
+}
+
+fn execute_get(db: &mut Database<crashdb::disk::RealFile>, key_str: &str) -> Value {
     match db.get(key_str.as_bytes()) {
         Ok(Some(value)) => match String::from_utf8(value) {
             Ok(s) => json!({"ok": true, "value": s}),
@@ -453,36 +485,35 @@ fn handle_get(
     }
 }
 
-fn handle_scan(
-    db: &mut Database<crashdb::disk::RealFile>,
-    obj: &serde_json::Map<String, Value>,
-) -> Value {
-    if let Err(e) = validate_fields(obj, &["scan"]) {
-        return e;
-    }
-    let Some(scan) = obj.get("scan") else {
-        return error_response("invalid_request", "Missing scan field");
-    };
+fn parse_scan_request<'a>(
+    obj: &'a serde_json::Map<String, Value>,
+    scan: &'a Value,
+) -> Result<ParsedRequest<'a>, Value> {
+    validate_fields(obj, &["scan"])?;
     let Some(scan_obj) = scan.as_object() else {
-        return error_response("invalid_request", "scan: expected an object");
+        return Err(error_response(
+            "invalid_request",
+            "scan: expected an object",
+        ));
     };
-    if let Err(e) = validate_fields(scan_obj, &["from", "to"]) {
-        return e;
-    }
+    validate_fields(scan_obj, &["from", "to"])?;
     let from = match scan_obj.get("from") {
-        Some(v) => match v.as_str() {
-            Some(s) => s,
-            None => return error_response("invalid_request", "scan.from must be a string"),
-        },
+        Some(v) => v
+            .as_str()
+            .ok_or_else(|| error_response("invalid_request", "scan.from must be a string"))?,
         None => "",
     };
     let to = match scan_obj.get("to") {
-        Some(v) => match v.as_str() {
-            Some(s) => Some(s),
-            None => return error_response("invalid_request", "scan.to must be a string"),
-        },
+        Some(v) => Some(
+            v.as_str()
+                .ok_or_else(|| error_response("invalid_request", "scan.to must be a string"))?,
+        ),
         None => None,
     };
+    Ok(ParsedRequest::Scan { from, to })
+}
+
+fn execute_scan(db: &mut Database<crashdb::disk::RealFile>, from: &str, to: Option<&str>) -> Value {
     let range: &[u8] = from.as_bytes();
     let scan_result = match to {
         Some(to_str) => db.scan(range..to_str.as_bytes()),
@@ -517,19 +548,21 @@ fn collect_scan_items(iterator: crashdb::tree::Scan<'_, crashdb::disk::RealFile>
     json!({"ok": true, "items": items, "skipped": skipped})
 }
 
-fn handle_history(
-    db: &mut Database<crashdb::disk::RealFile>,
-    obj: &serde_json::Map<String, Value>,
-) -> Value {
-    if let Err(e) = validate_fields(obj, &["history"]) {
-        return e;
-    }
-    let Some(key) = obj.get("history") else {
-        return error_response("invalid_request", "Missing history field");
-    };
+fn parse_history_request<'a>(
+    obj: &'a serde_json::Map<String, Value>,
+    key: &'a Value,
+) -> Result<ParsedRequest<'a>, Value> {
+    validate_fields(obj, &["history"])?;
     let Some(key_str) = key.as_str() else {
-        return error_response("invalid_request", "history: key must be a string");
+        return Err(error_response(
+            "invalid_request",
+            "history: key must be a string",
+        ));
     };
+    Ok(ParsedRequest::History { key: key_str })
+}
+
+fn execute_history(db: &mut Database<crashdb::disk::RealFile>, key_str: &str) -> Value {
     match db.history(key_str.as_bytes()) {
         Ok(HistoryAnswer::Found(entry)) => {
             json!({
@@ -549,41 +582,34 @@ fn handle_history(
     }
 }
 
-fn handle_write<'a>(
-    db: &mut Database<crashdb::disk::RealFile>,
+fn parse_write_request<'a>(
     obj: &'a serde_json::Map<String, Value>,
-) -> Value {
-    if let Err(e) = validate_fields(obj, &["goal", "changes"]) {
-        return e;
-    }
+) -> Result<ParsedRequest<'a>, Value> {
+    validate_fields(obj, &["goal", "changes"])?;
     let goal = match obj.get("goal") {
-        Some(v) => match v.as_str() {
-            Some(s) => s,
-            None => return error_response("invalid_request", "goal must be a string"),
-        },
+        Some(v) => v
+            .as_str()
+            .ok_or_else(|| error_response("invalid_request", "goal must be a string"))?,
         None => "",
     };
     let Some(changes) = obj.get("changes").and_then(Value::as_array) else {
-        return error_response("invalid_request", "Write request must have a changes array");
+        return Err(error_response(
+            "invalid_request",
+            "Write request must have a changes array",
+        ));
     };
     if changes.is_empty() {
-        return error_response(
+        return Err(error_response(
             "invalid_request",
             "Write request must have at least one change",
-        );
+        ));
     }
     let mut tx = Transaction::new(goal);
     let mut seen_keys: HashSet<&'a str> = HashSet::new();
     for change in changes {
-        match parse_change(change, &mut seen_keys, &mut tx) {
-            Ok(()) => {}
-            Err(e) => return e,
-        }
+        parse_change(change, &mut seen_keys, &mut tx)?;
     }
-    match db.commit(&tx) {
-        Ok(tx_id) => json!({"ok": true, "tx": tx_id}),
-        Err(e) => db_error_response(&e),
-    }
+    Ok(ParsedRequest::Write(tx))
 }
 
 fn parse_change<'a>(
