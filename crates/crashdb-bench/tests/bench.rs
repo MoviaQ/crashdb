@@ -104,6 +104,7 @@ fn report_has_every_measurement_and_the_time_breakdown() {
         "full scan",
         "startup",
         "load",
+        "Performance goal",
         "Where crashdb loses",
         "Where crashdb spends its time",
         "data.wal sync",
@@ -126,6 +127,20 @@ fn only_the_history_off_engine_turns_history_off() {
         assert_eq!(
             db.superblock().settings.history_len,
             history_len,
+            "{kind:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[test]
+fn only_grouped_crashdb_takes_commits_from_many_threads_at_once() {
+    for kind in Kind::ALL {
+        let dir = temp_dir(&format!("group-{kind:?}"));
+        let engine = kind.create(&dir).unwrap();
+        assert_eq!(
+            engine.group_writer().is_some(),
+            matches!(kind, Kind::Crashdb | Kind::CrashdbNoHistory),
             "{kind:?}"
         );
         std::fs::remove_dir_all(&dir).unwrap();

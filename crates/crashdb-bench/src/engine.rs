@@ -4,6 +4,7 @@ use std::path::Path;
 use crashdb::db::{Database, Transaction};
 use crashdb::disk::{DiskFile, RealFs};
 use crashdb::format::Settings;
+use crashdb::shared::SharedDatabase;
 use heed::types::Bytes;
 use heed::{Env, EnvOpenOptions};
 use rusqlite::{Connection, OptionalExtension};
@@ -56,6 +57,10 @@ impl Scanned {
     }
 }
 
+pub trait GroupWriter: Sync {
+    fn commit(&self, pair: Pair) -> Result<()>;
+}
+
 pub trait Engine {
     fn write(&mut self, batch: &[Pair]) -> Result<()>;
     fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>>;
@@ -64,11 +69,16 @@ pub trait Engine {
     fn close(self: Box<Self>) -> Result<()> {
         Ok(())
     }
+
+    fn group_writer(&self) -> Option<&dyn GroupWriter> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Crashdb,
+    CrashdbUngrouped,
     CrashdbNoHistory,
     Sqlite,
     Lmdb,
@@ -76,8 +86,9 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Crashdb,
+        Self::CrashdbUngrouped,
         Self::CrashdbNoHistory,
         Self::Sqlite,
         Self::Lmdb,
@@ -87,6 +98,7 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Crashdb => "crashdb",
+            Self::CrashdbUngrouped => "crashdb, no grouping",
             Self::CrashdbNoHistory => "crashdb, history off",
             Self::Sqlite => "SQLite",
             Self::Lmdb => "LMDB, full sync",
@@ -97,7 +109,10 @@ impl Kind {
     pub fn settings(self) -> &'static str {
         match self {
             Self::Crashdb => {
-                "default settings: goal required, history of 100000 transactions, 4 MiB page cache, checkpoint after 4 MiB of journal, `fsync` of the journal in every commit"
+                "default settings: goal required, history of 100000 transactions, 4 MiB page cache, checkpoint after 4 MiB of journal, `fsync` of the journal once per group of commits waiting at the same time"
+            }
+            Self::CrashdbUngrouped => {
+                "as `crashdb`, but threads queue their transactions to one writer, so every commit has its own `fsync`, as before group commit"
             }
             Self::CrashdbNoHistory => "as above with history length 0",
             Self::Sqlite => {
@@ -110,8 +125,11 @@ impl Kind {
 
     pub fn create(self, dir: &Path) -> Result<Box<dyn Engine>> {
         Ok(match self {
-            Self::Crashdb => Box::new(Database::create(&RealFs::new(dir)?, Settings::default())?),
-            Self::CrashdbNoHistory => Box::new(Database::create(
+            Self::Crashdb => grouped(Database::create(&RealFs::new(dir)?, Settings::default())?),
+            Self::CrashdbUngrouped => {
+                Box::new(Database::create(&RealFs::new(dir)?, Settings::default())?)
+            }
+            Self::CrashdbNoHistory => grouped(Database::create(
                 &RealFs::new(dir)?,
                 Settings {
                     history_len: 0,
@@ -132,7 +150,8 @@ impl Kind {
 
     pub fn open(self, dir: &Path) -> Result<Box<dyn Engine>> {
         Ok(match self {
-            Self::Crashdb | Self::CrashdbNoHistory => Box::new(Database::open(&RealFs::new(dir)?)?),
+            Self::Crashdb | Self::CrashdbNoHistory => grouped(Database::open(&RealFs::new(dir)?)?),
+            Self::CrashdbUngrouped => Box::new(Database::open(&RealFs::new(dir)?)?),
             Self::Sqlite => Box::new(Sqlite::open(dir)?),
             Self::Lmdb => Box::new(Lmdb::open(dir, LMDB_META_NEEDS_SYNC)?),
             Self::LmdbAsShipped => Box::new(Lmdb::open(dir, false)?),
@@ -143,8 +162,8 @@ impl Kind {
 impl<F: DiskFile> Engine for Database<F> {
     fn write(&mut self, batch: &[Pair]) -> Result<()> {
         let mut transaction = Transaction::new(GOAL);
-        for (key, value) in batch {
-            transaction.put(key.as_slice(), value.as_slice());
+        for pair in batch {
+            one_put(&mut transaction, pair);
         }
         let _tx_id = self.commit(&transaction)?;
         Ok(())
@@ -166,6 +185,45 @@ impl<F: DiskFile> Engine for Database<F> {
 
     fn close(self: Box<Self>) -> Result<()> {
         Ok(Database::close(*self)?)
+    }
+}
+
+fn grouped<F: DiskFile + Send + 'static>(database: Database<F>) -> Box<dyn Engine> {
+    Box::new(SharedDatabase::new(database))
+}
+
+fn one_put(transaction: &mut Transaction, (key, value): &Pair) {
+    transaction.put(key.as_slice(), value.as_slice());
+}
+
+impl<F: DiskFile + Send> GroupWriter for SharedDatabase<F> {
+    fn commit(&self, pair: Pair) -> Result<()> {
+        let mut transaction = Transaction::new(GOAL);
+        one_put(&mut transaction, &pair);
+        let _tx_id = SharedDatabase::commit(self, transaction)?;
+        Ok(())
+    }
+}
+
+impl<F: DiskFile + Send> Engine for SharedDatabase<F> {
+    fn write(&mut self, batch: &[Pair]) -> Result<()> {
+        Engine::write(self.database_mut()?, batch)
+    }
+
+    fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        Engine::get(self.database_mut()?, key)
+    }
+
+    fn scan(&mut self) -> Result<Scanned> {
+        Engine::scan(self.database_mut()?)
+    }
+
+    fn close(self: Box<Self>) -> Result<()> {
+        Ok(self.into_inner()?.close()?)
+    }
+
+    fn group_writer(&self) -> Option<&dyn GroupWriter> {
+        Some(self)
     }
 }
 

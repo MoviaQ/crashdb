@@ -2,6 +2,7 @@
 mod broken;
 mod corruption;
 mod crash;
+mod group;
 mod model;
 mod trace;
 mod verify;
@@ -43,6 +44,18 @@ pub(crate) fn format_seeds(seeds: &[u64]) -> String {
 fn random_crash_scenarios() -> TestResult {
     let _guard = serial()?;
     crash::run_suite()
+}
+
+#[test]
+fn interrupted_group_scenarios() -> TestResult {
+    let _guard = serial()?;
+    group::run_suite()
+}
+
+#[test]
+fn crash_with_many_writer_threads() -> TestResult {
+    let _guard = serial()?;
+    group::run_threaded_suite()
 }
 
 #[test]

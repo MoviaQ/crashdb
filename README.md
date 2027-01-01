@@ -11,17 +11,20 @@ Format, request and exit-code decisions: [docs/decisions/](docs/decisions/)
 
 ## Status
 
-Stages 0–4 are done: decisions and model, disk gate and simulated disk, pages and
-B+ tree, page cache, WAL and transactions, crash recovery, 1000 crash scenarios
-and tests of tests. Stage 5 (benchmark and group commit) and stage 6 (visualizer
-and portfolio) remain.
+Stages 0–5 are done: decisions and model, disk gate and simulated disk, pages and
+B+ tree, page cache, WAL and transactions, crash recovery, crash scenarios, tests
+of tests, benchmark against SQLite and LMDB, and group commit. Stage 6
+(visualizer and portfolio) remains.
 
-Merged into `main`: core engine (CD-001–CD-008, CD-010–CD-013, CD-029), crash
-proof and CLI (CD-014–CD-017, CD-033), and documentation, CI and review fixes
-(CD-009, CD-024–CD-028, CD-030–CD-032, CD-035). Tasks and their status live in
-[KANBAN.md](KANBAN.md) (the working board stays in Polish). Next work: benchmark
-against SQLite and LMDB (CD-018), group commit and a second measurement (CD-019),
-then the event journal, visualizer and demo (CD-020–CD-023).
+Threads of one program can commit through `SharedDatabase`; transactions waiting
+at the same time share one `fsync`. On an Apple M2 Pro this gave 5.4x (8 threads)
+and 35.9x (50 threads) more commits per second than SQLite with one writer at the
+same durability. With one thread the two are level, and LMDB reads and scans
+about 2–3x faster than crashdb
+([report](docs/benchmarks/2026-12-31-cd-019.md)).
+
+Tasks and their status live in [KANBAN.md](KANBAN.md) (the working board stays in
+Polish). Next work: the event journal, player and demo (CD-020–CD-023).
 
 ## CLI quickstart
 

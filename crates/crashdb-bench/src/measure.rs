@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::mpsc;
+use std::thread::ScopedJoinHandle;
 use std::time::{Duration, Instant};
 
 use crashdb::db::Database;
@@ -7,7 +8,7 @@ use crashdb::disk::RealFs;
 use crashdb::format::Settings;
 
 use crate::config::Config;
-use crate::engine::{Engine, Kind, Pair, Result, key, value};
+use crate::engine::{Engine, GroupWriter, Kind, Pair, Result, key, value};
 use crate::stats::percentile;
 use crate::timed::{Costs, Ledger, TimedDisk};
 
@@ -29,46 +30,93 @@ pub fn commits(
 ) -> Result<CommitRun> {
     let first_value = generation.checked_mul(total).ok_or("too many commits")?;
     let step = usize::try_from(threads)?;
+    let plan = Writes {
+        first_value,
+        step,
+        threads,
+        total,
+        keys,
+    };
     let started = Instant::now();
-    let latencies = std::thread::scope(|scope| {
-        let (requests, queue) = mpsc::channel::<(Pair, mpsc::Sender<()>)>();
-        let workers: Vec<_> = (0..threads)
-            .map(|first| {
-                let requests = requests.clone();
-                scope.spawn(move || -> Result<Vec<Duration>> {
-                    let mut latencies = Vec::new();
-                    for number in (first..total).step_by(step) {
-                        let seed = first_value.checked_add(number).ok_or("too many commits")?;
-                        let pair = (key(scattered(number, keys)?), value(seed));
-                        let (done, answer) = mpsc::channel();
-                        let started = Instant::now();
-                        requests.send((pair, done))?;
-                        answer.recv()?;
-                        latencies.push(started.elapsed());
-                    }
-                    Ok(latencies)
-                })
-            })
-            .collect();
-        drop(requests);
-        for (pair, done) in queue {
-            engine.write(&[pair])?;
-            done.send(())?;
-        }
-        let mut all = Vec::new();
-        for worker in workers {
-            all.extend(
-                worker
-                    .join()
-                    .map_err(|_panic| "a writer thread panicked")??,
-            );
-        }
-        Result::Ok(all)
-    })?;
+    let latencies = match engine.group_writer() {
+        Some(writer) => plan.at_once(writer)?,
+        None => plan.through_one_writer(engine)?,
+    };
     Ok(CommitRun {
         elapsed: started.elapsed(),
         latencies,
     })
+}
+
+#[derive(Clone, Copy)]
+struct Writes {
+    first_value: u64,
+    step: usize,
+    threads: u64,
+    total: u64,
+    keys: u64,
+}
+
+impl Writes {
+    fn by_thread(self, first: u64, commit: impl Fn(Pair) -> Result<()>) -> Result<Vec<Duration>> {
+        let mut latencies = Vec::new();
+        for number in (first..self.total).step_by(self.step) {
+            let seed = self
+                .first_value
+                .checked_add(number)
+                .ok_or("too many commits")?;
+            let pair = (key(scattered(number, self.keys)?), value(seed));
+            let started = Instant::now();
+            commit(pair)?;
+            latencies.push(started.elapsed());
+        }
+        Ok(latencies)
+    }
+
+    fn at_once(self, writer: &dyn GroupWriter) -> Result<Vec<Duration>> {
+        std::thread::scope(|scope| {
+            let workers = (0..self.threads)
+                .map(|first| scope.spawn(move || self.by_thread(first, |pair| writer.commit(pair))))
+                .collect();
+            gather(workers)
+        })
+    }
+
+    fn through_one_writer(self, engine: &mut dyn Engine) -> Result<Vec<Duration>> {
+        std::thread::scope(|scope| {
+            let (requests, queue) = mpsc::channel::<(Pair, mpsc::Sender<()>)>();
+            let workers = (0..self.threads)
+                .map(|first| {
+                    let requests = requests.clone();
+                    scope.spawn(move || {
+                        self.by_thread(first, |pair| {
+                            let (done, answer) = mpsc::channel();
+                            requests.send((pair, done))?;
+                            Ok(answer.recv()?)
+                        })
+                    })
+                })
+                .collect();
+            drop(requests);
+            for (pair, done) in queue {
+                engine.write(&[pair])?;
+                done.send(())?;
+            }
+            gather(workers)
+        })
+    }
+}
+
+fn gather(workers: Vec<ScopedJoinHandle<'_, Result<Vec<Duration>>>>) -> Result<Vec<Duration>> {
+    let mut all = Vec::new();
+    for worker in workers {
+        all.extend(
+            worker
+                .join()
+                .map_err(|_panic| "a writer thread panicked")??,
+        );
+    }
+    Ok(all)
 }
 
 fn scattered(number: u64, keys: u64) -> Result<u64> {
