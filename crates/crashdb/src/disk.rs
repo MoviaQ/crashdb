@@ -225,6 +225,7 @@ impl Flusher {
     }
 
     fn request(&self) -> io::Result<()> {
+        let _running = self.syncing.lock().map_err(|err| poisoned(&err))?;
         self.check_published()?;
         self.requests
             .as_ref()
@@ -366,7 +367,7 @@ fn sync_file(file: &File) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     struct TempDir {
         path: PathBuf,
@@ -462,6 +463,34 @@ mod tests {
     }
 
     #[test]
+    fn a_request_waits_for_a_failing_sync_and_reports_it() {
+        let (started, running) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let calls = AtomicU64::new(0);
+        let flusher = Flusher::start(Duration::ZERO, move || {
+            if calls.fetch_add(1, Ordering::SeqCst) != 0 {
+                return Ok(());
+            }
+            started.send(()).map_err(io::Error::other)?;
+            let outcome = released.recv_timeout(Duration::from_secs(10));
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{outcome:?}"),
+            ))
+        })
+        .unwrap();
+        flusher.request().unwrap();
+        running.recv_timeout(Duration::from_secs(10)).unwrap();
+        let unblocker = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            release.send(()).unwrap();
+        });
+        let err = flusher.request().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        unblocker.join().unwrap();
+    }
+
+    #[test]
     fn a_second_request_does_not_cut_the_delay_short() {
         let (flusher, count, synced) = counting(Duration::from_secs(3600), false);
         flusher.request().unwrap();
@@ -501,9 +530,6 @@ mod tests {
         .unwrap();
         flusher.request().unwrap();
         running.recv_timeout(Duration::from_secs(10)).unwrap();
-        let asked = Instant::now();
-        flusher.request().unwrap();
-        assert!(asked.elapsed() < Duration::from_secs(5));
         let unblocker = thread::spawn(move || {
             thread::sleep(Duration::from_millis(100));
             release.send(()).unwrap();
@@ -514,31 +540,31 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_failure_is_seen_while_the_next_sync_is_running() {
+    fn a_request_waits_for_an_in_flight_sync_to_finish() {
         let (started, running) = mpsc::channel();
         let (release, released) = mpsc::channel::<()>();
         let calls = AtomicU64::new(0);
+        let finished = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&finished);
         let flusher = Flusher::start(Duration::ZERO, move || {
-            let call = calls.fetch_add(1, Ordering::SeqCst);
-            started.send(()).map_err(io::Error::other)?;
-            let outcome = released.recv_timeout(Duration::from_secs(10));
-            if call == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!("{outcome:?}"),
-                ));
+            if calls.fetch_add(1, Ordering::SeqCst) != 0 {
+                return Ok(());
             }
+            started.send(()).map_err(io::Error::other)?;
+            let _outcome = released.recv_timeout(Duration::from_secs(10));
+            done.store(true, Ordering::SeqCst);
             Ok(())
         })
         .unwrap();
         flusher.request().unwrap();
         running.recv_timeout(Duration::from_secs(10)).unwrap();
+        let unblocker = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            release.send(()).unwrap();
+        });
         flusher.request().unwrap();
-        release.send(()).unwrap();
-        running.recv_timeout(Duration::from_secs(10)).unwrap();
-        let result = flusher.request();
-        release.send(()).unwrap();
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(finished.load(Ordering::SeqCst));
+        unblocker.join().unwrap();
     }
 
     #[test]

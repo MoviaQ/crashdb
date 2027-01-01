@@ -748,6 +748,10 @@ impl<F: DiskFile> Database<F> {
         if self.read_only {
             return Err((false, DbError::ReadOnly));
         }
+        if self.mark.check_sync().is_err() {
+            self.read_only = true;
+            return Err((false, DbError::ReadOnly));
+        }
         self.read_only = true;
         #[cfg(feature = "test-breakage")]
         let early_truncate = breakage::armed(Breakage::EarlyJournalTruncate);
@@ -1043,10 +1047,7 @@ fn finish_open<D: Disk>(
         last_lsn: recovery.last_lsn,
         read_only: false,
     };
-    if db.mark_problem.is_some() {
-        db.checkpoint()?;
-        db.mark.secure(db.last_tx)?;
-    } else if !ends_cleanly {
+    if db.mark_problem.is_some() || !ends_cleanly {
         db.checkpoint()?;
     } else if db.journal_len > 0 {
         wal::rewrite(&mut db.journal)?;
