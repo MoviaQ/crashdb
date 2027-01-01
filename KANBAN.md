@@ -87,7 +87,7 @@ Brak.
 |---|---|---|---|---|
 | — | Brak | — | — | — |
 
-Następne w kolejce: CD-044–CD-054, CD-056 i CD-057 z przeglądu 2026-12-31 oraz CD-021 po przyjęciu CD-019 (CD-015 w przeglądzie).
+Następne w kolejce: CD-021–CD-023 z etapu 6 oraz CD-055 w Backlogu (PR #117 w toku; CD-015 w przeglądzie).
 
 ## Backlog
 
