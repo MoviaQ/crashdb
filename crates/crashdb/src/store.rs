@@ -315,6 +315,15 @@ impl<F: DiskFile> Store<F> {
         log: LogPosition,
         settings: Settings,
     ) -> Result<(), StoreError> {
+        self.checkpoint_with_settings_dropping(log, settings, None)
+    }
+
+    pub(crate) fn checkpoint_with_settings_dropping(
+        &mut self,
+        log: LogPosition,
+        settings: Settings,
+        drop_range: Option<(&[u8], &[u8])>,
+    ) -> Result<(), StoreError> {
         if self.needs_reopen {
             return Err(StoreError::NeedsReopen);
         }
@@ -325,9 +334,9 @@ impl<F: DiskFile> Store<F> {
             .ok_or(StoreError::GenerationsExhausted)?;
         self.secure()?;
         let old_page_count = self.superblock.page_count;
-        let rebuilt = self
-            .tree
-            .rebuild_in_range(&mut self.file, generation, old_page_count)?;
+        let rebuilt =
+            self.tree
+                .rebuild_in_range(&mut self.file, generation, old_page_count, drop_range)?;
         let max_added = rebuilt.added.iter().copied().max();
         let page_count = max_added.map_or(old_page_count, |id| {
             old_page_count.max(id.saturating_add(1))
