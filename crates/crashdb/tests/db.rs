@@ -645,6 +645,125 @@ fn a_journal_that_the_engine_could_not_have_written_is_refused() {
 }
 
 #[test]
+fn replay_rejects_reserved_history_keys() {
+    let records = [
+        (
+            1,
+            1,
+            RecordBody::Begin {
+                goal: "test".to_string(),
+                confirmed_through: 0,
+            },
+        ),
+        (
+            2,
+            1,
+            RecordBody::Put {
+                key: b"_history/evil".to_vec(),
+                value: b"v".to_vec(),
+            },
+        ),
+        (
+            3,
+            1,
+            RecordBody::Commit {
+                commit_time: 0,
+                change_count: 1,
+            },
+        ),
+    ];
+    assert!(
+        matches!(
+            open_with_journal(&records).unwrap(),
+            Err(DbError::InconsistentJournal { lsn: 3 })
+        ),
+        "{records:?}"
+    );
+}
+
+#[test]
+fn replay_rejects_duplicate_keys_in_one_transaction() {
+    let records = [
+        (
+            1,
+            1,
+            RecordBody::Begin {
+                goal: "test".to_string(),
+                confirmed_through: 0,
+            },
+        ),
+        (
+            2,
+            1,
+            RecordBody::Put {
+                key: b"k".to_vec(),
+                value: b"v1".to_vec(),
+            },
+        ),
+        (
+            3,
+            1,
+            RecordBody::Put {
+                key: b"k".to_vec(),
+                value: b"v2".to_vec(),
+            },
+        ),
+        (
+            4,
+            1,
+            RecordBody::Commit {
+                commit_time: 0,
+                change_count: 2,
+            },
+        ),
+    ];
+    assert!(
+        matches!(
+            open_with_journal(&records).unwrap(),
+            Err(DbError::InconsistentJournal { lsn: 4 })
+        ),
+        "{records:?}"
+    );
+}
+
+#[test]
+fn replay_rejects_empty_goal_when_required() {
+    let records = [
+        (
+            1,
+            1,
+            RecordBody::Begin {
+                goal: String::new(),
+                confirmed_through: 0,
+            },
+        ),
+        (
+            2,
+            1,
+            RecordBody::Put {
+                key: b"k".to_vec(),
+                value: b"v".to_vec(),
+            },
+        ),
+        (
+            3,
+            1,
+            RecordBody::Commit {
+                commit_time: 0,
+                change_count: 1,
+            },
+        ),
+    ];
+    assert!(
+        matches!(
+            open_with_journal(&records).unwrap(),
+            Err(DbError::InconsistentJournal { lsn: 3 })
+        ),
+        "{records:?}"
+    );
+}
+
+#[test]
 fn a_journal_with_more_changes_than_a_transaction_may_have_is_refused() {
     let mut records = vec![(
         1,
