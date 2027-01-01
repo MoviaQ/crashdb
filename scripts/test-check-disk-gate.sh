@@ -129,4 +129,16 @@ printf 'pub fn ok() {}\n' > "$TMP/no-disk-rs/lib.rs"
 printf 'not a dir\n' > "$TMP/afile"
 ! sh "$GATE" "$TMP/afile" >/dev/null 2>&1 || { echo "FAIL (expected fail): path-is-file" >&2; exit 1; }
 
+fake_bin="$TMP/fake-bin"
+leak_tmp="$TMP/leak-tmp"
+mkdir -p "$fake_bin" "$leak_tmp"
+printf '#!/bin/sh\n: > "%s/gate-tmp"\nprintf "%%s\\n" "%s/gate-tmp"\n' "$leak_tmp" "$leak_tmp" > "$fake_bin/mktemp"
+printf '#!/bin/sh\nexit 1\n' > "$fake_bin/sort"
+chmod +x "$fake_bin/mktemp" "$fake_bin/sort"
+! PATH="$fake_bin:$PATH" sh "$GATE" "$TMP/pass-disk" >/dev/null 2>&1 || { echo "FAIL (expected fail): sort-failure" >&2; exit 1; }
+if [ -n "$(ls -A "$leak_tmp")" ]; then
+    echo "FAIL: temp files leaked after sort failure: $(ls -A "$leak_tmp")" >&2
+    exit 1
+fi
+
 echo "OK: all scripts/check-disk-gate.sh tests passed."

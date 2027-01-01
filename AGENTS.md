@@ -28,7 +28,8 @@ status: [KANBAN.md](KANBAN.md) (kept in Polish) and cards in [docs/tasks.md](doc
 
 ## Checking
 
-CI calls the same script, and runs the tests on Ubuntu and macOS:
+CI calls the same script, and runs the tests on Ubuntu and macOS.
+`scripts/check.sh` requires Python 3.11+ (for `tomllib` in `scripts/check_repo.py`):
 
 ```sh
 scripts/check.sh             # before every commit: code and tests

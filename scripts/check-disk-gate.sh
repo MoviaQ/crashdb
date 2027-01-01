@@ -15,11 +15,10 @@ if [ ! -d "$SRC_DIR" ]; then
 fi
 
 files=$(mktemp)
-trap 'rm -f "$files"' EXIT
+trap 'rm -f "$files" "$files.unsorted"' EXIT
 
 if ! find "$SRC_DIR" -type f -name '*.rs' > "$files.unsorted"; then
     echo "Disk gate: failed to list .rs files in '$SRC_DIR'." >&2
-    rm -f "$files.unsorted"
     exit 1
 fi
 sort "$files.unsorted" > "$files"

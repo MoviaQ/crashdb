@@ -1,10 +1,22 @@
 import re
 import subprocess
 import sys
-import tomllib
 from collections import Counter
 from pathlib import Path
 from urllib.parse import unquote
+
+
+def require_python_version(version_info: tuple[int, ...] = sys.version_info) -> None:
+    if version_info < (3, 11):
+        version = ".".join(str(part) for part in version_info[:3])
+        raise SystemExit(
+            f"scripts/check_repo.py requires Python 3.11+ (found {version})."
+        )
+
+
+require_python_version()
+
+import tomllib
 
 LINK = re.compile(r"""\]\(\s*(?:<([^>]*)>|([^)\s]+))(?:\s+["'(][^)]*)?\s*\)""")
 IGNORE = re.compile(r"#\s*\[\s*(?:cfg_attr\s*\([^\]]*?,\s*)?ignore\s*[\]=,)]")
