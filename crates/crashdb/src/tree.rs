@@ -495,7 +495,7 @@ impl Tree {
             live,
             cache,
         } = self;
-        rebuild_parts(file, cache, root, pending, live, generation, free_ids)
+        rebuild_parts(file, cache, root, pending, live, generation, free_ids, None)
     }
 
     pub(crate) fn rebuild_in_range<F: DiskFile>(
@@ -503,8 +503,10 @@ impl Tree {
         file: &mut F,
         generation: u64,
         old_page_count: u64,
+        drop_range: Option<(&[u8], &[u8])>,
     ) -> Result<Rebuilt, StoreError> {
-        if self.pending.is_empty() {
+        let drop_range = drop_range.filter(|&(start, end)| start < end);
+        if self.pending.is_empty() && drop_range.is_none() {
             return Ok(Rebuilt {
                 root: self.root,
                 generation,
@@ -522,7 +524,9 @@ impl Tree {
         let free_ids = (FIRST_PAGE_ID..old_page_count)
             .filter(move |id| !live.contains(*id))
             .chain(old_page_count..u64::MAX);
-        rebuild_parts(file, cache, root, pending, live, generation, free_ids)
+        rebuild_parts(
+            file, cache, root, pending, live, generation, free_ids, drop_range,
+        )
     }
 
     pub(crate) fn flush_pages<F: DiskFile>(&mut self, file: &mut F) -> Result<(), StoreError> {
@@ -664,6 +668,47 @@ pub(crate) struct Rebuilt {
     pub(crate) replaced: HashSet<u64>,
 }
 
+type DropRange<'a> = (&'a [u8], &'a [u8]);
+
+#[derive(Clone, Copy)]
+struct SubtreeBounds<'a> {
+    lower: &'a [u8],
+    upper: Option<&'a [u8]>,
+    drop: Option<DropRange<'a>>,
+}
+
+impl<'a> SubtreeBounds<'a> {
+    fn whole(drop: Option<DropRange<'a>>) -> Self {
+        Self {
+            lower: &[],
+            upper: None,
+            drop,
+        }
+    }
+
+    fn is_dropped(self) -> bool {
+        self.drop.is_some_and(|(drop_start, drop_end)| {
+            drop_start <= self.lower && self.upper.is_some_and(|u| u <= drop_end)
+        })
+    }
+
+    fn child(self, lower: &'a [u8], upper: Option<&'a [u8]>) -> Self {
+        let drop = self
+            .drop
+            .filter(|&(start, end)| lower < end && upper.is_none_or(|u| start < u));
+        Self { lower, upper, drop }
+    }
+
+    fn drops_key(self, key: &[u8]) -> bool {
+        self.drop
+            .is_some_and(|(start, end)| key >= start && key < end)
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal rebuild helper passes tree state and optional drop range"
+)]
 fn rebuild_parts<'a, F: DiskFile, I: Iterator<Item = u64>>(
     file: &'a mut F,
     cache: &'a mut PageCache,
@@ -672,6 +717,7 @@ fn rebuild_parts<'a, F: DiskFile, I: Iterator<Item = u64>>(
     live: &Pages,
     generation: u64,
     free_ids: I,
+    drop_range: Option<DropRange<'_>>,
 ) -> Result<Rebuilt, StoreError> {
     let old_root = *root;
     let changes: Vec<Change<'_>> = pending
@@ -688,7 +734,7 @@ fn rebuild_parts<'a, F: DiskFile, I: Iterator<Item = u64>>(
         added: Vec::new(),
         replaced: HashSet::new(),
     };
-    match rebuild.build(old_root, &changes) {
+    match rebuild.build(old_root, &changes, drop_range) {
         Ok(new_root) => Ok(Rebuilt {
             root: new_root,
             generation: rebuild.generation,
@@ -715,8 +761,13 @@ struct Rebuild<'a, 'b, F, I> {
 }
 
 impl<F: DiskFile, I: Iterator<Item = u64>> Rebuild<'_, '_, F, I> {
-    fn build(&mut self, old_root: u64, changes: &[Change<'_>]) -> Result<u64, StoreError> {
-        let mut top = self.subtree(old_root, changes)?;
+    fn build(
+        &mut self,
+        old_root: u64,
+        changes: &[Change<'_>],
+        drop_range: Option<DropRange<'_>>,
+    ) -> Result<u64, StoreError> {
+        let mut top = self.subtree(old_root, changes, SubtreeBounds::whole(drop_range))?;
         while top.len() > 1 {
             let parts = self.write(PageType::Internal, old_root, &as_entries(&top), top.len())?;
             if parts.len() >= top.len() {
@@ -734,7 +785,37 @@ impl<F: DiskFile, I: Iterator<Item = u64>> Rebuild<'_, '_, F, I> {
         }
     }
 
-    fn subtree(&mut self, page_id: u64, changes: &[Change<'_>]) -> Result<Vec<Child>, StoreError> {
+    fn drop_subtree(&mut self, page_id: u64) -> Result<(), StoreError> {
+        let mut stack = vec![page_id];
+        while let Some(id) = stack.pop() {
+            let page = self.pager.load_live(self.live, id)?;
+            let node = Node::new(&page);
+            if !self.replaced.insert(id) {
+                return Err(node.corrupt(CYCLE).into());
+            }
+            #[cfg(feature = "test-breakage")]
+            if breakage::armed(Breakage::EarlyOldPageReuse) {
+                self.reuse.push(id);
+            }
+            if node.page_type() == PageType::Internal {
+                for index in 0..node.len()? {
+                    stack.push(node.child(index)?);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn subtree(
+        &mut self,
+        page_id: u64,
+        changes: &[Change<'_>],
+        bounds: SubtreeBounds<'_>,
+    ) -> Result<Vec<Child>, StoreError> {
+        if bounds.is_dropped() {
+            self.drop_subtree(page_id)?;
+            return Ok(Vec::new());
+        }
         let old = {
             let page = self.pager.load_live(self.live, page_id)?;
             let node = Node::new(&page);
@@ -764,71 +845,102 @@ impl<F: DiskFile, I: Iterator<Item = u64>> Rebuild<'_, '_, F, I> {
         };
 
         match old {
-            OldPage::Leaf(old_entries) => {
-                let is_append = match (old_entries.last(), changes.first()) {
-                    (Some((last, _)), Some((first, _))) => last.as_slice() < *first,
-                    _ => true,
-                };
-                let appended = if is_append {
-                    changes.iter().filter(|(_, value)| value.is_some()).count()
-                } else {
-                    0
-                };
-                let mut merged: BTreeMap<Vec<u8>, Vec<u8>> = old_entries.into_iter().collect();
-                for &(key, value) in changes {
-                    let _previous = match value {
-                        Some(value) => merged.insert(key.to_vec(), value.to_vec()),
-                        None => merged.remove(key),
-                    };
-                }
-                let entries: Vec<(Vec<u8>, Vec<u8>)> = merged.into_iter().collect();
-                self.write(
-                    PageType::Leaf,
-                    page_id,
-                    &entries_from_owned(&entries),
-                    appended,
-                )
-            }
+            OldPage::Leaf(old_entries) => self.rebuild_leaf(page_id, old_entries, changes, bounds),
             OldPage::Internal(children) => {
-                if children.is_empty() {
-                    return Err(TreeError::CorruptPage {
-                        page_id,
-                        reason: NO_CHILDREN,
-                    }
-                    .into());
-                }
-                let mut rebuilt: Vec<Child> = Vec::new();
-                let mut appended = 0;
-                let mut grew = false;
-                let mut rest = changes;
-                let uppers = children
-                    .iter()
-                    .skip(1)
-                    .map(|(key, _)| Some(key.as_slice()))
-                    .chain([None]);
-                for ((key, child), upper) in children.iter().zip(uppers) {
-                    let mine;
-                    (mine, rest) = rest.split_at(match upper {
-                        Some(upper) => rest.partition_point(|(key, _)| *key < upper),
-                        None => rest.len(),
-                    });
-                    if mine.is_empty() {
-                        rebuilt.push((key.clone(), child.to_le_bytes()));
-                    } else {
-                        let mut parts = self.subtree(*child, mine)?;
-                        if let Some((lower, _)) = parts.first_mut() {
-                            lower.clone_from(key);
-                        }
-                        if upper.is_none() && !grew {
-                            appended = parts.len().saturating_sub(1);
-                        }
-                        grew |= parts.len() > 1;
-                        rebuilt.extend(parts);
-                    }
-                }
-                self.write(PageType::Internal, page_id, &as_entries(&rebuilt), appended)
+                self.rebuild_internal(page_id, &children, changes, bounds)
             }
         }
+    }
+
+    fn rebuild_leaf(
+        &mut self,
+        page_id: u64,
+        old_entries: Vec<(Vec<u8>, Vec<u8>)>,
+        changes: &[Change<'_>],
+        bounds: SubtreeBounds<'_>,
+    ) -> Result<Vec<Child>, StoreError> {
+        let is_append = match (bounds.drop, old_entries.last(), changes.first()) {
+            (None, Some((last, _)), Some((first, _))) => last.as_slice() < *first,
+            (None, _, _) => true,
+            (Some(_), _, _) => false,
+        };
+        let appended = if is_append {
+            changes.iter().filter(|(_, value)| value.is_some()).count()
+        } else {
+            0
+        };
+        let mut merged: BTreeMap<Vec<u8>, Vec<u8>> = old_entries
+            .into_iter()
+            .filter(|(key, _)| !bounds.drops_key(key))
+            .collect();
+        for &(key, value) in changes {
+            if bounds.drops_key(key) {
+                continue;
+            }
+            let _previous = match value {
+                Some(value) => merged.insert(key.to_vec(), value.to_vec()),
+                None => merged.remove(key),
+            };
+        }
+        let entries: Vec<(Vec<u8>, Vec<u8>)> = merged.into_iter().collect();
+        self.write(
+            PageType::Leaf,
+            page_id,
+            &entries_from_owned(&entries),
+            appended,
+        )
+    }
+
+    fn rebuild_internal(
+        &mut self,
+        page_id: u64,
+        children: &[(Vec<u8>, u64)],
+        changes: &[Change<'_>],
+        bounds: SubtreeBounds<'_>,
+    ) -> Result<Vec<Child>, StoreError> {
+        if children.is_empty() {
+            return Err(TreeError::CorruptPage {
+                page_id,
+                reason: NO_CHILDREN,
+            }
+            .into());
+        }
+        let mut rebuilt: Vec<Child> = Vec::new();
+        let mut appended = 0;
+        let mut grew = false;
+        let mut rest = changes;
+        let uppers = children
+            .iter()
+            .skip(1)
+            .map(|(key, _)| Some(key.as_slice()))
+            .chain([None]);
+        for (index, ((key, child), upper)) in children.iter().zip(uppers).enumerate() {
+            let mine;
+            (mine, rest) = rest.split_at(match upper {
+                Some(upper) => rest.partition_point(|(key, _)| *key < upper),
+                None => rest.len(),
+            });
+            let child_lower = if index == 0 {
+                bounds.lower
+            } else {
+                key.as_slice()
+            };
+            let child_bounds = bounds.child(child_lower, upper.or(bounds.upper));
+            if mine.is_empty() && child_bounds.drop.is_none() {
+                rebuilt.push((key.clone(), child.to_le_bytes()));
+            } else {
+                let mut parts = self.subtree(*child, mine, child_bounds)?;
+                if let Some((lower, _)) = parts.first_mut() {
+                    lower.clone_from(key);
+                }
+                if upper.is_none() && !grew {
+                    appended = parts.len().saturating_sub(1);
+                }
+                grew |= parts.len() > 1;
+                rebuilt.extend(parts);
+            }
+        }
+        self.write(PageType::Internal, page_id, &as_entries(&rebuilt), appended)
     }
 
     fn write(
@@ -2021,18 +2133,193 @@ mod tests {
         let mut fixture = Fixture::two_leaves();
         let nothing = fixture
             .tree
-            .rebuild_in_range(&mut fixture.file, 1, u64::MAX)
+            .rebuild_in_range(&mut fixture.file, 1, u64::MAX, None)
             .unwrap();
         assert_eq!((nothing.root, nothing.added.len()), (0, 0));
+
+        let empty_drop = fixture
+            .tree
+            .rebuild_in_range(&mut fixture.file, 1, u64::MAX, Some((b"m", b"m")))
+            .unwrap();
+        assert_eq!((empty_drop.root, empty_drop.added.len()), (0, 0));
+
+        let inverted_drop = fixture
+            .tree
+            .rebuild_in_range(&mut fixture.file, 1, u64::MAX, Some((b"z", b"a")))
+            .unwrap();
+        assert_eq!((inverted_drop.root, inverted_drop.added.len()), (0, 0));
 
         fixture.insert(b"m", b"new").unwrap();
         let rebuilt = fixture
             .tree
-            .rebuild_in_range(&mut fixture.file, 1, 5)
+            .rebuild_in_range(&mut fixture.file, 1, 5, None)
             .unwrap();
         assert_eq!(rebuilt.root, 4);
         assert_eq!(rebuilt.added, [3, 4]);
         assert_eq!(rebuilt.replaced, HashSet::from([0, 2]));
+    }
+
+    fn fresh_tree_on_disk() -> (SimDisk, SimFile, Tree) {
+        let disk = SimDisk::new(1);
+        let mut file = disk.create("data.db").unwrap();
+        let root = Page::new(PageType::Leaf, FIRST_PAGE_ID, 0, 1);
+        write_page(&mut file, &root).unwrap();
+        let tree = Tree::new(FIRST_PAGE_ID, 1, NonZeroUsize::new(16).unwrap());
+        (disk, file, tree)
+    }
+
+    #[test]
+    fn rebuild_drop_range_handles_internal_subtrees_and_boundaries() {
+        let (_disk, mut file, mut tree) = fresh_tree_on_disk();
+        let mut model = BTreeMap::new();
+        let big = vec![b'x'; 800];
+        for i in 0..80_u32 {
+            let key = format!("k{i:03}").into_bytes();
+            tree.insert(&key, &big).unwrap();
+            let _old = model.insert(key, big.clone());
+        }
+        let rebuilt = tree.rebuild_in_range(&mut file, 2, 100, None).unwrap();
+        tree.flush_pages(&mut file).unwrap();
+        tree.install(rebuilt);
+        tree.check(&mut file, 2).unwrap();
+
+        let root_page = read_page(&file, tree.root).unwrap();
+        let root_node = Node::new(&root_page);
+        let untouched_last_child = root_node.child(root_node.len().unwrap() - 1).unwrap();
+
+        let drop_start = b"k005";
+        let drop_end = b"k065";
+        tree.insert(b"k003", b"kept-before").unwrap();
+        let _old = model.insert(b"k003".to_vec(), b"kept-before".to_vec());
+        tree.insert(b"k010", b"dropped-pending").unwrap();
+        tree.insert(b"k065", b"kept-at-end").unwrap();
+        let _old = model.insert(b"k065".to_vec(), b"kept-at-end".to_vec());
+
+        let rebuilt = tree
+            .rebuild_in_range(&mut file, 3, 200, Some((drop_start, drop_end)))
+            .unwrap();
+        assert!(rebuilt.replaced.len() > 10);
+        assert!(!rebuilt.replaced.contains(&untouched_last_child));
+        tree.flush_pages(&mut file).unwrap();
+        tree.install(rebuilt);
+        tree.check(&mut file, 3).unwrap();
+
+        model.retain(|k, _| !(k.as_slice() >= drop_start && k.as_slice() < drop_end));
+        let actual: BTreeMap<Vec<u8>, Vec<u8>> = tree
+            .scan(&mut file, ..)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(actual, model);
+    }
+
+    #[test]
+    fn rebuild_drop_range_drops_first_child_preserving_siblings() {
+        let (_disk, mut file, mut tree) = fresh_tree_on_disk();
+        let mut model = BTreeMap::new();
+        let big = vec![b'y'; 1000];
+        let pad = "p".repeat(104);
+        let key_for = |i: u32| {
+            let group = i / 6;
+            let first = char::from(b'a' + u8::try_from(group / 26).unwrap());
+            let second = char::from(b'a' + u8::try_from(group % 26).unwrap());
+            format!("{first}{second}-{pad}-{}", i % 6).into_bytes()
+        };
+        for i in 0..540_u32 {
+            let key = key_for(i);
+            tree.insert(&key, &big).unwrap();
+            let _old = model.insert(key, big.clone());
+        }
+        let rebuilt = tree.rebuild_in_range(&mut file, 2, 1000, None).unwrap();
+        tree.flush_pages(&mut file).unwrap();
+        file.sync().unwrap();
+        tree.install(rebuilt);
+        tree.check(&mut file, 2).unwrap();
+
+        let root_page = read_page(&file, tree.root).unwrap();
+        let root_node = Node::new(&root_page);
+        assert_eq!(root_node.page_type(), PageType::Internal);
+        assert!(root_node.len().unwrap() >= 3);
+        let first_child = read_page(&file, root_node.child(0).unwrap()).unwrap();
+        assert_eq!(first_child.page_type, PageType::Internal);
+        let last_child = root_node.child(root_node.len().unwrap() - 1).unwrap();
+
+        let drop_start = key_for(0);
+        let drop_end = key_for(360);
+        let rebuilt = tree
+            .rebuild_in_range(&mut file, 3, 1000, Some((&drop_start, &drop_end)))
+            .unwrap();
+        assert!(rebuilt.replaced.contains(&first_child.page_id));
+        assert!(!rebuilt.replaced.contains(&last_child));
+        tree.flush_pages(&mut file).unwrap();
+        tree.install(rebuilt);
+        tree.check(&mut file, 3).unwrap();
+
+        model.retain(|k, _| {
+            !(k.as_slice() >= drop_start.as_slice() && k.as_slice() < drop_end.as_slice())
+        });
+        let actual: BTreeMap<Vec<u8>, Vec<u8>> = tree
+            .scan(&mut file, ..)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(actual, model);
+    }
+
+    #[test]
+    fn subtree_bounds_classifies_overlap_and_containment() {
+        let range = (b"m".as_slice(), b"t".as_slice());
+        let whole = SubtreeBounds::whole(Some(range));
+        assert!(!whole.is_dropped());
+
+        assert!(whole.child(b"a", Some(b"m")).drop.is_none());
+        assert!(whole.child(b"t", Some(b"z")).drop.is_none());
+        assert!(whole.child(b"t", None).drop.is_none());
+
+        let exact = whole.child(b"m", Some(b"t"));
+        assert_eq!(exact.drop, Some(range));
+        assert!(exact.is_dropped());
+
+        let partial_left = whole.child(b"a", Some(b"n"));
+        assert_eq!(partial_left.drop, Some(range));
+        assert!(!partial_left.is_dropped());
+
+        let partial_right = whole.child(b"s", Some(b"z"));
+        assert_eq!(partial_right.drop, Some(range));
+        assert!(!partial_right.is_dropped());
+
+        let unbounded = whole.child(b"m", None);
+        assert_eq!(unbounded.drop, Some(range));
+        assert!(!unbounded.is_dropped());
+    }
+
+    #[test]
+    fn rebuild_drop_range_detects_corrupt_dropped_leaf() {
+        let (disk, mut file, mut tree) = fresh_tree_on_disk();
+        let big = vec![b'z'; 800];
+        for i in 0..40_u32 {
+            let key = format!("c{i:03}").into_bytes();
+            tree.insert(&key, &big).unwrap();
+        }
+        let rebuilt = tree.rebuild_in_range(&mut file, 2, 500, None).unwrap();
+        tree.flush_pages(&mut file).unwrap();
+        file.sync().unwrap();
+        tree.install(rebuilt);
+
+        let root_page = read_page(&file, tree.root).unwrap();
+        let node = Node::new(&root_page);
+        let middle_child = node.child(node.len().unwrap() / 2).unwrap();
+        let _old = tree.cache.remove(middle_child);
+        disk.corrupt(
+            "data.db",
+            page_offset(middle_child).unwrap()..page_offset(middle_child).unwrap() + 1,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            tree.rebuild_in_range(&mut file, 3, 500, Some((b"c000", b"c999"))),
+            Err(StoreError::DamagedPage { page_id, .. }) if page_id == middle_child
+        ));
     }
 
     #[test]

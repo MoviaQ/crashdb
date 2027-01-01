@@ -925,3 +925,208 @@ fn recognizes_only_exact_history_header_keys() {
         b"_history/00000000000000000001/0000x"
     ));
 }
+
+#[test]
+fn multi_page_history_purge_handles_boundaries_pending_entries_and_reuses_pages() -> TestResult {
+    let options = Options {
+        cache_frames: 4,
+        ..Options::default()
+    };
+    let disk = SimDisk::new(42);
+    let mut db = Database::create_with(&disk, Settings::default(), options)?;
+    let big_goal = "é".repeat(450);
+
+    let mut setup = Transaction::new("setup");
+    setup.put("A_before", "keep-before");
+    setup.put("_history.", "keep-dot");
+    setup.put("_history0", "keep-zero");
+    setup.put("z_after", "keep-after");
+    assert_eq!(db.commit(&setup)?, 1);
+
+    let total_txs = 120_u64;
+    let checkpoint_at = 100_u64;
+    for round in 2..=total_txs {
+        let mut tx = Transaction::new(format!("{big_goal}-{round:04}"));
+        tx.put(format!("k{round:03}"), format!("v{round:03}"));
+        tx.put(format!("m{round:03}"), format!("w{round:03}"));
+        assert_eq!(db.commit(&tx)?, round);
+        if round == checkpoint_at {
+            db.checkpoint()?;
+        }
+    }
+    let pages_before_purge = db.superblock().page_count;
+    assert!(
+        pages_before_purge > 25,
+        "expected multi-page history, got {pages_before_purge} pages"
+    );
+
+    let kept_window = 15_u64;
+    let first_kept = total_txs - kept_window + 1;
+    db.set_settings(Settings {
+        history_len: kept_window,
+        ..Settings::default()
+    })?;
+
+    assert_eq!(db.get(b"A_before")?, Some(b"keep-before".to_vec()));
+    assert_eq!(db.get(b"_history.")?, Some(b"keep-dot".to_vec()));
+    assert_eq!(db.get(b"_history0")?, Some(b"keep-zero".to_vec()));
+    assert_eq!(db.get(b"z_after")?, Some(b"keep-after".to_vec()));
+
+    for tx_id in 1..first_kept {
+        assert!(header(&mut db, tx_id)?.is_none(), "tx {tx_id} header left");
+        assert!(
+            changed_keys(&mut db, tx_id)?.is_empty(),
+            "tx {tx_id} keys left"
+        );
+    }
+    for tx_id in first_kept..=total_txs {
+        assert!(header(&mut db, tx_id)?.is_some(), "tx {tx_id} missing");
+        assert_eq!(changed_keys(&mut db, tx_id)?.len(), 2);
+    }
+    assert_eq!(
+        stored_history(&mut db)?.len(),
+        usize::try_from(kept_window)? * 3
+    );
+    db.check()?;
+
+    let pages_after_purge = db.superblock().page_count;
+    drop(db);
+    let mut reopened = Database::open_with(&disk, options)?;
+    assert_eq!(
+        stored_history(&mut reopened)?.len(),
+        usize::try_from(kept_window)? * 3
+    );
+    assert_eq!(reopened.get(b"A_before")?, Some(b"keep-before".to_vec()));
+    assert_eq!(reopened.get(b"_history.")?, Some(b"keep-dot".to_vec()));
+    assert_eq!(reopened.get(b"_history0")?, Some(b"keep-zero".to_vec()));
+    assert_eq!(reopened.get(b"z_after")?, Some(b"keep-after".to_vec()));
+    reopened.check()?;
+
+    for round in (total_txs + 1)..=(total_txs + 25) {
+        let mut tx = Transaction::new(format!("{big_goal}-{round:04}"));
+        tx.put(format!("n{round:03}"), format!("v{round:03}"));
+        assert_eq!(reopened.commit(&tx)?, round);
+    }
+    reopened.checkpoint()?;
+    assert_eq!(
+        reopened.superblock().page_count,
+        pages_after_purge,
+        "freed history pages were not reused: after purge {pages_after_purge}, after new writes {}",
+        reopened.superblock().page_count
+    );
+
+    reopened.set_settings(Settings {
+        history_len: 0,
+        ..Settings::default()
+    })?;
+    assert_eq!(stored_history(&mut reopened)?.len(), 0);
+    assert_eq!(reopened.get(b"_history.")?, Some(b"keep-dot".to_vec()));
+    assert_eq!(reopened.get(b"_history0")?, Some(b"keep-zero".to_vec()));
+    reopened.check()?;
+    Ok(())
+}
+
+#[test]
+fn failed_multi_page_history_purge_preserves_atomicity_and_rollback() -> TestResult {
+    let original = Settings {
+        history_len: 100,
+        require_goal: true,
+    };
+    let next = Settings {
+        history_len: 5,
+        require_goal: false,
+    };
+    let big_goal = "é".repeat(450);
+    let total_txs = 40_u64;
+    let mut saw_pre_commit_error = false;
+    let mut saw_post_commit_error = false;
+    let options = Options {
+        cache_frames: 4,
+        ..Options::default()
+    };
+
+    for step in 1..=80_u64 {
+        let disk = SimDisk::new(7);
+        let mut db = Database::create_with(&disk, original, options)?;
+        for round in 1..=total_txs {
+            let mut tx = Transaction::new(format!("{big_goal}-{round:04}"));
+            tx.put(format!("k{round:03}"), format!("v{round:03}"));
+            assert_eq!(db.commit(&tx)?, round);
+            if round == 30 {
+                db.checkpoint()?;
+            }
+        }
+        let expected_before = stored_history(&mut db)?.len();
+        assert_eq!(expected_before, usize::try_from(total_txs)? * 2);
+
+        let start = disk.operations()?;
+        disk.inject(start + step, Fault::Error(ErrorKind::PermissionDenied))?;
+        if db.set_settings(next).is_ok() {
+            break;
+        }
+        let settings = db.superblock().settings;
+        let scan_len = stored_history(&mut db)?.len();
+        if settings == original {
+            saw_pre_commit_error = true;
+            assert_eq!(scan_len, expected_before, "step {step}");
+            assert_eq!(found(db.history(b"k001")?)?.tx_id, 1, "step {step}");
+            assert_eq!(found(db.history(b"k040")?)?.tx_id, 40, "step {step}");
+        } else {
+            saw_post_commit_error = true;
+            assert_eq!(settings, next, "step {step}");
+            assert_eq!(scan_len, 5 * 2, "step {step}");
+            assert_eq!(db.history(b"k001")?, HistoryAnswer::NotFound, "step {step}");
+            assert_eq!(found(db.history(b"k040")?)?.tx_id, 40, "step {step}");
+        }
+        drop(db);
+
+        let mut reopened = Database::open_with(&disk, options)?;
+        let reopened_settings = reopened.superblock().settings;
+        let reopened_scan = stored_history(&mut reopened)?.len();
+        if reopened_settings == original {
+            assert_eq!(reopened_scan, expected_before, "step {step}");
+            assert_eq!(found(reopened.history(b"k001")?)?.tx_id, 1, "step {step}");
+        } else {
+            assert_eq!(reopened_settings, next, "step {step}");
+            assert_eq!(reopened_scan, 5 * 2, "step {step}");
+            assert_eq!(
+                reopened.history(b"k001")?,
+                HistoryAnswer::NotFound,
+                "step {step}"
+            );
+            assert_eq!(found(reopened.history(b"k040")?)?.tx_id, 40, "step {step}");
+        }
+        reopened.check()?;
+    }
+    assert!(saw_pre_commit_error);
+    assert!(saw_post_commit_error);
+    Ok(())
+}
+
+#[test]
+fn zeroing_history_len_when_only_history_remains_leaves_empty_tree() -> TestResult {
+    let disk = SimDisk::new(9);
+    let mut db = Database::create(&disk, Settings::default())?;
+    let mut tx1 = Transaction::new("insert");
+    tx1.put("k", "v");
+    assert_eq!(db.commit(&tx1)?, 1);
+    let mut tx2 = Transaction::new("delete");
+    tx2.delete("k");
+    assert_eq!(db.commit(&tx2)?, 2);
+    db.checkpoint()?;
+
+    db.set_settings(Settings {
+        history_len: 0,
+        ..Settings::default()
+    })?;
+    let remaining: Vec<_> = db.scan(..)?.collect::<Result<_, _>>()?;
+    assert_eq!(remaining.len(), 0);
+    db.check()?;
+
+    drop(db);
+    let mut reopened = Database::open(&disk)?;
+    let remaining: Vec<_> = reopened.scan(..)?.collect::<Result<_, _>>()?;
+    assert_eq!(remaining.len(), 0);
+    reopened.check()?;
+    Ok(())
+}
