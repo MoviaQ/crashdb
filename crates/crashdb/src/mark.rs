@@ -35,6 +35,7 @@ pub enum MarkProblem {
 pub(crate) struct Mark<F> {
     file: F,
     next_slot: usize,
+    repair_both: bool,
 }
 
 #[derive(Debug)]
@@ -49,6 +50,7 @@ impl<F: DiskFile> Mark<F> {
         let mut mark = Self {
             file: disk.create(MARK_FILE)?,
             next_slot: 0,
+            repair_both: false,
         };
         for _slot in SLOT_OFFSETS {
             mark.write(confirmed_through)?;
@@ -84,6 +86,7 @@ impl<F: DiskFile> Mark<F> {
             mark: Some(Mark {
                 file,
                 next_slot: usize::from(first > second),
+                repair_both: first.is_none() && second.is_none(),
             }),
             confirmed_through: first.max(second).unwrap_or(0),
             problem: unreadable.map(MarkProblem::Unreadable).or(damaged),
@@ -91,7 +94,7 @@ impl<F: DiskFile> Mark<F> {
     }
 
     pub(crate) fn advance(&mut self, confirmed_through: u64) -> io::Result<()> {
-        self.write(confirmed_through)?;
+        self.write_current(confirmed_through)?;
         self.file.sync_soon()
     }
 
@@ -100,8 +103,16 @@ impl<F: DiskFile> Mark<F> {
     }
 
     pub(crate) fn secure(&mut self, confirmed_through: u64) -> io::Result<()> {
-        self.write(confirmed_through)?;
+        self.write_current(confirmed_through)?;
         self.file.sync()
+    }
+
+    fn write_current(&mut self, confirmed_through: u64) -> io::Result<()> {
+        self.write(confirmed_through)?;
+        if std::mem::take(&mut self.repair_both) {
+            self.write(confirmed_through)?;
+        }
+        Ok(())
     }
 
     fn write(&mut self, confirmed_through: u64) -> io::Result<()> {

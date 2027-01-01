@@ -1,5 +1,7 @@
 use std::error::Error;
 use std::io::ErrorKind;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crashdb::checksum::crc32c;
 use crashdb::db::{Database, DbError, Options, Transaction};
@@ -59,6 +61,89 @@ fn marked(disk: &SimDisk) -> TestResult<u64> {
         }
     }
     highest.ok_or_else(|| "no valid slot".into())
+}
+
+struct CountingDisk {
+    inner: SimDisk,
+    mark_syncs: Arc<AtomicUsize>,
+    mark_writes: Arc<AtomicUsize>,
+}
+
+struct CountingFile {
+    inner: SimFile,
+    mark_syncs: Option<Arc<AtomicUsize>>,
+    mark_writes: Option<Arc<AtomicUsize>>,
+}
+
+impl CountingDisk {
+    fn new(inner: SimDisk) -> Self {
+        Self {
+            inner,
+            mark_syncs: Arc::new(AtomicUsize::new(0)),
+            mark_writes: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn file(&self, name: &str, inner: SimFile) -> CountingFile {
+        let is_mark = name == MARK_FILE;
+        CountingFile {
+            inner,
+            mark_syncs: is_mark.then(|| Arc::clone(&self.mark_syncs)),
+            mark_writes: is_mark.then(|| Arc::clone(&self.mark_writes)),
+        }
+    }
+}
+
+impl Disk for CountingDisk {
+    type File = CountingFile;
+
+    fn create(&self, name: &str) -> std::io::Result<CountingFile> {
+        Ok(self.file(name, self.inner.create(name)?))
+    }
+
+    fn open(&self, name: &str) -> std::io::Result<CountingFile> {
+        Ok(self.file(name, self.inner.open(name)?))
+    }
+}
+
+impl DiskFile for CountingFile {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> std::io::Result<()> {
+        if let Some(writes) = &self.mark_writes {
+            let _previous = writes.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.write_at(offset, buf)
+    }
+
+    fn sync(&mut self) -> std::io::Result<()> {
+        if let Some(syncs) = &self.mark_syncs {
+            let _previous = syncs.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.sync()
+    }
+
+    fn sync_soon(&mut self) -> std::io::Result<()> {
+        self.inner.sync_soon()
+    }
+
+    fn check_sync(&self) -> std::io::Result<()> {
+        self.inner.check_sync()
+    }
+
+    fn set_len(&mut self, len: u64) -> std::io::Result<()> {
+        self.inner.set_len(len)
+    }
+
+    fn len(&self) -> std::io::Result<u64> {
+        self.inner.len()
+    }
+
+    fn try_lock(&mut self) -> std::io::Result<bool> {
+        self.inner.try_lock()
+    }
 }
 
 fn rest_of(bytes: &[u8], offset: usize) -> TestResult<&[u8]> {
@@ -369,6 +454,75 @@ fn a_failed_background_sync_of_the_mark_stops_further_writes() {
     let mut reopened = Database::open(&disk).unwrap();
     assert_eq!(reopened.get(b"b").unwrap(), Some(b"value".to_vec()));
     assert_eq!(reopened.get(b"c").unwrap(), None);
+}
+
+#[test]
+fn a_failed_background_sync_stops_a_checkpoint_before_it_writes() -> TestResult {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk)?;
+    let before = disk.operations()?;
+    let _tx = db.commit(&put("a"))?;
+    let per_commit = disk.operations()?.saturating_sub(before);
+    disk.inject(
+        disk.operations()?.saturating_add(per_commit),
+        Fault::Error(ErrorKind::Other),
+    )?;
+    let _tx = db.commit(&put("b"))?;
+    let generation = db.superblock().generation;
+    let before_checkpoint = disk.operations()?;
+    assert!(matches!(db.checkpoint(), Err(DbError::ReadOnly)));
+    assert_eq!(db.superblock().generation, generation);
+    assert_eq!(disk.operations()?, before_checkpoint);
+    assert!(matches!(db.commit(&put("c")), Err(DbError::ReadOnly)));
+    Ok(())
+}
+
+#[test]
+fn opening_a_damaged_mark_repairs_both_slots_with_one_sync() -> TestResult {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk)?;
+    let _tx = db.commit(&put("a"))?;
+    db.checkpoint()?;
+    drop(db);
+    overwrite(&disk, MARK_FILE, &[])?;
+
+    let counted = CountingDisk::new(disk.clone());
+    let db = Database::open(&counted)?;
+    assert_eq!(db.mark_problem(), Some(MarkProblem::Damaged));
+    assert_eq!(counted.mark_syncs.load(Ordering::SeqCst), 1);
+    assert_eq!(counted.mark_writes.load(Ordering::SeqCst), 2);
+    drop(db);
+
+    let reopened = Database::open(&disk)?;
+    assert_eq!(reopened.mark_problem(), None);
+    Ok(())
+}
+
+#[test]
+fn opening_a_mark_with_one_damaged_slot_rewrites_only_that_slot() -> TestResult {
+    for damaged in SLOT_OFFSETS {
+        let disk = SimDisk::new(1);
+        let mut db = create(&disk)?;
+        let _tx = db.commit(&put("a"))?;
+        db.checkpoint()?;
+        drop(db);
+        let mut file = disk.open(MARK_FILE)?;
+        file.write_at(damaged, &[0; 20])?;
+        file.sync()?;
+        drop(file);
+
+        let counted = CountingDisk::new(disk.clone());
+        let db = Database::open(&counted)?;
+        assert_eq!(db.mark_problem(), Some(MarkProblem::Damaged));
+        assert_eq!(counted.mark_syncs.load(Ordering::SeqCst), 1);
+        assert_eq!(counted.mark_writes.load(Ordering::SeqCst), 1);
+        assert_eq!(marked(&disk)?, 1);
+        drop(db);
+
+        let reopened = Database::open(&disk)?;
+        assert_eq!(reopened.mark_problem(), None);
+    }
+    Ok(())
 }
 
 #[test]

@@ -17,7 +17,9 @@ Wymagania i odbiór: [karty zadań](docs/tasks.md).
 
 ## W toku
 
-Brak.
+| ID | Zadanie | Właściciel | Dowód |
+|---|---|---|---|
+| CD-047 | [Znacznik: błąd syncu zatrzymuje checkpoint i wyścig request](docs/tasks.md#cd-047) ([#85](https://github.com/MoviaQ/crashdb/issues/85)) | Pi | [PR #108](https://github.com/MoviaQ/crashdb/pull/108), gałąź `cd-047-mark-sync-checkpoint`, kod `9bd4e84` (ta sama treść po rebase na `main` `a9ed623`; recenzja na `a186c5a`). (1) `Flusher::request` bierze `syncing` wokół sprawdzenia błędu i wysłania żądania; testy `a_request_waits_for_a_failing_sync_and_reports_it` i `a_request_waits_for_an_in_flight_sync_to_finish` (stare testy `request` podczas trwającego syncu dopasowane do nowego kontraktu). (2) `try_checkpoint` sprawdza `mark.check_sync()` przed `store.checkpoint_with_settings`, ustawia `read_only` i zwraca `ReadOnly`; test `a_failed_background_sync_stops_a_checkpoint_before_it_writes` dowodzi, że generacja superblocka i liczba operacji dysku się nie zmieniają. (3) `finish_open` nie robi już drugiego `mark.secure` po checkpointcie naprawy; `Mark` pamięta `repair_both`, więc znacznik z dwoma uszkodzonymi slotami jest naprawiany w obu slotach jednym `sync`, a z jednym uszkodzonym tylko w tym slocie (decyzja 0018 zachowana); testy `opening_a_damaged_mark_repairs_both_slots_with_one_sync` i `opening_a_mark_with_one_damaged_slot_rewrites_only_that_slot`. Nowe testy najpierw czerwone, po poprawkach zielone. Lokalnie na macOS: `scripts/check.sh code` OK; `scripts/check.sh tests` OK; `scripts/check.sh coverage` OK — 95,77% linii; `scripts/check.sh mutants` OK na `a186c5a` — 17 mutantów (8 złapanych, 9 niewykonalnych, 0 `MISSED`). `peer-pr-review` (OpenCode `t11y`, runda 1/2): PASS na `a186c5a`. CI: Rules, Tests (Ubuntu i macOS), Test quality i CI OK zielone na `a186c5a`. Nie sprawdzono: `scripts/check.sh environment` (brak `zizmor`), Linux lokalnie, prawdziwy zanik zasilania. |
 
 ## Przegląd
 
@@ -50,7 +52,6 @@ Brak.
 
 | ID | Zadanie (1 PR) | Etap | Trudność | Właściciel |
 |---|---|---|---|---|
-| CD-047 | [Znacznik: błąd syncu zatrzymuje checkpoint i wyścig request](docs/tasks.md#cd-047) ([#85](https://github.com/MoviaQ/crashdb/issues/85)) | Poprawki | 🟡 Średnie | — |
 | CD-048 | [Historia: ograniczona pamięć przy czyszczeniu w set_settings](docs/tasks.md#cd-048) ([#86](https://github.com/MoviaQ/crashdb/issues/86)) | Poprawki | 🟡 Średnie | — |
 | CD-049 | [CLI: walidacja żądania przed otwarciem bazy i limit wejścia](docs/tasks.md#cd-049) ([#87](https://github.com/MoviaQ/crashdb/issues/87), [#88](https://github.com/MoviaQ/crashdb/issues/88)) | Poprawki | 🟡 Średnie | — |
 | CD-050 | [CLI: komunikaty flag i pozycja --version](docs/tasks.md#cd-050) ([#89](https://github.com/MoviaQ/crashdb/issues/89)) | Poprawki | 🟢 Łatwe | — |
