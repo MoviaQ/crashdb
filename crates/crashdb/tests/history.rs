@@ -14,11 +14,13 @@ type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 const SMALL: Options = Options {
     cache_frames: 8,
     checkpoint_bytes: 600,
+    events: None,
 };
 
 const NO_CHECKPOINT: Options = Options {
     cache_frames: 16,
     checkpoint_bytes: u64::MAX,
+    events: None,
 };
 
 const HISTORY_LIMIT: u64 = 3;

@@ -57,13 +57,13 @@ fn run_create_scenario(seed: u64, rng: &mut Rng, report: &mut CrashReport) -> Te
     let skip = rng.up_to(11);
     disk.set_phase(Phase::Create)?;
     disk.arm(CrashMoment::CreateDatabase, skip)?;
-    let _outcome = Database::create_with(&disk, settings, options);
+    let _outcome = Database::create_with(&disk, settings, options.clone());
     let hit = disk.take_hit()?;
     if hit.is_none() {
         let fallback = TracingDisk::new(SimDisk::new(seed));
         fallback.set_phase(Phase::Create)?;
         fallback.arm(CrashMoment::CreateDatabase, 0)?;
-        let _outcome = Database::create_with(&fallback, settings, options);
+        let _outcome = Database::create_with(&fallback, settings, options.clone());
         let fallback_hit = fallback.take_hit()?.ok_or("create crash did not trigger")?;
         return verify_created_after_crash(
             seed,
@@ -93,7 +93,7 @@ fn verify_created_after_crash(
     let disk = disk.restart()?;
     disk.set_phase(Phase::Idle)?;
     let empty = Model::new(settings);
-    let mut db = match Database::open_with(&disk, options) {
+    let mut db = match Database::open_with(&disk, options.clone()) {
         Ok(db) => db,
         Err(DbError::Store(StoreError::Unfinished)) => {
             Database::create_with(&disk, settings, options)
@@ -200,7 +200,7 @@ fn trigger_recovery_crash(
     let recovered_disk = disk.restart()?;
     recovered_disk.set_phase(Phase::Recovery)?;
     recovered_disk.arm(CrashMoment::DuringRecovery, skip)?;
-    let _outcome = Database::open_with(&recovered_disk, options);
+    let _outcome = Database::open_with(&recovered_disk, options.clone());
     if let Some(hit) = recovered_disk.take_hit()? {
         return Ok((recovered_disk, hit));
     }
@@ -281,7 +281,7 @@ fn run_single_crash_scenario(
     let options = random_options(&mut rng);
     let disk = TracingDisk::new(SimDisk::new(seed));
     let mut model = Model::new(settings);
-    let mut db = Database::create_with(&disk, settings, options)?;
+    let mut db = Database::create_with(&disk, settings, options.clone())?;
 
     let warmup = rng.range(1, 6);
     for _ in 0..warmup {
@@ -332,7 +332,7 @@ fn run_single_crash_scenario(
             let _id = db.commit(&tx)?;
             let _expected = model.apply(&planned);
             drop(db);
-            let (recovered_disk, hit) = trigger_recovery_crash(seed, skip, options, &disk)?;
+            let (recovered_disk, hit) = trigger_recovery_crash(seed, skip, options.clone(), &disk)?;
             return finish_and_continue(
                 seed,
                 &recovered_disk,
@@ -383,7 +383,9 @@ fn finish_and_continue(
         let mid_disk = disk.restart()?;
         mid_disk.set_phase(Phase::Recovery)?;
         mid_disk.arm(CrashMoment::DuringRecovery, rng.up_to(2))?;
-        if Database::open_with(&mid_disk, options).is_err() && mid_disk.take_hit()?.is_some() {
+        if Database::open_with(&mid_disk, options.clone()).is_err()
+            && mid_disk.take_hit()?.is_some()
+        {
             report.multi_crashes = report.multi_crashes.saturating_add(1);
         }
         mid_disk.restart()?
@@ -393,7 +395,7 @@ fn finish_and_continue(
 
     disk.set_phase(Phase::Idle)?;
     disk.disarm()?;
-    let mut db = Database::open_with(&disk, options)
+    let mut db = Database::open_with(&disk, options.clone())
         .map_err(|err| format!("{ctx}: open after crash failed: {err}"))?;
     if db.mark_problem().is_some() {
         report.mark_warnings = report.mark_warnings.saturating_add(1);
@@ -447,7 +449,7 @@ fn finish_and_continue(
         let disk = disk.restart()?;
         disk.set_phase(Phase::Idle)?;
         disk.disarm()?;
-        let mut db = Database::open_with(&disk, options)
+        let mut db = Database::open_with(&disk, options.clone())
             .map_err(|err| format!("{ctx}: second reopen failed: {err}"))?;
         let recovered = verify_crash_state(&mut db, &current, Some(&next), &ctx)?;
         current = recovered;

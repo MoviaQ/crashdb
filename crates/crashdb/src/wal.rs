@@ -7,6 +7,7 @@ use std::io;
 use crate::breakage::{self, Breakage};
 use crate::checksum::crc32c;
 use crate::disk::DiskFile;
+use crate::events::{Event, Events};
 use crate::format::WAL_ID_LEN;
 use crate::tree::{MAX_KEY_LEN, MAX_VALUE_LEN};
 
@@ -340,16 +341,28 @@ pub fn scan<E: From<io::Error>>(
     walk(source, wal_id, visit)
 }
 
-pub(crate) fn rewrite(file: &mut impl DiskFile) -> io::Result<()> {
+pub(crate) fn report_write(events: &Events, offset: u64, len: usize) {
+    events.emit(|| {
+        Event::new("journal_write")
+            .text("file", WAL_FILE)
+            .number("offset", offset)
+            .size("bytes", len)
+    });
+}
+
+pub(crate) fn rewrite(file: &mut impl DiskFile, events: &Events) -> io::Result<()> {
     let len = file.len()?;
     let mut bytes = vec![0; CHUNK_LEN];
     for offset in (0..len).step_by(CHUNK_LEN) {
         let left = usize::try_from(len.saturating_sub(offset)).unwrap_or(usize::MAX);
         bytes.truncate(left);
         file.read_exact_at(offset, &mut bytes)?;
+        report_write(events, offset, bytes.len());
         file.write_at(offset, &bytes)?;
     }
-    file.sync()
+    events.sync(WAL_FILE);
+    file.sync()?;
+    Ok(())
 }
 
 pub fn read(file: &impl DiskFile, wal_id: &[u8; WAL_ID_LEN]) -> io::Result<JournalRead> {

@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(feature = "test-breakage")]
 use crate::breakage::{self, Breakage};
 use crate::disk::{Disk, DiskFile};
+use crate::events::{Event, EventLog, Events};
 use crate::format::{Settings, Superblock, WAL_ID_LEN};
 use crate::history::{self, HistoryAnswer, HistoryEntry, HistoryError};
 use crate::mark::{MARK_FILE, Mark, MarkProblem};
@@ -21,10 +22,11 @@ use crate::wal::{
 
 pub const DEFAULT_CHECKPOINT_BYTES: u64 = 4_194_304;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Options {
     pub cache_frames: usize,
     pub checkpoint_bytes: u64,
+    pub events: Option<EventLog>,
 }
 
 impl Default for Options {
@@ -32,6 +34,7 @@ impl Default for Options {
         Self {
             cache_frames: DEFAULT_CACHE_FRAMES,
             checkpoint_bytes: DEFAULT_CHECKPOINT_BYTES,
+            events: None,
         }
     }
 }
@@ -362,6 +365,7 @@ struct Recovery<F> {
     last_tx: u64,
     last_lsn: u64,
     confirmed: u64,
+    events: Events,
 }
 
 impl<F: DiskFile> Recovery<F> {
@@ -437,6 +441,8 @@ impl<F: DiskFile> Recovery<F> {
                     apply_committed(&mut self.store, tx_id, commit_time, &tx.goal, &tx.changes)?;
                     self.last_tx = tx_id;
                     self.last_lsn = lsn;
+                    self.events
+                        .emit(|| Event::new("replayed").number("tx", tx_id));
                 }
             }
             Ok(())
@@ -465,6 +471,7 @@ pub struct Database<F> {
     last_tx: u64,
     last_lsn: u64,
     read_only: bool,
+    events: Events,
 }
 
 impl<F: DiskFile> Database<F> {
@@ -489,18 +496,21 @@ impl<F: DiskFile> Database<F> {
             lsn: 0,
             wal_id: new_journal_id(),
         };
-        let store = Store::create_with_cache(disk, settings, log, options.cache_frames)?;
+        let events = Events::new(options.events);
+        let store =
+            Store::create_recorded(disk, settings, log, options.cache_frames, events.clone())?;
         let journal = disk.create(WAL_FILE)?;
         Ok(Self {
             store,
             journal,
-            mark: Mark::create(disk, 0)?,
+            mark: Mark::create(disk, 0, events.clone())?,
             mark_problem: None,
             journal_len: 0,
             checkpoint_bytes: options.checkpoint_bytes,
             last_tx: 0,
             last_lsn: 0,
             read_only: false,
+            events,
         })
     }
 
@@ -516,9 +526,10 @@ impl<F: DiskFile> Database<F> {
         disk: &D,
         options: Options,
     ) -> Result<Self, (DbError, Option<MarkProblem>)> {
+        let checkpoint_bytes = options.checkpoint_bytes;
         let opened = prepare_open(disk, options).map_err(|e| (e, None))?;
         let problem = opened.loaded.problem;
-        finish_open(disk, opened, options).map_err(|e| (e, problem))
+        finish_open(disk, opened, checkpoint_bytes).map_err(|e| (e, problem))
     }
 
     pub fn close(mut self) -> Result<(), DbError> {
@@ -537,10 +548,11 @@ impl<F: DiskFile> Database<F> {
     pub fn commit_group(&mut self, transactions: &[Transaction]) -> Vec<Result<u64, DbError>> {
         if self.read_only || self.mark.check_sync().is_err() {
             self.read_only = true;
-            return transactions
+            let answers = transactions
                 .iter()
                 .map(|_| Err(DbError::ReadOnly))
                 .collect();
+            return self.report_failures(transactions, answers);
         }
         let verdicts = self.judge(transactions);
         let accepted: Vec<&Transaction> = transactions
@@ -554,7 +566,48 @@ impl<F: DiskFile> Database<F> {
         } else {
             self.write_group(&accepted)
         };
-        answer_group(verdicts, written)
+        let answers = answer_group(verdicts, written);
+        self.report_failures(transactions, answers)
+    }
+
+    fn report_failures(
+        &self,
+        transactions: &[Transaction],
+        answers: Vec<Result<u64, DbError>>,
+    ) -> Vec<Result<u64, DbError>> {
+        for (transaction, answer) in transactions.iter().zip(&answers) {
+            let Err(error) = answer else {
+                continue;
+            };
+            let name = match error {
+                DbError::CommitUnknown(_) => "unknown",
+                _ => "refused",
+            };
+            self.events.emit(|| {
+                Event::new(name)
+                    .text("goal", &transaction.goal)
+                    .text("reason", &error.to_string())
+            });
+        }
+        answers
+    }
+
+    fn report_group(&self, first_tx: u64, group: &[&Transaction]) {
+        for (tx_id, transaction) in (first_tx..).zip(group) {
+            self.events.emit(|| {
+                Event::new("begin")
+                    .number("tx", tx_id)
+                    .text("goal", &transaction.goal)
+            });
+            for change in &transaction.changes {
+                self.events.emit(|| {
+                    Event::new("change")
+                        .number("tx", tx_id)
+                        .bytes("key", &change.key)
+                        .optional_bytes("value", change.value.as_deref())
+                });
+            }
+        }
     }
 
     fn judge(&mut self, transactions: &[Transaction]) -> Vec<Verdict> {
@@ -640,6 +693,7 @@ impl<F: DiskFile> Database<F> {
         let written =
             u64::try_from(bytes.len()).map_err(|err| DbError::Io(io::Error::other(err)))?;
 
+        self.report_group(first_tx, group);
         self.read_only = true;
         self.store
             .make_superblock_durable()
@@ -661,6 +715,10 @@ impl<F: DiskFile> Database<F> {
         self.last_lsn = last_lsn;
         self.mark.advance(tx_id).map_err(GroupFailure::Unknown)?;
         self.read_only = false;
+        for confirmed in first_tx..=tx_id {
+            self.events
+                .emit(|| Event::new("confirmed").number("tx", confirmed));
+        }
         Ok(first_tx)
     }
 
@@ -668,23 +726,40 @@ impl<F: DiskFile> Database<F> {
         #[cfg(feature = "test-breakage")]
         {
             if breakage::armed(Breakage::NoCommitSync) {
-                return self.journal.write_at(self.journal_len, bytes);
+                return self.write_journal(self.journal_len, bytes);
             }
             if breakage::armed(Breakage::AnswerBeforeGroupSync)
                 && let Some((first, rest)) = bytes.split_at_checked(first_len)
             {
-                self.journal.write_at(self.journal_len, first)?;
-                self.journal.sync()?;
+                self.write_journal(self.journal_len, first)?;
+                self.sync_journal()?;
                 let offset = self
                     .journal_len
                     .saturating_add(u64::try_from(first.len()).map_err(io::Error::other)?);
-                return self.journal.write_at(offset, rest);
+                return self.write_journal(offset, rest);
             }
         }
         #[cfg(not(feature = "test-breakage"))]
         let _only_used_by_broken_versions = first_len;
-        self.journal.write_at(self.journal_len, bytes)?;
+        self.write_journal(self.journal_len, bytes)?;
+        self.sync_journal()
+    }
+
+    fn write_journal(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        wal::report_write(&self.events, offset, bytes.len());
+        self.journal.write_at(offset, bytes)
+    }
+
+    fn sync_journal(&mut self) -> io::Result<()> {
+        self.events.sync(WAL_FILE);
         self.journal.sync()
+    }
+
+    fn truncate_journal(&mut self) -> io::Result<()> {
+        self.events
+            .emit(|| Event::new("truncate").text("file", WAL_FILE));
+        self.journal.set_len(0)?;
+        self.sync_journal()
     }
 
     fn encode(
@@ -736,13 +811,13 @@ impl<F: DiskFile> Database<F> {
             return Err((false, DbError::ReadOnly));
         }
         self.read_only = true;
+        self.events.emit(|| Event::new("checkpoint_start"));
         #[cfg(feature = "test-breakage")]
         let early_truncate = breakage::armed(Breakage::EarlyJournalTruncate);
         #[cfg(not(feature = "test-breakage"))]
         let early_truncate = false;
         if early_truncate {
-            self.journal.set_len(0).map_err(|err| (true, err.into()))?;
-            self.journal.sync().map_err(|err| (true, err.into()))?;
+            self.truncate_journal().map_err(|err| (true, err.into()))?;
             self.journal_len = 0;
         }
         if let Err(err) = self.store.checkpoint_with_settings(
@@ -759,11 +834,11 @@ impl<F: DiskFile> Database<F> {
             .secure(self.last_tx)
             .map_err(|err| (true, err.into()))?;
         if !early_truncate {
-            self.journal.set_len(0).map_err(|err| (true, err.into()))?;
-            self.journal.sync().map_err(|err| (true, err.into()))?;
+            self.truncate_journal().map_err(|err| (true, err.into()))?;
         }
         self.journal_len = 0;
         self.read_only = false;
+        self.events.emit(|| Event::new("checkpoint_end"));
         Ok(())
     }
 
@@ -965,6 +1040,7 @@ fn collect_history_outside<F: DiskFile>(
 }
 
 struct OpenedFiles<F> {
+    events: Events,
     store: Store<F>,
     journal: F,
     superblock: Superblock,
@@ -972,7 +1048,9 @@ struct OpenedFiles<F> {
 }
 
 fn prepare_open<D: Disk>(disk: &D, options: Options) -> Result<OpenedFiles<D::File>, DbError> {
-    let store = Store::open_unwalked(disk, options.cache_frames)?;
+    let events = Events::new(options.events);
+    events.emit(|| Event::new("open"));
+    let store = Store::open_unwalked(disk, options.cache_frames, events.clone())?;
     let superblock = *store.superblock();
     let journal = match disk.open(WAL_FILE) {
         Ok(journal) => journal,
@@ -982,8 +1060,9 @@ fn prepare_open<D: Disk>(disk: &D, options: Options) -> Result<OpenedFiles<D::Fi
         Err(err) if err.kind() == ErrorKind::NotFound => return Err(DbError::MissingJournal),
         Err(err) => return Err(err.into()),
     };
-    let loaded = Mark::load(disk)?;
+    let loaded = Mark::load(disk, events.clone())?;
     Ok(OpenedFiles {
+        events,
         store,
         journal,
         superblock,
@@ -994,9 +1073,10 @@ fn prepare_open<D: Disk>(disk: &D, options: Options) -> Result<OpenedFiles<D::Fi
 fn finish_open<D: Disk>(
     disk: &D,
     opened: OpenedFiles<D::File>,
-    options: Options,
+    checkpoint_bytes: u64,
 ) -> Result<Database<D::File>, DbError> {
     let OpenedFiles {
+        events,
         store,
         journal,
         superblock,
@@ -1007,6 +1087,7 @@ fn finish_open<D: Disk>(
         last_tx: superblock.checkpoint_tx_id,
         last_lsn: superblock.checkpoint_lsn,
         confirmed: loaded.confirmed_through,
+        events: events.clone(),
     };
     let ends_cleanly = recovery.replay(&journal, &superblock.wal_id)?;
     if recovery.confirmed > recovery.last_tx {
@@ -1017,7 +1098,7 @@ fn finish_open<D: Disk>(
     }
     let mark = match loaded.mark {
         Some(mark) => mark,
-        None => Mark::create(disk, superblock.checkpoint_tx_id)?,
+        None => Mark::create(disk, superblock.checkpoint_tx_id, events.clone())?,
     };
     let mut db = Database {
         store: recovery.store,
@@ -1025,10 +1106,11 @@ fn finish_open<D: Disk>(
         journal,
         mark,
         mark_problem: loaded.problem,
-        checkpoint_bytes: options.checkpoint_bytes,
+        checkpoint_bytes,
         last_tx: recovery.last_tx,
         last_lsn: recovery.last_lsn,
         read_only: false,
+        events,
     };
     if db.mark_problem.is_some() {
         db.checkpoint()?;
@@ -1036,9 +1118,10 @@ fn finish_open<D: Disk>(
     } else if !ends_cleanly {
         db.checkpoint()?;
     } else if db.journal_len > 0 {
-        wal::rewrite(&mut db.journal)?;
+        wal::rewrite(&mut db.journal, &db.events)?;
         db.mark.advance(db.last_tx)?;
     }
+    db.events.emit(|| Event::new("open_end"));
     Ok(db)
 }
 
