@@ -158,6 +158,7 @@ pub(crate) fn random_options(rng: &mut Rng) -> Options {
     Options {
         cache_frames,
         checkpoint_bytes,
+        events: None,
     }
 }
 

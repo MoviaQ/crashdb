@@ -20,6 +20,7 @@ type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 const SMALL: Options = Options {
     cache_frames: 8,
     checkpoint_bytes: 600,
+    events: None,
 };
 
 fn create(disk: &SimDisk) -> Result<Database<SimFile>, DbError> {
@@ -878,7 +879,7 @@ fn a_fault_during_history_cleanup_does_not_expose_partial_commit() {
     let mut saw_cleanup_fault = false;
     for step in 1..=20 {
         let trial_disk = SimDisk::new(1);
-        let mut trial = Database::create_with(&trial_disk, settings, options).unwrap();
+        let mut trial = Database::create_with(&trial_disk, settings, options.clone()).unwrap();
         let _tx1 = trial.commit(&tx1).unwrap();
         trial.checkpoint().unwrap();
         let start = trial_disk.operations().unwrap();

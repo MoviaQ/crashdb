@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use crate::events::{Event, Events};
 use crate::format::Page;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,15 +23,17 @@ pub(crate) struct PageCache {
     frames: Vec<Option<Frame>>,
     index: HashMap<u64, usize>,
     tick: u64,
+    events: Events,
 }
 
 impl PageCache {
-    pub(crate) fn new(capacity: NonZeroUsize) -> Self {
+    pub(crate) fn new(capacity: NonZeroUsize, events: Events) -> Self {
         let frames = (0..capacity.get()).map(|_| None).collect();
         Self {
             frames,
             index: HashMap::new(),
             tick: 0,
+            events,
         }
     }
 
@@ -83,6 +86,7 @@ impl PageCache {
             last_used: tick,
         });
         let _old = self.index.insert(page_id, slot);
+        report(&self.events, "page_load", page_id);
         self.tick = tick;
         Ok(())
     }
@@ -102,20 +106,16 @@ impl PageCache {
 
     pub(crate) fn remove(&mut self, page_id: u64) -> Option<Arc<Page>> {
         let slot = self.index.remove(&page_id)?;
+        report(&self.events, "page_evict", page_id);
         self.frames.get_mut(slot)?.take().map(|frame| frame.page)
     }
 
     pub(crate) fn retain(&mut self, keep: impl Fn(u64) -> bool) {
-        let Self { frames, index, .. } = self;
-        index.retain(|page_id, slot| {
-            if keep(*page_id) {
-                return true;
-            }
-            if let Some(frame) = frames.get_mut(*slot) {
-                let _old = frame.take();
-            }
-            false
-        });
+        let mut dropped: Vec<u64> = self.index.keys().copied().filter(|id| !keep(*id)).collect();
+        dropped.sort_unstable();
+        for page_id in dropped {
+            let _old = self.remove(page_id);
+        }
     }
 
     fn evict_one<E>(
@@ -145,11 +145,16 @@ impl PageCache {
             _ => return Err(CacheError::AllInUse),
         };
         let _old_index = self.index.remove(&evicted_id);
+        report(&self.events, "page_evict", evicted_id);
         if let Some(frame) = self.frames.get_mut(slot) {
             let _old = frame.take();
         }
         Ok(slot)
     }
+}
+
+fn report(events: &Events, name: &str, page_id: u64) {
+    events.emit(|| Event::new(name).number("page", page_id));
 }
 
 #[cfg(test)]
@@ -158,7 +163,7 @@ mod tests {
     use crate::format::PageType;
 
     fn cache(capacity: usize) -> PageCache {
-        PageCache::new(NonZeroUsize::new(capacity).unwrap())
+        PageCache::new(NonZeroUsize::new(capacity).unwrap(), Events::default())
     }
 
     fn page(page_id: u64) -> Page {

@@ -36,7 +36,7 @@ pub(crate) fn run_single_scenario(seed: u64, moment: CrashMoment) -> TestResult<
     let settings = random_settings(&mut rng);
     let options = random_options(&mut rng);
     let disk = TracingDisk::new(SimDisk::new(seed));
-    let mut db = Database::create_with(&disk, settings, options)?;
+    let mut db = Database::create_with(&disk, settings, options.clone())?;
     let mut states = vec![Model::new(settings)];
     let context = format!("seed {seed}, group with {moment:?}");
 
@@ -87,7 +87,7 @@ pub(crate) fn run_single_scenario(seed: u64, moment: CrashMoment) -> TestResult<
     drop(db);
 
     let disk = disk.restart()?;
-    let mut db = Database::open_with(&disk, options)
+    let mut db = Database::open_with(&disk, options.clone())
         .map_err(|err| format!("{context}: open after crash failed: {err}"))?;
     let all = states.len().saturating_sub(1);
     let synced = !armed
@@ -156,7 +156,7 @@ fn threaded_scenario(seed: u64) -> TestResult<bool> {
     let db = SharedDatabase::new(Database::create_with(
         &disk,
         crashdb::format::Settings::default(),
-        options,
+        options.clone(),
     )?);
     disk.crash_after(u64::try_from(rng.range(1, 160))?)?;
     let confirmed: Vec<u32> = std::thread::scope(|scope| {

@@ -8,11 +8,12 @@ use std::ops::{Range, RangeBounds};
 use crate::breakage::{self, Breakage};
 use crate::cache::CacheError;
 use crate::disk::{Disk, DiskFile};
+use crate::events::{Event, Events};
 use crate::format::{
     CHECKSUM_SIZE, FormatError, PAGE_SIZE, Page, PageType, SUPERBLOCK_HEADER_SIZE, Settings,
     Superblock, WAL_ID_LEN, select_superblock,
 };
-use crate::tree::{Scan, Tree, TreeError};
+use crate::tree::{Scan, Tree, TreeError, page_keys};
 
 pub const DATA_FILE: &str = "data.db";
 
@@ -163,6 +164,7 @@ pub struct Store<F> {
     tree: Tree,
     superblock_is_durable: bool,
     needs_reopen: bool,
+    events: Events,
 }
 
 impl<F: DiskFile> Store<F> {
@@ -180,6 +182,16 @@ impl<F: DiskFile> Store<F> {
         log: LogPosition,
         cache_frames: usize,
     ) -> Result<Self, StoreError> {
+        Self::create_recorded(disk, settings, log, cache_frames, Events::default())
+    }
+
+    pub(crate) fn create_recorded<D: Disk<File = F>>(
+        disk: &D,
+        settings: Settings,
+        log: LogPosition,
+        cache_frames: usize,
+        events: Events,
+    ) -> Result<Self, StoreError> {
         let Some(cache_frames) = NonZeroUsize::new(cache_frames) else {
             return Err(StoreError::InvalidCacheSize);
         };
@@ -194,7 +206,13 @@ impl<F: DiskFile> Store<F> {
                 if !Head::read(&file)?.is_unfinished() {
                     return Err(StoreError::AlreadyExists);
                 }
+                events.emit(|| {
+                    Event::new("page_clear")
+                        .text("file", DATA_FILE)
+                        .number("page", 1_u8)
+                });
                 file.write_at(page_offset(1)?, &[0; PAGE_SIZE])?;
+                events.sync(DATA_FILE);
                 file.sync()?;
                 file
             }
@@ -202,17 +220,19 @@ impl<F: DiskFile> Store<F> {
         };
 
         let root = new_root();
+        report_page(&events, &root);
         file.write_at(page_offset(FIRST_PAGE_ID)?, &root.encode())?;
         let first = first_superblock(settings, log);
-        write_superblock(&mut file, &first)?;
+        write_superblock(&mut file, &first, &events)?;
         let superblock = second_superblock(first);
-        write_superblock(&mut file, &superblock)?;
+        write_superblock(&mut file, &superblock, &events)?;
         Ok(Self {
             file,
             superblock,
-            tree: Tree::new(FIRST_PAGE_ID, cache_frames),
+            tree: Tree::new(FIRST_PAGE_ID, cache_frames, events.clone()),
             superblock_is_durable: true,
             needs_reopen: false,
+            events,
         })
     }
 
@@ -224,7 +244,7 @@ impl<F: DiskFile> Store<F> {
         disk: &D,
         cache_frames: usize,
     ) -> Result<Self, StoreError> {
-        let mut store = Self::open_unwalked(disk, cache_frames)?;
+        let mut store = Self::open_unwalked(disk, cache_frames, Events::default())?;
         store.secure()?;
         Ok(store)
     }
@@ -232,6 +252,7 @@ impl<F: DiskFile> Store<F> {
     pub(crate) fn open_unwalked<D: Disk<File = F>>(
         disk: &D,
         cache_frames: usize,
+        events: Events,
     ) -> Result<Self, StoreError> {
         let Some(cache_frames) = NonZeroUsize::new(cache_frames) else {
             return Err(StoreError::InvalidCacheSize);
@@ -264,6 +285,7 @@ impl<F: DiskFile> Store<F> {
             superblock.generation,
             superblock.page_count,
             cache_frames,
+            events.clone(),
         );
         Ok(Self {
             file,
@@ -271,6 +293,7 @@ impl<F: DiskFile> Store<F> {
             tree,
             superblock_is_durable: false,
             needs_reopen: false,
+            events,
         })
     }
 
@@ -281,7 +304,7 @@ impl<F: DiskFile> Store<F> {
 
     pub(crate) fn make_superblock_durable(&mut self) -> Result<(), StoreError> {
         if !self.superblock_is_durable {
-            write_superblock(&mut self.file, &self.superblock)?;
+            write_superblock(&mut self.file, &self.superblock, &self.events)?;
             self.superblock_is_durable = true;
         }
         Ok(())
@@ -328,7 +351,7 @@ impl<F: DiskFile> Store<F> {
         let superblock_first = false;
         if superblock_first {
             self.needs_reopen = true;
-            if let Err(err) = write_superblock(&mut self.file, &superblock) {
+            if let Err(err) = write_superblock(&mut self.file, &superblock, &self.events) {
                 self.tree.discard_uncommitted();
                 return Err(err);
             }
@@ -337,13 +360,14 @@ impl<F: DiskFile> Store<F> {
             self.tree.discard_uncommitted();
             return Err(err);
         }
+        self.events.sync(DATA_FILE);
         if let Err(err) = self.file.sync() {
             self.tree.discard_uncommitted();
             return Err(err.into());
         }
         if !superblock_first {
             self.needs_reopen = true;
-            if let Err(err) = write_superblock(&mut self.file, &superblock) {
+            if let Err(err) = write_superblock(&mut self.file, &superblock, &self.events) {
                 self.tree.discard_uncommitted();
                 return Err(err);
             }
@@ -482,9 +506,21 @@ fn lock_file(file: &mut impl DiskFile) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn write_superblock(file: &mut impl DiskFile, superblock: &Superblock) -> Result<(), StoreError> {
+fn write_superblock(
+    file: &mut impl DiskFile,
+    superblock: &Superblock,
+    events: &Events,
+) -> Result<(), StoreError> {
     let slot = superblock_slot(superblock.generation);
+    events.emit(|| {
+        Event::new("superblock_write")
+            .text("file", DATA_FILE)
+            .number("slot", slot)
+            .number("generation", superblock.generation)
+            .number("root", superblock.root_page_id)
+    });
     file.write_at(page_offset(slot)?, &superblock.encode())?;
+    events.sync(DATA_FILE);
     file.sync()?;
     Ok(())
 }
@@ -515,11 +551,35 @@ pub(crate) fn read_page(file: &impl DiskFile, page_id: u64) -> Result<Page, Stor
     Ok(page)
 }
 
-pub(crate) fn write_page(file: &mut impl DiskFile, page: &Page) -> Result<(), StoreError> {
+pub(crate) fn write_page(
+    file: &mut impl DiskFile,
+    page: &Page,
+    events: &Events,
+) -> Result<(), StoreError> {
     let mut bytes = [0; PAGE_SIZE];
     page.encode_into(&mut bytes);
+    report_page(events, page);
     file.write_at(page_offset(page.page_id)?, &bytes)?;
     Ok(())
+}
+
+fn report_page(events: &Events, page: &Page) {
+    events.emit(|| {
+        let event = Event::new("page_write")
+            .text("file", DATA_FILE)
+            .number("page", page.page_id)
+            .text(
+                "kind",
+                match page.page_type {
+                    PageType::Leaf => "leaf",
+                    PageType::Internal => "internal",
+                },
+            );
+        match page_keys(page) {
+            Ok(keys) => event.byte_list("keys", keys.iter().map(Vec::as_slice)),
+            Err(err) => event.text("unreadable", &err.to_string()),
+        }
+    });
 }
 
 #[cfg(test)]
