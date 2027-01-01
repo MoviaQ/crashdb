@@ -20,6 +20,16 @@ import tomllib
 
 LINK = re.compile(r"""\]\(\s*(?:<([^>]*)>|([^)\s]+))(?:\s+["'(][^)]*)?\s*\)""")
 IGNORE = re.compile(r"#\s*\[\s*(?:cfg_attr\s*\([^\]]*?,\s*)?ignore\s*[\]=,)]")
+KANBAN_HEADINGS = (
+    "Zasady przejmowania",
+    "W toku",
+    "Przegląd",
+    "Gotowe",
+    "Gotowe do wzięcia",
+    "Backlog",
+    "Wersja 2 (poza MVP)",
+    "Dziennik",
+)
 
 
 def tracked(root: Path, pattern: str) -> list[Path]:
@@ -98,10 +108,31 @@ def check_links(root: Path) -> list[str]:
     return errors
 
 
+def check_board_headings(kanban_path: Path) -> list[str]:
+    headings = re.findall(r"^## +(.*?)\s*$", prose(kanban_path), re.M)
+    errors = [
+        f"KANBAN.md: duplicate heading '## {name}' ({count} times)"
+        for name, count in Counter(headings).items()
+        if count > 1
+    ]
+    allowed = {name: index for index, name in enumerate(KANBAN_HEADINGS)}
+    errors += [
+        f"KANBAN.md: unknown heading '## {name}'"
+        for name in headings
+        if name not in allowed
+    ]
+    known_indices = [allowed[name] for name in headings if name in allowed]
+    if known_indices != sorted(known_indices):
+        errors.append("KANBAN.md: headings are not in canonical order")
+    return errors
+
+
 def check_board(root: Path) -> list[str]:
-    rows = re.findall(r"^\s*\|[^|\n]*?\b(CD-\d+)\b[^|\n]*\|", (root / "KANBAN.md").read_text(), re.M)
+    kanban_path = root / "KANBAN.md"
+    rows = re.findall(r"^\s*\|[^|\n]*?\b(CD-\d+)\b[^|\n]*\|", kanban_path.read_text(), re.M)
     cards = re.findall(r"^##\s+(CD-\d+)\b", (root / "docs/tasks.md").read_text(), re.M)
-    errors = [f"KANBAN.md: {i} appears {n} times" for i, n in Counter(rows).items() if n > 1]
+    errors = check_board_headings(kanban_path)
+    errors += [f"KANBAN.md: {i} appears {n} times" for i, n in Counter(rows).items() if n > 1]
     errors += [f"docs/tasks.md: card {i} is repeated" for i, n in Counter(cards).items() if n > 1]
     errors += [f"KANBAN.md: missing task {i}, which has a card" for i in sorted(set(cards) - set(rows))]
     errors += [f"docs/tasks.md: missing card {i}" for i in sorted(set(rows) - set(cards) - {"CD-000"})]

@@ -60,6 +60,56 @@ class CheckRepoTest(unittest.TestCase):
             ["docs/tasks.md: card CD-001 is repeated", "docs/tasks.md: missing card CD-003"],
         )
 
+    def test_board_headings(self) -> None:
+        cards = "## CD-001\n"
+        canonical = "\n".join(
+            [
+                "## Zasady przejmowania",
+                "## W toku",
+                "## Przegląd",
+                "| CD-001 | x |",
+                "## Gotowe",
+                "## Gotowe do wzięcia",
+                "## Backlog",
+                "### Etap 6",
+                "## Wersja 2 (poza MVP)",
+                "## Dziennik",
+                "```md",
+                "## Not a heading",
+                "```",
+            ]
+        ) + "\n"
+        self.assertEqual(self.board(canonical, cards), [])
+
+        duplicate = canonical + "## Przegląd\n## Gotowe\n"
+        dup_errors = self.board(duplicate, cards)
+        self.assertIn("KANBAN.md: duplicate heading '## Przegląd' (2 times)", dup_errors)
+        self.assertIn("KANBAN.md: duplicate heading '## Gotowe' (2 times)", dup_errors)
+
+        unknown = canonical + "## Inne\n"
+        self.assertEqual(
+            self.board(unknown, cards),
+            ["KANBAN.md: unknown heading '## Inne'"],
+        )
+
+        wrong_order = "\n".join(
+            [
+                "## Zasady przejmowania",
+                "## W toku",
+                "## Gotowe",
+                "## Przegląd",
+                "| CD-001 | x |",
+                "## Gotowe do wzięcia",
+                "## Backlog",
+                "## Wersja 2 (poza MVP)",
+                "## Dziennik",
+            ]
+        ) + "\n"
+        self.assertEqual(
+            self.board(wrong_order, cards),
+            ["KANBAN.md: headings are not in canonical order"],
+        )
+
     def test_crates(self) -> None:
         self.write("Cargo.toml", '[workspace]\nmembers = ["a"]\n')
         self.write("a/Cargo.toml", '[package]\nname = "a"\n[lints]\nworkspace = true\n')

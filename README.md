@@ -13,8 +13,14 @@ Format, request and exit-code decisions: [docs/decisions/](docs/decisions/)
 
 Stages 0–5 are done: decisions and model, disk gate and simulated disk, pages and
 B+ tree, page cache, WAL and transactions, crash recovery, crash scenarios, tests
-of tests, benchmark against SQLite and LMDB, and group commit. Stage 6
-(visualizer and portfolio) remains.
+of tests, benchmark against SQLite and LMDB, and group commit. Post-review
+fixes and performance work from `CD-040`–`CD-054`, `CD-056` and `CD-057` are
+merged on `main` (including faster scan, fast start, WAL replay invariants,
+mark sync handling, bounded history purge, CLI validation and flags, O(1) LRU
+eviction, allocation-free `Tree::get`, history keys without `format!`, benchmark
+fairness, CI hardening and tighter tests). Stage 6 (visualizer and portfolio)
+remains; the React/TypeScript decision (`CD-020`) is accepted
+([decision 0021](docs/decisions/0021-player-in-react.md)).
 
 Threads of one program can commit through `SharedDatabase`; transactions waiting
 at the same time share one `fsync`. On an Apple M2 Pro this gave 5.4x (8 threads)
@@ -24,7 +30,8 @@ about 2–3x faster than crashdb
 ([report](docs/benchmarks/2026-12-31-cd-019.md)).
 
 Tasks and their status live in [KANBAN.md](KANBAN.md) (the working board stays in
-Polish). Next work: the event journal, player and demo (CD-020–CD-023).
+Polish). Next Stage 6 work: the event journal, player and final README/demo
+refresh (`CD-021`–`CD-023`).
 
 ## CLI quickstart
 
