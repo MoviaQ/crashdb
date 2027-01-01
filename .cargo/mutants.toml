@@ -1,7 +1,7 @@
 cap_lints = true
+# `sync_file_macos` is compiled only on macOS (`F_FULLFSYNC`), while `cargo mutants` runs on
+# Ubuntu CI. On macOS, `disk::tests::sync_file_rejects_a_pipe` exercises `sync_file_macos`,
+# though unit tests cannot verify real power-loss durability.
 exclude_re = [
-    'replace sync_file',
-    'crates/crashdb/src/format\.rs:37:.*replace omit_checksum -> bool with true',
-    'crates/crashdb/src/mark\.rs:24:.*replace omit_checksum -> bool with true',
-    'crates/crashdb/src/wal\.rs:45:.*replace omit_checksum -> bool with true',
+    'sync_file_macos',
 ]

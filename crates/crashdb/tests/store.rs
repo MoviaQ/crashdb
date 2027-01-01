@@ -12,6 +12,7 @@ type Model = BTreeMap<Vec<u8>, Vec<u8>>;
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 const PAGE: u64 = 4096;
+const MAX_SCAN_ENTRIES: usize = 200_000;
 
 fn log(tx_id: u64) -> LogPosition {
     LogPosition {
@@ -25,19 +26,38 @@ fn create(disk: &SimDisk) -> Result<Store<SimFile>, StoreError> {
     Store::create(disk, Settings::default(), log(0))
 }
 
-fn contents<F: DiskFile>(store: &mut Store<F>) -> TestResult<Model> {
+fn contents_limited<F: DiskFile>(store: &mut Store<F>, limit: usize) -> TestResult<Model> {
     store.check()?;
     let mut all = Model::new();
-    for entry in store.scan(..)?.take(200_000) {
+    for entry in store.scan(..)? {
         let (key, value) = entry?;
         if let Some((last, _)) = all.last_key_value()
             && last >= &key
         {
             return Err(format!("scan order violation: {last:?} followed by {key:?}").into());
         }
+        if all.len() >= limit {
+            return Err(format!("scan exceeded limit of {limit} entries").into());
+        }
         all.extend([(key, value)]);
     }
     Ok(all)
+}
+
+fn contents<F: DiskFile>(store: &mut Store<F>) -> TestResult<Model> {
+    contents_limited(store, MAX_SCAN_ENTRIES)
+}
+
+#[test]
+fn contents_limited_rejects_exceeding_cap() {
+    let disk = SimDisk::new(1);
+    let mut store = create(&disk).unwrap();
+    for key in [b"a", b"b", b"c"] {
+        store.insert(key, b"v").unwrap();
+    }
+    let err = contents_limited(&mut store, 2).unwrap_err();
+    assert!(err.to_string().contains("exceeded limit of 2"));
+    assert_eq!(contents_limited(&mut store, 3).unwrap().len(), 3);
 }
 
 fn change<F: DiskFile>(

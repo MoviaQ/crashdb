@@ -27,16 +27,6 @@ pub const WAL_ID_LEN: usize = 16;
 
 const CHECKSUM_OFFSET: usize = PAGE_SIZE - CHECKSUM_SIZE;
 
-#[cfg(feature = "test-breakage")]
-fn omit_checksum() -> bool {
-    breakage::armed(Breakage::OmittedChecksum)
-}
-
-#[cfg(not(feature = "test-breakage"))]
-fn omit_checksum() -> bool {
-    false
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageType {
     Leaf,
@@ -172,7 +162,11 @@ impl Page {
         out[20..28].copy_from_slice(&self.generation.to_le_bytes());
         out[PAGE_HEADER_SIZE..CHECKSUM_OFFSET].copy_from_slice(self.body.as_slice());
 
-        if !omit_checksum() {
+        #[cfg(feature = "test-breakage")]
+        let omit = breakage::armed(Breakage::OmittedChecksum);
+        #[cfg(not(feature = "test-breakage"))]
+        let omit = false;
+        if !omit {
             let checksum = crc32c(&out[..CHECKSUM_OFFSET]);
             out[CHECKSUM_OFFSET..].copy_from_slice(&checksum.to_le_bytes());
         }
@@ -295,7 +289,11 @@ impl Superblock {
         out[56..64].copy_from_slice(&self.settings.history_len.to_le_bytes());
         out[64..80].copy_from_slice(&self.wal_id);
 
-        if !omit_checksum() {
+        #[cfg(feature = "test-breakage")]
+        let omit = breakage::armed(Breakage::OmittedChecksum);
+        #[cfg(not(feature = "test-breakage"))]
+        let omit = false;
+        if !omit {
             let checksum = crc32c(&out[..CHECKSUM_OFFSET]);
             out[CHECKSUM_OFFSET..].copy_from_slice(&checksum.to_le_bytes());
         }
@@ -396,7 +394,11 @@ fn check_magic(slice: &[u8], expected: [u8; 4], kind: &'static str) -> Result<()
 }
 
 fn verify_checksum(buf: &[u8; PAGE_SIZE]) -> Result<(), FormatError> {
-    if omit_checksum() {
+    #[cfg(feature = "test-breakage")]
+    let omit = breakage::armed(Breakage::OmittedChecksum);
+    #[cfg(not(feature = "test-breakage"))]
+    let omit = false;
+    if omit {
         return Ok(());
     }
     let expected = read_u32_le(&buf[CHECKSUM_OFFSET..]);
@@ -431,4 +433,95 @@ fn read_u64_le(bytes: &[u8]) -> u64 {
     let mut raw = [0u8; 8];
     raw.copy_from_slice(bytes);
     u64::from_le_bytes(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resign(buf: &mut [u8; PAGE_SIZE]) {
+        let checksum = crc32c(&buf[..CHECKSUM_OFFSET]);
+        buf[CHECKSUM_OFFSET..].copy_from_slice(&checksum.to_le_bytes());
+    }
+
+    #[test]
+    fn decode_ref_roundtrips_matching_decode() {
+        let mut page = Page::new(PageType::Leaf, 77, 9, 123);
+        for (idx, byte) in page.body.iter_mut().enumerate() {
+            *byte = u8::try_from(idx % 251).unwrap();
+        }
+        let encoded = page.encode();
+        let decoded = Page::decode_ref(&encoded).unwrap();
+        assert_eq!(decoded.page_type, page.page_type);
+        assert_eq!(decoded.page_id, page.page_id);
+        assert_eq!(decoded.entry_count, page.entry_count);
+        assert_eq!(decoded.generation, page.generation);
+        assert_eq!(decoded.body, page.body.as_ref());
+    }
+
+    #[test]
+    fn decode_ref_detects_every_single_bit_flip() {
+        let mut page = Page::new(PageType::Internal, 42, 5, 11);
+        for (idx, byte) in page.body.iter_mut().enumerate() {
+            *byte = u8::try_from((idx.wrapping_mul(37)) % 256).unwrap();
+        }
+        let encoded = page.encode();
+        for byte_idx in 0..PAGE_SIZE {
+            for bit in 0..8 {
+                let mut mutated = encoded;
+                mutated[byte_idx] ^= 1 << bit;
+                let err = Page::decode_ref(&mutated).unwrap_err();
+                if byte_idx < PAGE_MAGIC.len() {
+                    assert_eq!(err, FormatError::InvalidMagic { kind: "page" });
+                } else {
+                    assert!(
+                        matches!(err, FormatError::ChecksumMismatch { .. }),
+                        "byte {byte_idx}, bit {bit}: {err:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn decode_ref_rejects_bad_lengths_magic_type_and_reserved_bytes() {
+        for len in [0usize, 1, 3, 4, 31, 32, 80, PAGE_SIZE - 1, PAGE_SIZE + 1] {
+            let buf = vec![0u8; len];
+            assert_eq!(
+                Page::decode_ref(&buf).unwrap_err(),
+                FormatError::InvalidLength {
+                    kind: "page",
+                    expected: PAGE_SIZE,
+                    actual: len,
+                }
+            );
+        }
+
+        let sb = Superblock::new(1, 2, 3, 0, 0, Settings::default(), [0; WAL_ID_LEN]).encode();
+        assert_eq!(
+            Page::decode_ref(&sb).unwrap_err(),
+            FormatError::InvalidMagic { kind: "page" }
+        );
+
+        let mut bad_type = Page::new(PageType::Leaf, 1, 0, 1).encode();
+        bad_type[4] = 9;
+        resign(&mut bad_type);
+        assert_eq!(
+            Page::decode_ref(&bad_type).unwrap_err(),
+            FormatError::InvalidPageType { raw: 9 }
+        );
+
+        for offset in [5usize, 6, 7, 28, 29, 30, 31] {
+            let mut bad_reserved = Page::new(PageType::Leaf, 1, 0, 1).encode();
+            bad_reserved[offset] = 1;
+            resign(&mut bad_reserved);
+            assert_eq!(
+                Page::decode_ref(&bad_reserved).unwrap_err(),
+                FormatError::NonZeroReserved {
+                    kind: "page",
+                    offset,
+                }
+            );
+        }
+    }
 }

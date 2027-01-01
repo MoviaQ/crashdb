@@ -35,10 +35,15 @@ impl Rng {
     }
 }
 
-fn contents(store: &mut Store<crashdb::sim::SimFile>) -> Result<Model, StoreError> {
+const MAX_SCAN_ENTRIES: usize = 200_000;
+
+fn contents_limited(
+    store: &mut Store<crashdb::sim::SimFile>,
+    limit: usize,
+) -> Result<Model, StoreError> {
     store.check()?;
     let mut all = Model::new();
-    for entry in store.scan(..)?.take(200_000) {
+    for entry in store.scan(..)? {
         let (key, value) = entry?;
         if let Some((last, _)) = all.last_key_value()
             && last >= &key
@@ -47,9 +52,30 @@ fn contents(store: &mut Store<crashdb::sim::SimFile>) -> Result<Model, StoreErro
                 "scan order violation: {last:?} followed by {key:?}"
             ))));
         }
+        if all.len() >= limit {
+            return Err(StoreError::Io(std::io::Error::other(format!(
+                "scan exceeded limit of {limit} entries"
+            ))));
+        }
         all.extend([(key, value)]);
     }
     Ok(all)
+}
+
+fn contents(store: &mut Store<crashdb::sim::SimFile>) -> Result<Model, StoreError> {
+    contents_limited(store, MAX_SCAN_ENTRIES)
+}
+
+#[test]
+fn contents_limited_rejects_exceeding_cap() {
+    let disk = SimDisk::new(1);
+    let mut store = Store::create_with_cache(&disk, Settings::default(), LOG, 2).unwrap();
+    for key in [b"a", b"b", b"c"] {
+        store.insert(key, b"v").unwrap();
+    }
+    let err = contents_limited(&mut store, 2).unwrap_err();
+    assert!(err.to_string().contains("exceeded limit of 2"));
+    assert_eq!(contents_limited(&mut store, 3).unwrap().len(), 3);
 }
 
 #[test]

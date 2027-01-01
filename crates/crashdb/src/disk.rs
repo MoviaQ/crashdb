@@ -333,8 +333,19 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     sync_file(&dir_file)
 }
 
-#[cfg(target_os = "macos")]
 fn sync_file(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        sync_file_macos(file)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        file.sync_all()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn sync_file_macos(file: &File) -> io::Result<()> {
     use std::os::fd::AsRawFd;
 
     const F_FULLFSYNC: std::ffi::c_int = 51;
@@ -357,11 +368,6 @@ fn sync_file(file: &File) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
-}
-
-#[cfg(not(target_os = "macos"))]
-fn sync_file(file: &File) -> io::Result<()> {
-    file.sync_all()
 }
 
 #[cfg(test)]
@@ -407,6 +413,14 @@ mod tests {
         })
         .unwrap();
         (flusher, count, synced)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_file_rejects_a_pipe() {
+        let (reader, _writer) = std::io::pipe().unwrap();
+        let file = File::from(std::os::fd::OwnedFd::from(reader));
+        assert!(sync_file(&file).is_err());
     }
 
     #[test]
