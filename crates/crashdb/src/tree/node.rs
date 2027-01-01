@@ -110,6 +110,22 @@ impl<'a> Node<'a> {
         Ok(cmp_prefixed(prefix, rest, target))
     }
 
+    pub(crate) fn value_if_key_eq(
+        self,
+        index: usize,
+        target: &[u8],
+    ) -> Result<Option<&'a [u8]>, TreeError> {
+        let (rest, data) = self.cell(index)?;
+        let matches = if self.has_unstored_key(index) {
+            target.is_empty()
+        } else {
+            target
+                .strip_prefix(self.prefix()?)
+                .is_some_and(|tail| tail == rest)
+        };
+        Ok(matches.then_some(data))
+    }
+
     pub(crate) fn entry(self, index: usize) -> Result<Entry<'a>, TreeError> {
         let (rest, data) = self.cell(index)?;
         let key = if self.has_unstored_key(index) {
@@ -908,5 +924,51 @@ pub(crate) mod tests {
                 full.as_slice().cmp(other)
             );
         }
+    }
+
+    #[test]
+    fn value_if_key_eq_matches_prefixed_and_unstored_keys_and_reports_corruption() {
+        let leaf = build(
+            PageType::Leaf,
+            7,
+            &owned(&[(b"client/1", b"69"), (b"client/20", b"120")]),
+        )
+        .unwrap();
+        let node = Node::new(&leaf);
+        assert_eq!(
+            node.value_if_key_eq(0, b"client/1").unwrap(),
+            Some(&b"69"[..])
+        );
+        assert_eq!(
+            node.value_if_key_eq(1, b"client/20").unwrap(),
+            Some(&b"120"[..])
+        );
+        assert_eq!(node.value_if_key_eq(0, b"client/2").unwrap(), None);
+        assert_eq!(node.value_if_key_eq(0, b"other/1").unwrap(), None);
+        assert_eq!(node.value_if_key_eq(0, b"clien").unwrap(), None);
+        assert_eq!(node.value_if_key_eq(0, b"").unwrap(), None);
+
+        let internal = build(
+            PageType::Internal,
+            8,
+            &owned(&[(b"", CHILD), (b"ka", CHILD), (b"kbc", b"ABCDEFGH")]),
+        )
+        .unwrap();
+        let node = Node::new(&internal);
+        assert_eq!(node.value_if_key_eq(0, b"").unwrap(), Some(CHILD));
+        assert_eq!(node.value_if_key_eq(0, b"x").unwrap(), None);
+        assert_eq!(node.value_if_key_eq(1, b"ka").unwrap(), Some(CHILD));
+        assert_eq!(
+            node.value_if_key_eq(2, b"kbc").unwrap(),
+            Some(&b"ABCDEFGH"[..])
+        );
+        assert_eq!(node.value_if_key_eq(2, b"kbd").unwrap(), None);
+
+        let mut bad = Page::new(PageType::Leaf, 9, 1, 0);
+        bad.body[0] = u8::MAX;
+        assert_eq!(
+            Node::new(&bad).value_if_key_eq(0, b"a").unwrap_err(),
+            corrupt(9, "entry extends past the page")
+        );
     }
 }

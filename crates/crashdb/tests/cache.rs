@@ -165,6 +165,38 @@ fn cache_serves_repeated_reads_without_disk_reads() {
 }
 
 #[test]
+fn eviction_keeps_recently_read_leaf_and_evicts_least_recently_used() {
+    let disk = SimDisk::new(1);
+    let mut store = Store::create_with_cache(&disk, Settings::default(), LOG, 3).unwrap();
+    let value = vec![b'x'; 500];
+    for i in 0..40_u32 {
+        let key = format!("key/{i:04}").into_bytes();
+        store.insert(&key, &value).unwrap();
+    }
+    store.checkpoint(LOG).unwrap();
+    drop(store);
+
+    let mut store = Store::open_with_cache(&disk, 3).unwrap();
+    let first = b"key/0000".to_vec();
+    let middle = b"key/0020".to_vec();
+    let last = b"key/0039".to_vec();
+
+    assert_eq!(store.get(&first).unwrap(), Some(value.clone()));
+    assert_eq!(store.get(&middle).unwrap(), Some(value.clone()));
+    assert_eq!(store.get(&first).unwrap(), Some(value.clone()));
+    let after_refresh = disk.operations().unwrap();
+    assert_eq!(store.get(&last).unwrap(), Some(value.clone()));
+    let after_evict = disk.operations().unwrap();
+    assert!(after_evict > after_refresh);
+
+    assert_eq!(store.get(&first).unwrap(), Some(value.clone()));
+    assert_eq!(disk.operations().unwrap(), after_evict);
+
+    assert_eq!(store.get(&middle).unwrap(), Some(value));
+    assert!(disk.operations().unwrap() > after_evict);
+}
+
+#[test]
 fn zero_cache_frames_is_refused_before_touching_disk() {
     let disk = SimDisk::new(1);
     assert!(matches!(
