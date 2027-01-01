@@ -57,6 +57,9 @@ pub enum StoreError {
         page_id: u64,
         page_count: u64,
     },
+    PageCountTooSmall {
+        page_count: u64,
+    },
     FileTooShort {
         len: u64,
         page_count: u64,
@@ -102,6 +105,10 @@ impl fmt::Display for StoreError {
             } => write!(
                 f,
                 "the tree leads to page {page_id}, but the file has {page_count} slots"
+            ),
+            Self::PageCountTooSmall { page_count } => write!(
+                f,
+                "the superblock has {page_count} pages, but a database needs at least {NEW_PAGE_COUNT}"
             ),
             Self::FileTooShort { len, page_count } => write!(
                 f,
@@ -251,6 +258,17 @@ impl<F: DiskFile> Store<F> {
         if *slot != superblock.encode() {
             return Err(StoreError::MisplacedSuperblock {
                 generation: superblock.generation,
+            });
+        }
+        if superblock.page_count < NEW_PAGE_COUNT {
+            return Err(StoreError::PageCountTooSmall {
+                page_count: superblock.page_count,
+            });
+        }
+        if !(FIRST_PAGE_ID..superblock.page_count).contains(&superblock.root_page_id) {
+            return Err(StoreError::PageOutOfRange {
+                page_id: superblock.root_page_id,
+                page_count: superblock.page_count,
             });
         }
         if head.len < page_offset(superblock.page_count)? {
@@ -427,13 +445,14 @@ impl Head {
             && is_cut_write(
                 &self.slot_a,
                 &first_superblock(Settings::default(), NO_LOG).encode(),
-                &[CALLER_FIELDS, CHECKSUM],
+                &[CHECKPOINT_FIELDS, HISTORY_AND_WAL_FIELDS, CHECKSUM],
             )
             && is_cut_write(&self.first_page, &new_root().encode(), &[])
     }
 }
 
-const CALLER_FIELDS: Range<usize> = 32..SUPERBLOCK_HEADER_SIZE;
+const CHECKPOINT_FIELDS: Range<usize> = 32..48;
+const HISTORY_AND_WAL_FIELDS: Range<usize> = 56..SUPERBLOCK_HEADER_SIZE;
 const CHECKSUM: Range<usize> = PAGE_SIZE - CHECKSUM_SIZE..PAGE_SIZE;
 
 const NO_LOG: LogPosition = LogPosition {
