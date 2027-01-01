@@ -1130,3 +1130,104 @@ fn zeroing_history_len_when_only_history_remains_leaves_empty_tree() -> TestResu
     reopened.check()?;
     Ok(())
 }
+
+#[test]
+fn history_key_builders_match_fixed_width_decimal_format_on_edges_and_random_values() {
+    let tx_ids = [
+        0_u64,
+        1,
+        9,
+        10,
+        99,
+        100,
+        999,
+        1000,
+        999_999,
+        u64::from(u32::MAX),
+        u64::from(u32::MAX).saturating_add(1),
+        10_000_000_000_000_000_000,
+        u64::MAX - 1,
+        u64::MAX,
+    ];
+    let indices = [
+        0_u32,
+        1,
+        9,
+        10,
+        99,
+        100,
+        999,
+        1000,
+        9999,
+        10_000,
+        u32::from(u16::MAX),
+        1_000_000_000,
+        u32::MAX - 1,
+        u32::MAX,
+    ];
+
+    for tx_id in tx_ids {
+        let expected_header = format!("_history/{tx_id:020}/0000").into_bytes();
+        assert_eq!(history::header_key(tx_id), expected_header);
+        assert_eq!(history::header_key(tx_id).len(), 34);
+
+        let (start, end) = history::tx_key_range(tx_id);
+        let expected_start = format!("_history/{tx_id:020}/").into_bytes();
+        let expected_end = format!("_history/{tx_id:020}0").into_bytes();
+        assert_eq!(start, expected_start);
+        assert_eq!(end, expected_end);
+        assert_eq!(start.len(), 30);
+        assert_eq!(end.len(), 30);
+        assert!(start < end);
+
+        for index in indices {
+            let expected_entry = format!("_history/{tx_id:020}/{index:04}").into_bytes();
+            let actual = history::entry_key(tx_id, index);
+            assert_eq!(actual, expected_entry, "tx_id={tx_id}, index={index}");
+            assert!(actual > start);
+            assert!(actual < end);
+        }
+    }
+
+    let mut prev_header: Option<Vec<u8>> = None;
+    for tx_id in tx_ids {
+        let header = history::header_key(tx_id);
+        if let Some(prev) = prev_header {
+            assert!(prev < header, "tx_id={tx_id}");
+        }
+        prev_header = Some(header);
+    }
+
+    let mut prev_entry: Option<Vec<u8>> = None;
+    for index in [0_u32, 1, 9, 10, 99, 100, 999, 1000, 9999] {
+        let entry = history::entry_key(42, index);
+        assert_eq!(entry.len(), 34);
+        if let Some(prev) = prev_entry {
+            assert!(prev < entry, "index={index}");
+        }
+        prev_entry = Some(entry);
+    }
+
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next_u64 = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for _ in 0..500 {
+        let tx_id = next_u64();
+        let index = u32::try_from(next_u64() & 0xFFFF_FFFF).unwrap_or(0);
+        assert_eq!(
+            history::header_key(tx_id),
+            format!("_history/{tx_id:020}/0000").into_bytes()
+        );
+        assert_eq!(
+            history::entry_key(tx_id, index),
+            format!("_history/{tx_id:020}/{index:04}").into_bytes()
+        );
+        let (start, end) = history::tx_key_range(tx_id);
+        assert_eq!(start, format!("_history/{tx_id:020}/").into_bytes());
+        assert_eq!(end, format!("_history/{tx_id:020}0").into_bytes());
+    }
+}

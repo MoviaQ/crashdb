@@ -17,18 +17,77 @@ const TIME_LEN: usize = 8;
 
 const GOAL_LEN_BYTES: usize = 2;
 
+const TX_ID_WIDTH: usize = 20;
+
+const INDEX_MIN_WIDTH: usize = 4;
+
+const INDEX_MAX_WIDTH: usize = 10;
+
 pub const NOT_FOUND_MESSAGE: &str = "No entry: the key was never changed, the change is older than the stored history, or it had no goal.";
 
 pub fn is_reserved_key(key: &[u8]) -> bool {
     key.starts_with(HISTORY_PREFIX)
 }
 
+fn format_tx_id(mut value: u64) -> [u8; TX_ID_WIDTH] {
+    let mut digits = [b'0'; TX_ID_WIDTH];
+    for slot in digits.iter_mut().rev() {
+        let digit = u8::try_from(value % 10).unwrap_or(0);
+        *slot = b'0'.wrapping_add(digit);
+        value /= 10;
+    }
+    digits
+}
+
+fn format_index(mut value: u32) -> ([u8; INDEX_MAX_WIDTH], usize) {
+    let mut digits = [b'0'; INDEX_MAX_WIDTH];
+    let mut start = INDEX_MAX_WIDTH;
+    for (written, slot) in digits.iter_mut().rev().enumerate() {
+        if value == 0 && written >= INDEX_MIN_WIDTH {
+            break;
+        }
+        let digit = u8::try_from(value % 10).unwrap_or(0);
+        *slot = b'0'.wrapping_add(digit);
+        value /= 10;
+        start = start.saturating_sub(1);
+    }
+    (digits, start)
+}
+
+fn key_with_tx_digits(tx_digits: &[u8; TX_ID_WIDTH], suffix: &[u8]) -> Vec<u8> {
+    let mut key = Vec::with_capacity(
+        HISTORY_PREFIX
+            .len()
+            .saturating_add(TX_ID_WIDTH)
+            .saturating_add(suffix.len()),
+    );
+    key.extend_from_slice(HISTORY_PREFIX);
+    key.extend_from_slice(tx_digits);
+    key.extend_from_slice(suffix);
+    key
+}
+
 pub fn entry_key(tx_id: u64, index: u32) -> Vec<u8> {
-    format!("_history/{tx_id:020}/{index:04}").into_bytes()
+    let tx_digits = format_tx_id(tx_id);
+    let (idx_digits, start) = format_index(index);
+    let idx_slice = idx_digits.get(start..).unwrap_or(&[]);
+    let mut key = Vec::with_capacity(
+        HISTORY_PREFIX
+            .len()
+            .saturating_add(TX_ID_WIDTH)
+            .saturating_add(1)
+            .saturating_add(idx_slice.len()),
+    );
+    key.extend_from_slice(HISTORY_PREFIX);
+    key.extend_from_slice(&tx_digits);
+    key.push(b'/');
+    key.extend_from_slice(idx_slice);
+    key
 }
 
 pub fn header_key(tx_id: u64) -> Vec<u8> {
-    entry_key(tx_id, HEADER_ENTRY)
+    let tx_digits = format_tx_id(tx_id);
+    key_with_tx_digits(&tx_digits, b"/0000")
 }
 
 pub fn is_header_key(key: &[u8]) -> bool {
@@ -38,12 +97,13 @@ pub fn is_header_key(key: &[u8]) -> bool {
     let Some(digits) = rest.strip_suffix(b"/0000") else {
         return false;
     };
-    digits.len() == 20 && digits.iter().all(u8::is_ascii_digit)
+    digits.len() == TX_ID_WIDTH && digits.iter().all(u8::is_ascii_digit)
 }
 
 pub fn tx_key_range(tx_id: u64) -> (Vec<u8>, Vec<u8>) {
-    let start = format!("_history/{tx_id:020}/").into_bytes();
-    let end = format!("_history/{tx_id:020}0").into_bytes();
+    let tx_digits = format_tx_id(tx_id);
+    let start = key_with_tx_digits(&tx_digits, b"/");
+    let end = key_with_tx_digits(&tx_digits, b"0");
     (start, end)
 }
 
