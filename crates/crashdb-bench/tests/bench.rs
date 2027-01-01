@@ -218,15 +218,34 @@ fn a_wrong_argument_fails_the_program_with_its_usage() {
 #[test]
 fn lmdb_settings_describe_the_system_they_run_on() {
     let full = Kind::Lmdb.settings();
+    assert!(full.contains("map_size=1 GiB"), "{full}");
     assert_eq!(
         full.contains("`force_sync`"),
         cfg!(target_os = "macos"),
         "{full}"
     );
     let shipped = Kind::LmdbAsShipped.settings();
+    assert!(shipped.contains("map_size=1 GiB"), "{shipped}");
     assert_eq!(
         shipped.contains("weaker"),
         cfg!(target_os = "macos"),
         "{shipped}"
     );
+}
+
+#[test]
+fn execute_removes_the_data_directory_when_measurement_fails() {
+    let config = Config {
+        keys: 0,
+        reads: 0,
+        ..tiny("execute-fail")
+    };
+    let error = cli::execute(&config, None).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("the first key is wrong after a reopen"),
+        "{error}"
+    );
+    assert!(!config.dir.exists(), "data directory was left behind");
 }
