@@ -153,6 +153,8 @@ fn breakdown_keeps_shares_from_a_tenth_of_a_percent_and_every_sync_and_read() {
         part("edge", 1.0),
         part("tiny", 0.5),
         part("a sync", 0.5),
+        part("data.mark sync request", 0.1),
+        part("data.mark sync check", 0.1),
         part("a read", 0.5),
     ];
     let measured = results(|_, _| [3.0, 3.0], parts);
@@ -161,6 +163,8 @@ fn breakdown_keeps_shares_from_a_tenth_of_a_percent_and_every_sync_and_read() {
         "| big | 3 | 250.0 | 25.0% |",
         "| edge | 3 | 1.0 | 0.1% |",
         "| a sync | 3 | 0.5 | 0.1% |",
+        "| data.mark sync request | 3 | 0.1 | 0.0% |",
+        "| data.mark sync check | 3 | 0.1 | 0.0% |",
         "| a read | 3 | 0.5 | 0.1% |",
     ] {
         assert!(text.contains(line), "missing {line} in:\n{text}");
