@@ -905,3 +905,25 @@ fn failed_settings_checkpoint_leaves_settings_and_history_unchanged() -> TestRes
     assert!(saw_post_commit_error);
     Ok(())
 }
+
+#[test]
+fn recognizes_only_exact_history_header_keys() {
+    assert!(history::is_header_key(&history::header_key(0)));
+    assert!(history::is_header_key(&history::header_key(1)));
+    assert!(history::is_header_key(&history::header_key(u64::MAX)));
+    assert!(!history::is_header_key(&history::entry_key(1, 1)));
+    assert!(!history::is_header_key(b"_history/1/0000"));
+    assert!(!history::is_header_key(
+        b"_history/0000000000000000001a/0000"
+    ));
+    assert!(!history::is_header_key(
+        b"_history/000000000000000000001/0000"
+    ));
+    assert!(!history::is_header_key(b"other/00000000000000000001/0000"));
+    assert!(!history::is_header_key(
+        b"_history/00000000000000000001/0001"
+    ));
+    assert!(!history::is_header_key(
+        b"_history/00000000000000000001/0000x"
+    ));
+}
