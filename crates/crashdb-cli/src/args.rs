@@ -16,8 +16,8 @@ Usage:
   crashdb-cli --file <path> <dir>        (read the request from a file)
 
 Options:
-  --help, -h             Show this help and exit 0.
-  --version, -V          Show the version and exit 0.
+  --help, -h             Show this help and exit 0 (takes precedence over --version and other arguments).
+  --version, -V          Show the version and exit 0 (takes precedence over other arguments except --help).
   --require-goal <bool>  true/yes/1 or false/no/0 (default: true).
   --history-len <n>      Number of transactions kept in history (default: 100000; 0 disables queries).
   --file <path>          Read the JSON request from a file ('-' reads stdin).
@@ -190,20 +190,23 @@ fn parse_raw(args: &[String]) -> RawArgs {
     raw
 }
 
-pub(super) fn parse_command(args: &[String]) -> Result<Command, String> {
-    if let Some(first) = args.first() {
-        match first.as_str() {
-            "--version" | "-V" => {
-                if let Some(extra) = args.get(1) {
-                    return Err(usage_error(&format!(
-                        "{first}: unexpected argument: {extra}"
-                    )));
-                }
-                return Ok(Command::Version);
-            }
-            _ => {}
+fn no_positional_error(flags: &[Flag]) -> String {
+    let mut missing_value = None;
+    for flag in flags {
+        let missing = match flag.name.as_str() {
+            "--file" => "--file: missing path",
+            "--require-goal" => "--require-goal: missing value",
+            "--history-len" => "--history-len: missing value",
+            other => return usage_error(&format!("unknown argument: {other}")),
+        };
+        if flag.value.is_none() && missing_value.is_none() {
+            missing_value = Some(missing);
         }
     }
+    usage_error(missing_value.unwrap_or("missing command or directory argument"))
+}
+
+pub(super) fn parse_command(args: &[String]) -> Result<Command, String> {
     let raw = parse_raw(args);
     if raw
         .flags
@@ -212,12 +215,16 @@ pub(super) fn parse_command(args: &[String]) -> Result<Command, String> {
     {
         return Ok(Command::Help);
     }
+    if raw
+        .flags
+        .iter()
+        .any(|flag| flag.name == "--version" || flag.name == "-V")
+    {
+        return Ok(Command::Version);
+    }
     let mut positionals = raw.positionals.into_iter();
     let Some(first) = positionals.next() else {
-        if let Some(flag) = raw.flags.first() {
-            return Err(usage_error(&format!("unknown argument: {}", flag.name)));
-        }
-        return Err(usage_error("missing command or directory argument"));
+        return Err(no_positional_error(&raw.flags));
     };
     if raw.leading_separator {
         return parse_dir_command(first, positionals, raw.flags);
@@ -512,8 +519,98 @@ mod tests {
             parse(&["create", "--help"]).unwrap(),
             Command::Help
         ));
+        assert!(matches!(
+            parse(&["--help", "--version"]).unwrap(),
+            Command::Help
+        ));
+        assert!(matches!(
+            parse(&["--version", "--help"]).unwrap(),
+            Command::Help
+        ));
+        assert!(matches!(
+            parse(&["check", "db", "-h"]).unwrap(),
+            Command::Help
+        ));
         assert!(matches!(parse(&["--version"]).unwrap(), Command::Version));
-        let error = parse(&["--version", "extra"]).err().unwrap();
-        assert!(error.starts_with("--version: unexpected argument: extra"));
+        assert!(matches!(parse(&["-V"]).unwrap(), Command::Version));
+        assert!(matches!(
+            parse(&["check", "db", "--version"]).unwrap(),
+            Command::Version
+        ));
+        assert!(matches!(
+            parse(&["check", "db", "-V"]).unwrap(),
+            Command::Version
+        ));
+        assert!(matches!(
+            parse(&["--version", "extra"]).unwrap(),
+            Command::Version
+        ));
+        assert!(matches!(parse(&["-V", "extra"]).unwrap(), Command::Version));
+        assert!(matches!(
+            parse(&["--", "--version"]).unwrap(),
+            Command::Request { ref dir, input: RequestInput::Stdin } if dir == "--version"
+        ));
+        assert!(matches!(
+            parse(&["--", "--help"]).unwrap(),
+            Command::Request { ref dir, input: RequestInput::Stdin } if dir == "--help"
+        ));
+    }
+
+    #[test]
+    fn reports_accurate_errors_for_flags_without_positionals() {
+        assert!(
+            parse(&[])
+                .err()
+                .unwrap()
+                .starts_with("missing command or directory argument")
+        );
+        assert!(
+            parse(&["--file", "req.json"])
+                .err()
+                .unwrap()
+                .starts_with("missing command or directory argument")
+        );
+        assert!(
+            parse(&["--require-goal", "false"])
+                .err()
+                .unwrap()
+                .starts_with("missing command or directory argument")
+        );
+        assert!(
+            parse(&["--history-len", "5"])
+                .err()
+                .unwrap()
+                .starts_with("missing command or directory argument")
+        );
+        assert!(
+            parse(&["--file", "req.json", "--nope"])
+                .err()
+                .unwrap()
+                .starts_with("unknown argument: --nope")
+        );
+        assert!(
+            parse(&["--unknown"])
+                .err()
+                .unwrap()
+                .starts_with("unknown argument: --unknown")
+        );
+        assert!(
+            parse(&["--file"])
+                .err()
+                .unwrap()
+                .starts_with("--file: missing path")
+        );
+        assert!(
+            parse(&["--require-goal"])
+                .err()
+                .unwrap()
+                .starts_with("--require-goal: missing value")
+        );
+        assert!(
+            parse(&["--history-len"])
+                .err()
+                .unwrap()
+                .starts_with("--history-len: missing value")
+        );
     }
 }

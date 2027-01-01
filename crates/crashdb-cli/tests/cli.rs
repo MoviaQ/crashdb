@@ -245,11 +245,11 @@ fn usage_and_argument_errors_exit_one_on_stderr() {
         vec![dir_arg, "settings", "--nope"],
         vec![dir_arg, "settings", "--require-goal"],
         vec![dir_arg, "--nope"],
-        vec!["--version", "extra"],
-        vec!["-V", "extra"],
         vec!["--unknown"],
         vec!["--file"],
         vec!["--file", "req.json"],
+        vec!["--file", "req.json", "--nope"],
+        vec!["--require-goal", "false"],
     ];
     for args in cases {
         let output = cli().args(&args).output().unwrap();
@@ -263,6 +263,18 @@ fn usage_and_argument_errors_exit_one_on_stderr() {
         stderr.starts_with("check: missing directory argument"),
         "{stderr}"
     );
+    let output = cli().args(["--file", "req.json"]).output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("missing command or directory argument"),
+        "{stderr}"
+    );
+    let output = cli()
+        .args(["--file", "req.json", "--nope"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.starts_with("unknown argument: --nope"), "{stderr}");
     cleanup(&dir);
 }
 
@@ -1024,15 +1036,35 @@ fn help_prints_usage_to_stdout_and_exits_zero() {
 }
 
 #[test]
-fn version_rejects_extra_arguments() {
-    let output = cli().args(["--version", "extra"]).output().unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(output.stdout, Vec::<u8>::new());
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        stderr.starts_with("--version: unexpected argument: extra"),
-        "{stderr}"
-    );
+fn version_matches_help_placement_and_help_takes_precedence() {
+    let expected = format!("crashdb {}\n", env!("CARGO_PKG_VERSION"));
+    for args in [
+        vec!["--version"],
+        vec!["-V"],
+        vec!["--version", "extra"],
+        vec!["-V", "extra"],
+        vec!["check", "db", "--version"],
+        vec!["check", "db", "-V"],
+    ] {
+        let output = cli().args(&args).output().unwrap();
+        assert!(output.status.success(), "args: {args:?}");
+        assert_eq!(output.stderr, Vec::<u8>::new(), "args: {args:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            expected,
+            "args: {args:?}"
+        );
+    }
+    for args in [vec!["--help", "--version"], vec!["--version", "--help"]] {
+        let output = cli().args(&args).output().unwrap();
+        assert!(output.status.success(), "args: {args:?}");
+        assert_eq!(output.stderr, Vec::<u8>::new(), "args: {args:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.starts_with("crashdb-cli — "),
+            "args: {args:?}: {stdout}"
+        );
+    }
 }
 
 #[test]
@@ -1427,6 +1459,175 @@ fn history_returns_not_text_for_invalid_utf8_goal() {
             "error": "not_text",
             "message": "Stored history goal is not valid UTF-8"
         })
+    );
+    cleanup(&dir);
+}
+
+#[test]
+fn invalid_request_does_not_open_or_repair_database() {
+    let dir = create_cli_db("invalid-no-open");
+    std::fs::remove_file(dir.join(MARK_FILE)).unwrap();
+
+    for request in [
+        r#"{"get":5}"#,
+        r#"{"scan":{"from":5}}"#,
+        r#"{"history":5}"#,
+        r#"{"goal":"g","changes":[]}"#,
+        r#"{"goal":"g","changes":[{"put":"k","value":"v","if_vaule":"x"}]}"#,
+        r#"{"goal":"g","changes":[{"put":"k","value":"1"},{"delete":"k"}]}"#,
+        r#"{"nope":1}"#,
+        r"[1,2]",
+        r#"{"get":"a","get":"b"}"#,
+    ] {
+        let value = err_json(&dir, request, "invalid_request");
+        assert!(
+            value.get("mark_problem").is_none(),
+            "request {request} opened DB and reported mark_problem: {value}"
+        );
+        assert!(
+            !dir.join(MARK_FILE).exists(),
+            "request {request} recreated data.mark"
+        );
+    }
+
+    assert_eq!(
+        ok_json(&dir, r#"{"get":"k"}"#),
+        json!({"ok": true, "value": null, "mark_problem": "missing"})
+    );
+    cleanup(&dir);
+}
+
+#[test]
+fn invalid_request_on_missing_dir_returns_invalid_request() {
+    let parent = temp_dir("invalid-missing-dir");
+    let missing = parent.join("does-not-exist");
+    let missing_arg = missing.to_str().unwrap();
+
+    let value = err_json(&missing, r#"{"get":5}"#, "invalid_request");
+    assert_eq!(value["message"], json!("get: key must be a string"));
+
+    let request_file = parent.join("bad.json");
+    std::fs::write(&request_file, r#"{"scan":{"from":5}}"#).unwrap();
+    let output = cli()
+        .args([missing_arg, "--file", request_file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    let value = parse_stdout_json(&output);
+    assert_eq!(value["error"], json!("invalid_request"));
+
+    let output = run_with_stdin(&[missing_arg, "-"], br#"{"history":5}"#);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    let value = parse_stdout_json(&output);
+    assert_eq!(value["error"], json!("invalid_request"));
+
+    let value = err_json(&missing, r#"{"get":"valid"}"#, "storage_error");
+    assert_eq!(value["ok"], json!(false));
+    assert!(!missing.exists());
+    cleanup(&parent);
+}
+
+fn assert_oversized_response(output: &Output) {
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    let value = parse_stdout_json(output);
+    assert_eq!(value.get("ok"), Some(&json!(false)));
+    assert_eq!(value.get("error"), Some(&json!("invalid_request")));
+    assert!(
+        value
+            .get("message")
+            .and_then(Value::as_str)
+            .is_some_and(|message| message.contains("exceeds maximum size")),
+        "{value}"
+    );
+}
+
+#[test]
+fn oversized_request_from_file_and_stdin_is_rejected() {
+    const MAX_BYTES: usize = 16 * 1024 * 1024;
+    let dir = create_cli_db("oversized");
+    let dir_arg = dir.to_str().unwrap();
+
+    let huge_file = dir.join("huge.json");
+    std::fs::write(&huge_file, vec![b' '; MAX_BYTES + 1]).unwrap();
+    let output = cli()
+        .args([dir_arg, "--file", huge_file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_oversized_response(&output);
+
+    let output = cli()
+        .args([dir_arg, "--file", "/dev/zero"])
+        .output()
+        .unwrap();
+    assert_oversized_response(&output);
+
+    let zero_stdin = std::fs::File::open("/dev/zero").unwrap();
+    let output = cli()
+        .args([dir_arg, "-"])
+        .stdin(Stdio::from(zero_stdin))
+        .output()
+        .unwrap();
+    assert_oversized_response(&output);
+
+    let mut invalid_utf8 = vec![0xff; MAX_BYTES + 1];
+    invalid_utf8[0] = b'{';
+    let mut child = cli()
+        .args([dir_arg, "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        if let Err(err) = stdin.write_all(&invalid_utf8) {
+            assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe, "{err}");
+        }
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_oversized_response(&output);
+    cleanup(&dir);
+}
+
+#[test]
+fn worst_case_escaped_max_transaction_passes_input_cap() {
+    let dir = create_cli_db("worst-case-escaped");
+    let escaped_value = "\\u0000".repeat(1024);
+    let escaped_goal = "\\u0000".repeat(500);
+    let escaped_key_prefix = "\\u0000".repeat(124);
+    let mut json_text = format!(r#"{{"goal":"{escaped_goal}","changes":["#);
+    for i in 0..1000 {
+        if i > 0 {
+            json_text.push(',');
+        }
+        let key_index = format!("{i:04}");
+        json_text.push_str(r#"{"put":""#);
+        json_text.push_str(&escaped_key_prefix);
+        json_text.push_str(&key_index);
+        json_text.push_str(r#"","value":""#);
+        json_text.push_str(&escaped_value);
+        json_text.push_str(r#"","if_value":""#);
+        json_text.push_str(&escaped_value);
+        json_text.push_str(r#""}"#);
+    }
+    json_text.push_str("]}");
+    assert!(
+        json_text.len() > 13_000_000,
+        "expected > 13 MB, got {}",
+        json_text.len()
+    );
+
+    let output = run_with_stdin(&[dir.to_str().unwrap(), "-"], json_text.as_bytes());
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    let value = parse_stdout_json(&output);
+    assert_eq!(
+        value["error"],
+        json!("condition_failed"),
+        "expected request to pass cap and reach DB commit: {value}"
     );
     cleanup(&dir);
 }

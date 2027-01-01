@@ -261,7 +261,12 @@ on 2026-12-26 with these still open:**
   step in `scripts/check.sh` uses `--all-features`.
 - Keep `breakage::armed()` available in every build, returning `false` without the
   feature, so the duplicated `cfg` branches and the three `omit_checksum` copies go.
-- Do not exclude mutants by line number in `.cargo/mutants.toml`.
+- Do not exclude mutants by line number in `.cargo/mutants.toml`. (Done in
+  CD-054: the three `omit_checksum` line-number exclusions were removed by
+  inlining the `cfg` check like `db.rs`; `replace sync_file` was narrowed to
+  `sync_file_macos`, which is compiled only on macOS while `cargo mutants` runs
+  on Ubuntu CI. `disk::tests::sync_file_rejects_a_pipe` checks that the OS sync
+  syscall is invoked, not real power-loss durability.)
 - A new scenario test must not become flaky when it forgets the global lock.
 
 **Acceptance:** tests detect every broken version, and the report gives the seed.

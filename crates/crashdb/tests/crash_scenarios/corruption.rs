@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crashdb::db::{Database, DbError, Options, Transaction};
@@ -5,6 +6,7 @@ use crashdb::disk::{Disk, DiskFile};
 #[cfg(feature = "test-breakage")]
 use crashdb::format::{CHECKSUM_SIZE, PAGE_HEADER_SIZE, Page, PageType, WAL_ID_LEN};
 use crashdb::format::{Settings, Superblock};
+use crashdb::history::{self, HistoryAnswer, HistoryEntry};
 use crashdb::mark::{MARK_FILE, MarkProblem, SLOT_OFFSETS};
 use crashdb::sim::{SimDisk, SimFile};
 use crashdb::store::{DATA_FILE, StoreError};
@@ -159,6 +161,45 @@ fn is_damage(err: &StoreError) -> bool {
     )
 }
 
+fn check_history_scan_entry(key: &[u8], value: &[u8], model: &Model, ctx: &str) -> TestResult {
+    let rest = key
+        .strip_prefix(history::HISTORY_PREFIX)
+        .ok_or_else(|| format!("{ctx}: unexpected reserved key {key:?}"))?;
+    let slash = rest
+        .iter()
+        .position(|byte| *byte == b'/')
+        .ok_or_else(|| format!("{ctx}: history key missing slash: {key:?}"))?;
+    let tx_part = rest.get(..slash).ok_or("missing tx id")?;
+    let idx_part = rest.get(slash.saturating_add(1)..).ok_or("missing index")?;
+    if tx_part.len() != 20 || idx_part.len() != 4 {
+        return Err(format!("{ctx}: malformed history key {key:?}").into());
+    }
+    let tx_id = std::str::from_utf8(tx_part)?.parse::<u64>()?;
+    let index = std::str::from_utf8(idx_part)?.parse::<usize>()?;
+    let record = model
+        .history
+        .iter()
+        .find(|record| record.tx_id == tx_id)
+        .ok_or_else(|| format!("{ctx}: history entry for unknown tx {tx_id}"))?;
+    if index == 0 {
+        let entry = HistoryEntry::decode_value(tx_id, value)?;
+        if record.goal.is_empty() || entry.goal != record.goal || entry.commit_time == 0 {
+            return Err(format!("{ctx}: wrong history header for tx {tx_id}: {entry:?}").into());
+        }
+    } else {
+        let expected_key = record
+            .keys
+            .get(index.saturating_sub(1))
+            .ok_or_else(|| format!("{ctx}: unexpected history index {index} for tx {tx_id}"))?;
+        if value != expected_key.as_slice() {
+            return Err(
+                format!("{ctx}: wrong history marker for tx {tx_id}/{index}: {value:?}").into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn never_returns_a_wrong_value(
     db: &mut Database<SimFile>,
     model: &Model,
@@ -170,6 +211,83 @@ fn never_returns_a_wrong_value(
             Ok(Some(found)) if found == *value => {}
             Err(DbError::Store(err)) if is_damage(&err) => found_damage = true,
             other => return Err(format!("{ctx}: wrong answer for {key:?}: {other:?}").into()),
+        }
+    }
+    let mut last: Option<Vec<u8>> = None;
+    let scan = match db.scan(..) {
+        Ok(scan) => Some(scan),
+        Err(DbError::Store(err)) if is_damage(&err) => {
+            found_damage = true;
+            None
+        }
+        Err(err) => return Err(format!("{ctx}: unexpected scan open error: {err}").into()),
+    };
+    if let Some(scan) = scan {
+        for entry in scan {
+            match entry {
+                Ok((key, value)) => {
+                    if let Some(prev) = &last
+                        && prev >= &key
+                    {
+                        return Err(
+                            format!("{ctx}: scan order violation: {prev:?} then {key:?}").into(),
+                        );
+                    }
+                    last = Some(key.clone());
+                    if history::is_reserved_key(&key) {
+                        check_history_scan_entry(&key, &value, model, ctx)?;
+                    } else if model.data.get(&key) != Some(&value) {
+                        return Err(format!("{ctx}: scan returned wrong value for {key:?}").into());
+                    }
+                }
+                Err(err) if is_damage(&err) => {
+                    found_damage = true;
+                    break;
+                }
+                Err(err) => return Err(format!("{ctx}: unexpected scan error: {err}").into()),
+            }
+        }
+    }
+    let mut latest: BTreeMap<&[u8], usize> = BTreeMap::new();
+    for (idx, record) in model.history.iter().enumerate() {
+        for key in &record.keys {
+            let _old = latest.insert(key.as_slice(), idx);
+        }
+    }
+    let mut history_keys: Vec<&[u8]> = model.touched_keys.iter().map(Vec::as_slice).collect();
+    history_keys.push(b"never/touched");
+    for key in history_keys {
+        match db.history(key) {
+            Ok(answer) => {
+                let expected = latest
+                    .get(key)
+                    .copied()
+                    .and_then(|idx| model.history.get(idx));
+                match expected {
+                    Some(record) if !record.goal.is_empty() => match answer {
+                        HistoryAnswer::Found(entry)
+                            if entry.tx_id == record.tx_id
+                                && entry.goal == record.goal
+                                && entry.commit_time > 0 => {}
+                        other => {
+                            return Err(format!(
+                                "{ctx}: wrong history answer for {key:?}: {other:?}"
+                            )
+                            .into());
+                        }
+                    },
+                    _ => {
+                        if answer != HistoryAnswer::NotFound {
+                            return Err(format!(
+                                "{ctx}: unexpected history answer for {key:?}: {answer:?}"
+                            )
+                            .into());
+                        }
+                    }
+                }
+            }
+            Err(DbError::Store(err)) if is_damage(&err) => found_damage = true,
+            Err(err) => return Err(format!("{ctx}: unexpected history error: {err}").into()),
         }
     }
     Ok(found_damage)
@@ -196,9 +314,15 @@ pub(crate) fn damaged_tree_page_is_reported_when_it_is_needed() -> TestResult {
     }
     drop(db);
     let mut db = Database::open(&disk)?;
-    if db.last_tx() != 3 || never_returns_a_wrong_value(&mut db, &model, "journal kept")? {
+    if db.last_tx() != 3 {
         return Err("the journal lost transactions after a refused checkpoint".into());
     }
+    for (key, value) in &model.data {
+        if db.get(key)? != Some(value.clone()) {
+            return Err(format!("committed key {key:?} missing from journal").into());
+        }
+    }
+    let _damage = never_returns_a_wrong_value(&mut db, &model, "journal kept")?;
     Ok(())
 }
 

@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::ErrorKind;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crashdb::db::{Condition, Database, DbError, Options, Transaction};
 use crashdb::disk::{Disk, DiskFile};
@@ -499,14 +501,120 @@ struct ExpectedTx {
     keys: Vec<Vec<u8>>,
 }
 
+struct TrackingDisk<D> {
+    inner: D,
+    wal_written: Arc<AtomicBool>,
+}
+
+struct TrackingFile<F> {
+    inner: F,
+    is_wal: bool,
+    wal_written: Arc<AtomicBool>,
+}
+
+impl<D: Disk> TrackingDisk<D> {
+    fn new(inner: D) -> Self {
+        Self {
+            inner,
+            wal_written: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn reset_wal_written(&self) {
+        self.wal_written.store(false, Ordering::SeqCst);
+    }
+
+    fn wal_written(&self) -> bool {
+        self.wal_written.load(Ordering::SeqCst)
+    }
+}
+
+impl<D: Disk> Disk for TrackingDisk<D> {
+    type File = TrackingFile<D::File>;
+
+    fn create(&self, name: &str) -> std::io::Result<Self::File> {
+        self.inner.create(name).map(|inner| TrackingFile {
+            inner,
+            is_wal: name == WAL_FILE,
+            wal_written: Arc::clone(&self.wal_written),
+        })
+    }
+
+    fn open(&self, name: &str) -> std::io::Result<Self::File> {
+        self.inner.open(name).map(|inner| TrackingFile {
+            inner,
+            is_wal: name == WAL_FILE,
+            wal_written: Arc::clone(&self.wal_written),
+        })
+    }
+}
+
+impl<F: DiskFile> DiskFile for TrackingFile<F> {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> std::io::Result<()> {
+        if self.is_wal && !buf.is_empty() {
+            self.wal_written.store(true, Ordering::SeqCst);
+        }
+        self.inner.write_at(offset, buf)
+    }
+
+    fn sync(&mut self) -> std::io::Result<()> {
+        self.inner.sync()
+    }
+
+    fn sync_soon(&mut self) -> std::io::Result<()> {
+        self.inner.sync_soon()
+    }
+
+    fn check_sync(&self) -> std::io::Result<()> {
+        self.inner.check_sync()
+    }
+
+    fn set_len(&mut self, len: u64) -> std::io::Result<()> {
+        self.inner.set_len(len)
+    }
+
+    fn len(&self) -> std::io::Result<u64> {
+        self.inner.len()
+    }
+
+    fn try_lock(&mut self) -> std::io::Result<bool> {
+        self.inner.try_lock()
+    }
+}
+
 #[derive(Default)]
 struct Model {
     committed: Vec<ExpectedTx>,
     in_flight: Option<ExpectedTx>,
 }
 
+fn record_commit_outcome(
+    model: &mut Model,
+    next: ExpectedTx,
+    outcome: &Result<u64, DbError>,
+    wal_written: bool,
+) {
+    match outcome {
+        Ok(_) => {
+            model.committed.push(next);
+            model.in_flight = None;
+        }
+        Err(DbError::CommitUnknown(_)) if wal_written => {
+            model.in_flight = Some(next);
+        }
+        Err(_) => {
+            model.in_flight = None;
+        }
+    }
+}
+
 fn scenario(disk: &SimDisk, model: &mut Model) -> Result<(), DbError> {
-    let mut db = Database::create_with(disk, limited_history(), SMALL)?;
+    let tracked = TrackingDisk::new(disk.clone());
+    let mut db = Database::create_with(&tracked, limited_history(), SMALL)?;
     for round in 0..6_u32 {
         let goal = format!("round {round}");
         let mut tx = Transaction::new(goal.clone());
@@ -521,11 +629,15 @@ fn scenario(disk: &SimDisk, model: &mut Model) -> Result<(), DbError> {
             }
             keys.push(key);
         }
-        model.in_flight = Some(ExpectedTx { goal, keys });
-        let _tx = db.commit(&tx)?;
-        if let Some(done) = model.in_flight.take() {
-            model.committed.push(done);
-        }
+        tracked.reset_wal_written();
+        let outcome = db.commit(&tx);
+        record_commit_outcome(
+            model,
+            ExpectedTx { goal, keys },
+            &outcome,
+            tracked.wal_written(),
+        );
+        let _tx = outcome?;
     }
     Ok(())
 }
@@ -679,7 +791,7 @@ fn verify(disk: &SimDisk, model: &Model, context: &str) -> TestResult {
     };
     let candidate = if matches(&actual, &model.committed) {
         model.committed.clone()
-    } else {
+    } else if model.in_flight.is_some() {
         let extended = with_flight();
         if matches(&actual, &extended) {
             extended
@@ -691,8 +803,49 @@ fn verify(disk: &SimDisk, model: &Model, context: &str) -> TestResult {
             )
             .into());
         }
+    } else {
+        return Err(format!(
+            "{context}: history {actual:?} does not match confirmed {} (in_flight disallowed)",
+            model.committed.len()
+        )
+        .into());
     };
     check_queries(&mut db, &actual, &candidate).map_err(|err| format!("{context}: {err}").into())
+}
+
+#[test]
+fn history_commit_outcome_and_verify_reject_disallowed_in_flight() -> TestResult {
+    let mut model = Model::default();
+    let next = ExpectedTx {
+        goal: "g".to_owned(),
+        keys: vec![b"k".to_vec()],
+    };
+    record_commit_outcome(&mut model, next.clone(), &Err(DbError::ReadOnly), true);
+    assert!(model.in_flight.is_none());
+    record_commit_outcome(
+        &mut model,
+        next.clone(),
+        &Err(DbError::CommitUnknown(std::io::Error::other("before wal"))),
+        false,
+    );
+    assert!(model.in_flight.is_none());
+    record_commit_outcome(
+        &mut model,
+        next.clone(),
+        &Err(DbError::CommitUnknown(std::io::Error::other("after wal"))),
+        true,
+    );
+    assert!(model.in_flight.is_some());
+
+    let disk = SimDisk::new(1);
+    let mut db = Database::create_with(&disk, limited_history(), SMALL)?;
+    let mut tx = Transaction::new("extra");
+    tx.put("k", "v");
+    let _tx = db.commit(&tx)?;
+    drop(db);
+    let strict = Model::default();
+    assert!(verify(&disk, &strict, "disallowed in_flight").is_err());
+    Ok(())
 }
 
 fn operations_of_scenario() -> TestResult<u64> {
@@ -926,4 +1079,310 @@ fn recognizes_only_exact_history_header_keys() {
     assert!(!history::is_header_key(
         b"_history/00000000000000000001/0000x"
     ));
+}
+
+#[test]
+fn multi_page_history_purge_handles_boundaries_pending_entries_and_reuses_pages() -> TestResult {
+    let options = Options {
+        cache_frames: 4,
+        ..Options::default()
+    };
+    let disk = SimDisk::new(42);
+    let mut db = Database::create_with(&disk, Settings::default(), options.clone())?;
+    let big_goal = "é".repeat(450);
+
+    let mut setup = Transaction::new("setup");
+    setup.put("A_before", "keep-before");
+    setup.put("_history.", "keep-dot");
+    setup.put("_history0", "keep-zero");
+    setup.put("z_after", "keep-after");
+    assert_eq!(db.commit(&setup)?, 1);
+
+    let total_txs = 120_u64;
+    let checkpoint_at = 100_u64;
+    for round in 2..=total_txs {
+        let mut tx = Transaction::new(format!("{big_goal}-{round:04}"));
+        tx.put(format!("k{round:03}"), format!("v{round:03}"));
+        tx.put(format!("m{round:03}"), format!("w{round:03}"));
+        assert_eq!(db.commit(&tx)?, round);
+        if round == checkpoint_at {
+            db.checkpoint()?;
+        }
+    }
+    let pages_before_purge = db.superblock().page_count;
+    assert!(
+        pages_before_purge > 25,
+        "expected multi-page history, got {pages_before_purge} pages"
+    );
+
+    let kept_window = 15_u64;
+    let first_kept = total_txs - kept_window + 1;
+    db.set_settings(Settings {
+        history_len: kept_window,
+        ..Settings::default()
+    })?;
+
+    assert_eq!(db.get(b"A_before")?, Some(b"keep-before".to_vec()));
+    assert_eq!(db.get(b"_history.")?, Some(b"keep-dot".to_vec()));
+    assert_eq!(db.get(b"_history0")?, Some(b"keep-zero".to_vec()));
+    assert_eq!(db.get(b"z_after")?, Some(b"keep-after".to_vec()));
+
+    for tx_id in 1..first_kept {
+        assert!(header(&mut db, tx_id)?.is_none(), "tx {tx_id} header left");
+        assert!(
+            changed_keys(&mut db, tx_id)?.is_empty(),
+            "tx {tx_id} keys left"
+        );
+    }
+    for tx_id in first_kept..=total_txs {
+        assert!(header(&mut db, tx_id)?.is_some(), "tx {tx_id} missing");
+        assert_eq!(changed_keys(&mut db, tx_id)?.len(), 2);
+    }
+    assert_eq!(
+        stored_history(&mut db)?.len(),
+        usize::try_from(kept_window)? * 3
+    );
+    db.check()?;
+
+    let pages_after_purge = db.superblock().page_count;
+    drop(db);
+    let mut reopened = Database::open_with(&disk, options)?;
+    assert_eq!(
+        stored_history(&mut reopened)?.len(),
+        usize::try_from(kept_window)? * 3
+    );
+    assert_eq!(reopened.get(b"A_before")?, Some(b"keep-before".to_vec()));
+    assert_eq!(reopened.get(b"_history.")?, Some(b"keep-dot".to_vec()));
+    assert_eq!(reopened.get(b"_history0")?, Some(b"keep-zero".to_vec()));
+    assert_eq!(reopened.get(b"z_after")?, Some(b"keep-after".to_vec()));
+    reopened.check()?;
+
+    for round in (total_txs + 1)..=(total_txs + 25) {
+        let mut tx = Transaction::new(format!("{big_goal}-{round:04}"));
+        tx.put(format!("n{round:03}"), format!("v{round:03}"));
+        assert_eq!(reopened.commit(&tx)?, round);
+    }
+    reopened.checkpoint()?;
+    assert_eq!(
+        reopened.superblock().page_count,
+        pages_after_purge,
+        "freed history pages were not reused: after purge {pages_after_purge}, after new writes {}",
+        reopened.superblock().page_count
+    );
+
+    reopened.set_settings(Settings {
+        history_len: 0,
+        ..Settings::default()
+    })?;
+    assert_eq!(stored_history(&mut reopened)?.len(), 0);
+    assert_eq!(reopened.get(b"_history.")?, Some(b"keep-dot".to_vec()));
+    assert_eq!(reopened.get(b"_history0")?, Some(b"keep-zero".to_vec()));
+    reopened.check()?;
+    Ok(())
+}
+
+#[test]
+fn failed_multi_page_history_purge_preserves_atomicity_and_rollback() -> TestResult {
+    let original = Settings {
+        history_len: 100,
+        require_goal: true,
+    };
+    let next = Settings {
+        history_len: 5,
+        require_goal: false,
+    };
+    let big_goal = "é".repeat(450);
+    let total_txs = 40_u64;
+    let mut saw_pre_commit_error = false;
+    let mut saw_post_commit_error = false;
+    let options = Options {
+        cache_frames: 4,
+        ..Options::default()
+    };
+
+    for step in 1..=80_u64 {
+        let disk = SimDisk::new(7);
+        let mut db = Database::create_with(&disk, original, options.clone())?;
+        for round in 1..=total_txs {
+            let mut tx = Transaction::new(format!("{big_goal}-{round:04}"));
+            tx.put(format!("k{round:03}"), format!("v{round:03}"));
+            assert_eq!(db.commit(&tx)?, round);
+            if round == 30 {
+                db.checkpoint()?;
+            }
+        }
+        let expected_before = stored_history(&mut db)?.len();
+        assert_eq!(expected_before, usize::try_from(total_txs)? * 2);
+
+        let start = disk.operations()?;
+        disk.inject(start + step, Fault::Error(ErrorKind::PermissionDenied))?;
+        if db.set_settings(next).is_ok() {
+            break;
+        }
+        let settings = db.superblock().settings;
+        let scan_len = stored_history(&mut db)?.len();
+        if settings == original {
+            saw_pre_commit_error = true;
+            assert_eq!(scan_len, expected_before, "step {step}");
+            assert_eq!(found(db.history(b"k001")?)?.tx_id, 1, "step {step}");
+            assert_eq!(found(db.history(b"k040")?)?.tx_id, 40, "step {step}");
+        } else {
+            saw_post_commit_error = true;
+            assert_eq!(settings, next, "step {step}");
+            assert_eq!(scan_len, 5 * 2, "step {step}");
+            assert_eq!(db.history(b"k001")?, HistoryAnswer::NotFound, "step {step}");
+            assert_eq!(found(db.history(b"k040")?)?.tx_id, 40, "step {step}");
+        }
+        drop(db);
+
+        let mut reopened = Database::open_with(&disk, options.clone())?;
+        let reopened_settings = reopened.superblock().settings;
+        let reopened_scan = stored_history(&mut reopened)?.len();
+        if reopened_settings == original {
+            assert_eq!(reopened_scan, expected_before, "step {step}");
+            assert_eq!(found(reopened.history(b"k001")?)?.tx_id, 1, "step {step}");
+        } else {
+            assert_eq!(reopened_settings, next, "step {step}");
+            assert_eq!(reopened_scan, 5 * 2, "step {step}");
+            assert_eq!(
+                reopened.history(b"k001")?,
+                HistoryAnswer::NotFound,
+                "step {step}"
+            );
+            assert_eq!(found(reopened.history(b"k040")?)?.tx_id, 40, "step {step}");
+        }
+        reopened.check()?;
+    }
+    assert!(saw_pre_commit_error);
+    assert!(saw_post_commit_error);
+    Ok(())
+}
+
+#[test]
+fn zeroing_history_len_when_only_history_remains_leaves_empty_tree() -> TestResult {
+    let disk = SimDisk::new(9);
+    let mut db = Database::create(&disk, Settings::default())?;
+    let mut tx1 = Transaction::new("insert");
+    tx1.put("k", "v");
+    assert_eq!(db.commit(&tx1)?, 1);
+    let mut tx2 = Transaction::new("delete");
+    tx2.delete("k");
+    assert_eq!(db.commit(&tx2)?, 2);
+    db.checkpoint()?;
+
+    db.set_settings(Settings {
+        history_len: 0,
+        ..Settings::default()
+    })?;
+    let remaining: Vec<_> = db.scan(..)?.collect::<Result<_, _>>()?;
+    assert_eq!(remaining.len(), 0);
+    db.check()?;
+
+    drop(db);
+    let mut reopened = Database::open(&disk)?;
+    let remaining: Vec<_> = reopened.scan(..)?.collect::<Result<_, _>>()?;
+    assert_eq!(remaining.len(), 0);
+    reopened.check()?;
+    Ok(())
+}
+
+#[test]
+fn history_key_builders_match_fixed_width_decimal_format_on_edges_and_random_values() {
+    let tx_ids = [
+        0_u64,
+        1,
+        9,
+        10,
+        99,
+        100,
+        999,
+        1000,
+        999_999,
+        u64::from(u32::MAX),
+        u64::from(u32::MAX).saturating_add(1),
+        10_000_000_000_000_000_000,
+        u64::MAX - 1,
+        u64::MAX,
+    ];
+    let indices = [
+        0_u32,
+        1,
+        9,
+        10,
+        99,
+        100,
+        999,
+        1000,
+        9999,
+        10_000,
+        u32::from(u16::MAX),
+        1_000_000_000,
+        u32::MAX - 1,
+        u32::MAX,
+    ];
+
+    for tx_id in tx_ids {
+        let expected_header = format!("_history/{tx_id:020}/0000").into_bytes();
+        assert_eq!(history::header_key(tx_id), expected_header);
+        assert_eq!(history::header_key(tx_id).len(), 34);
+
+        let (start, end) = history::tx_key_range(tx_id);
+        let expected_start = format!("_history/{tx_id:020}/").into_bytes();
+        let expected_end = format!("_history/{tx_id:020}0").into_bytes();
+        assert_eq!(start, expected_start);
+        assert_eq!(end, expected_end);
+        assert_eq!(start.len(), 30);
+        assert_eq!(end.len(), 30);
+        assert!(start < end);
+
+        for index in indices {
+            let expected_entry = format!("_history/{tx_id:020}/{index:04}").into_bytes();
+            let actual = history::entry_key(tx_id, index);
+            assert_eq!(actual, expected_entry, "tx_id={tx_id}, index={index}");
+            assert!(actual > start);
+            assert!(actual < end);
+        }
+    }
+
+    let mut prev_header: Option<Vec<u8>> = None;
+    for tx_id in tx_ids {
+        let header = history::header_key(tx_id);
+        if let Some(prev) = prev_header {
+            assert!(prev < header, "tx_id={tx_id}");
+        }
+        prev_header = Some(header);
+    }
+
+    let mut prev_entry: Option<Vec<u8>> = None;
+    for index in [0_u32, 1, 9, 10, 99, 100, 999, 1000, 9999] {
+        let entry = history::entry_key(42, index);
+        assert_eq!(entry.len(), 34);
+        if let Some(prev) = prev_entry {
+            assert!(prev < entry, "index={index}");
+        }
+        prev_entry = Some(entry);
+    }
+
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next_u64 = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for _ in 0..500 {
+        let tx_id = next_u64();
+        let index = u32::try_from(next_u64() & 0xFFFF_FFFF).unwrap_or(0);
+        assert_eq!(
+            history::header_key(tx_id),
+            format!("_history/{tx_id:020}/0000").into_bytes()
+        );
+        assert_eq!(
+            history::entry_key(tx_id, index),
+            format!("_history/{tx_id:020}/{index:04}").into_bytes()
+        );
+        let (start, end) = history::tx_key_range(tx_id);
+        assert_eq!(start, format!("_history/{tx_id:020}/").into_bytes());
+        assert_eq!(end, format!("_history/{tx_id:020}0").into_bytes());
+    }
 }

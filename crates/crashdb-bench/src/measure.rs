@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::mpsc;
 use std::thread::ScopedJoinHandle;
 use std::time::{Duration, Instant};
@@ -8,11 +8,11 @@ use crashdb::disk::RealFs;
 use crashdb::format::Settings;
 
 use crate::config::Config;
-use crate::engine::{Engine, GroupWriter, Kind, Pair, Result, key, value};
+use crate::engine::{DirGuard, Engine, GroupWriter, Kind, Pair, Result, key, value};
 use crate::stats::percentile;
 use crate::timed::{Costs, Ledger, TimedDisk};
 
-const LOAD_BATCH: u64 = 1000;
+const LOAD_BATCH: usize = 1000;
 const SCATTER_STRIDE: u64 = 7919;
 
 #[derive(Debug)]
@@ -30,17 +30,11 @@ pub fn commits(
 ) -> Result<CommitRun> {
     let first_value = generation.checked_mul(total).ok_or("too many commits")?;
     let step = usize::try_from(threads)?;
-    let plan = Writes {
-        first_value,
-        step,
-        threads,
-        total,
-        keys,
-    };
+    let batches = commit_batches(first_value, step, threads, total, keys)?;
     let started = Instant::now();
     let latencies = match engine.group_writer() {
-        Some(writer) => plan.at_once(writer)?,
-        None => plan.through_one_writer(engine)?,
+        Some(writer) => at_once(batches, writer)?,
+        None => through_one_writer(batches, engine)?,
     };
     Ok(CommitRun {
         elapsed: started.elapsed(),
@@ -48,63 +42,68 @@ pub fn commits(
     })
 }
 
-#[derive(Clone, Copy)]
-struct Writes {
+fn commit_batches(
     first_value: u64,
     step: usize,
     threads: u64,
     total: u64,
     keys: u64,
+) -> Result<Vec<Vec<Pair>>> {
+    let mut batches = Vec::with_capacity(usize::try_from(threads)?);
+    for first in 0..threads {
+        let mut pairs = Vec::new();
+        for number in (first..total).step_by(step) {
+            let seed = first_value.checked_add(number).ok_or("too many commits")?;
+            pairs.push((key(scattered(number, keys)?), value(seed)));
+        }
+        batches.push(pairs);
+    }
+    Ok(batches)
 }
 
-impl Writes {
-    fn by_thread(self, first: u64, commit: impl Fn(Pair) -> Result<()>) -> Result<Vec<Duration>> {
-        let mut latencies = Vec::new();
-        for number in (first..self.total).step_by(self.step) {
-            let seed = self
-                .first_value
-                .checked_add(number)
-                .ok_or("too many commits")?;
-            let pair = (key(scattered(number, self.keys)?), value(seed));
-            let started = Instant::now();
-            commit(pair)?;
-            latencies.push(started.elapsed());
-        }
-        Ok(latencies)
+fn by_thread(pairs: Vec<Pair>, commit: impl Fn(Pair) -> Result<()>) -> Result<Vec<Duration>> {
+    let mut latencies = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let started = Instant::now();
+        commit(pair)?;
+        latencies.push(started.elapsed());
     }
+    Ok(latencies)
+}
 
-    fn at_once(self, writer: &dyn GroupWriter) -> Result<Vec<Duration>> {
-        std::thread::scope(|scope| {
-            let workers = (0..self.threads)
-                .map(|first| scope.spawn(move || self.by_thread(first, |pair| writer.commit(pair))))
-                .collect();
-            gather(workers)
-        })
-    }
+fn at_once(batches: Vec<Vec<Pair>>, writer: &dyn GroupWriter) -> Result<Vec<Duration>> {
+    std::thread::scope(|scope| {
+        let workers = batches
+            .into_iter()
+            .map(|pairs| scope.spawn(move || by_thread(pairs, |pair| writer.commit(pair))))
+            .collect();
+        gather(workers)
+    })
+}
 
-    fn through_one_writer(self, engine: &mut dyn Engine) -> Result<Vec<Duration>> {
-        std::thread::scope(|scope| {
-            let (requests, queue) = mpsc::channel::<(Pair, mpsc::Sender<()>)>();
-            let workers = (0..self.threads)
-                .map(|first| {
-                    let requests = requests.clone();
-                    scope.spawn(move || {
-                        self.by_thread(first, |pair| {
-                            let (done, answer) = mpsc::channel();
-                            requests.send((pair, done))?;
-                            Ok(answer.recv()?)
-                        })
+fn through_one_writer(batches: Vec<Vec<Pair>>, engine: &mut dyn Engine) -> Result<Vec<Duration>> {
+    std::thread::scope(|scope| {
+        let (requests, queue) = mpsc::channel::<(Pair, mpsc::Sender<()>)>();
+        let workers = batches
+            .into_iter()
+            .map(|pairs| {
+                let requests = requests.clone();
+                scope.spawn(move || {
+                    by_thread(pairs, |pair| {
+                        let (done, answer) = mpsc::channel();
+                        requests.send((pair, done))?;
+                        Ok(answer.recv()?)
                     })
                 })
-                .collect();
-            drop(requests);
-            for (pair, done) in queue {
-                engine.write(&[pair])?;
-                done.send(())?;
-            }
-            gather(workers)
-        })
-    }
+            })
+            .collect();
+        drop(requests);
+        for (pair, done) in queue {
+            engine.write(&[pair])?;
+            done.send(())?;
+        }
+        gather(workers)
+    })
 }
 
 fn gather(workers: Vec<ScopedJoinHandle<'_, Result<Vec<Duration>>>>) -> Result<Vec<Duration>> {
@@ -126,30 +125,43 @@ fn scattered(number: u64, keys: u64) -> Result<u64> {
         .ok_or_else(|| "the benchmark needs at least one key".into())
 }
 
-fn load(engine: &mut dyn Engine, keys: u64) -> Result<()> {
-    let mut batch: Vec<Pair> = Vec::new();
+fn load_pairs(keys: u64) -> Result<Vec<Pair>> {
+    let mut pairs = Vec::with_capacity(usize::try_from(keys)?);
     for number in 0..keys {
-        batch.push((key(number), value(number)));
-        if u64::try_from(batch.len())? == LOAD_BATCH {
-            engine.write(&batch)?;
-            batch.clear();
-        }
+        pairs.push((key(number), value(number)));
     }
-    if !batch.is_empty() {
-        engine.write(&batch)?;
+    Ok(pairs)
+}
+
+fn load(engine: &mut dyn Engine, pairs: &[Pair]) -> Result<()> {
+    for batch in pairs.chunks(LOAD_BATCH) {
+        engine.write(batch)?;
     }
     Ok(())
 }
 
-fn reads(engine: &mut dyn Engine, count: u64, keys: u64) -> Result<Duration> {
-    let started = Instant::now();
+fn read_plan(count: u64, keys: u64) -> Result<Vec<(u64, Pair)>> {
+    let mut plan = Vec::with_capacity(usize::try_from(count)?);
     for number in 0..count {
         let wanted = scattered(number, keys)?;
-        if engine.get(&key(wanted))? != Some(value(wanted)) {
+        plan.push((wanted, (key(wanted), value(wanted))));
+    }
+    Ok(plan)
+}
+
+fn reads(engine: &mut dyn Engine, plan: &[(u64, Pair)]) -> Result<Duration> {
+    let mut answers = Vec::with_capacity(plan.len());
+    let started = Instant::now();
+    for (_, (wanted_key, _)) in plan {
+        answers.push(engine.get(wanted_key)?);
+    }
+    let elapsed = started.elapsed();
+    for ((wanted, (_, expected)), answer) in plan.iter().zip(answers) {
+        if answer.as_deref() != Some(expected.as_slice()) {
             return Err(format!("wrong value for key number {wanted}").into());
         }
     }
-    Ok(started.elapsed())
+    Ok(elapsed)
 }
 
 fn scan(engine: &mut dyn Engine, keys: u64) -> Result<Duration> {
@@ -188,7 +200,7 @@ fn per_second(count: u64, time: Duration) -> Result<f64> {
     Ok(f64::from(u32::try_from(count)?) / time.as_secs_f64())
 }
 
-fn fresh(dir: &PathBuf) -> Result<()> {
+fn fresh(dir: &Path) -> Result<()> {
     if dir.exists() {
         std::fs::remove_dir_all(dir)?;
     }
@@ -196,8 +208,20 @@ fn fresh(dir: &PathBuf) -> Result<()> {
     Ok(())
 }
 
+fn reset_loaded(dir: &Path, kind: Kind, pairs: &[Pair]) -> Result<()> {
+    fresh(dir)?;
+    let mut engine = kind.create(dir)?;
+    load(engine.as_mut(), pairs)?;
+    engine.close()
+}
+
 fn one(config: &Config, kind: Kind, samples: &mut Vec<Sample>) -> Result<()> {
+    let pairs = load_pairs(config.keys)?;
+    let first_key = key(0);
+    let first_value = value(0);
+    let plan = read_plan(config.reads, config.keys)?;
     let dir = config.dir.join("run");
+    let guard = DirGuard::new(&dir);
     fresh(&dir)?;
     let mut record = |metric, value| {
         samples.push(Sample {
@@ -209,30 +233,27 @@ fn one(config: &Config, kind: Kind, samples: &mut Vec<Sample>) -> Result<()> {
 
     let mut engine = kind.create(&dir)?;
     let started = Instant::now();
-    load(engine.as_mut(), config.keys)?;
+    load(engine.as_mut(), &pairs)?;
     record(Metric::Load, millis(started.elapsed()));
     engine.close()?;
 
     let started = Instant::now();
     let mut engine = kind.open(&dir)?;
-    let found = engine.get(&key(0))?;
+    let found = engine.get(&first_key)?;
     record(Metric::Startup, millis(started.elapsed()));
-    if found != Some(value(0)) {
+    if found != Some(first_value) {
         return Err("the first key is wrong after a reopen".into());
     }
 
-    let time = reads(engine.as_mut(), config.reads, config.keys)?;
+    let time = reads(engine.as_mut(), &plan)?;
     record(Metric::Reads, per_second(config.reads, time)?);
     record(Metric::Scan, millis(scan(engine.as_mut(), config.keys)?));
+    engine.close()?;
 
-    for (generation, &threads) in (1_u64..).zip(&config.threads) {
-        let run = commits(
-            engine.as_mut(),
-            threads,
-            config.commits,
-            config.keys,
-            generation,
-        )?;
+    for &threads in &config.threads {
+        reset_loaded(&dir, kind, &pairs)?;
+        let mut engine = kind.open(&dir)?;
+        let run = commits(engine.as_mut(), threads, config.commits, config.keys, 1)?;
         record(
             Metric::Commits(threads),
             per_second(config.commits, run.elapsed)?,
@@ -244,9 +265,9 @@ fn one(config: &Config, kind: Kind, samples: &mut Vec<Sample>) -> Result<()> {
             let latency = percentile(&run.latencies, percent).ok_or("no commits")?;
             record(metric, millis(latency));
         }
+        engine.close()?;
     }
-    engine.close()?;
-    std::fs::remove_dir_all(&dir)?;
+    guard.remove()?;
     Ok(())
 }
 
@@ -278,7 +299,7 @@ fn profile(operation: &'static str, elapsed: Duration, costs: Costs) -> Profile 
         })
         .collect();
     parts.push(Part {
-        name: "outside timed disk calls (engine, benchmark loop, timer, background sync)"
+        name: "outside timed disk calls (engine, thread coordination, timer, background sync)"
             .to_owned(),
         calls: 0,
         millis: millis(elapsed.saturating_sub(inside)),
@@ -292,7 +313,11 @@ fn profile(operation: &'static str, elapsed: Duration, costs: Costs) -> Profile 
 }
 
 fn profiles(config: &Config) -> Result<Vec<Profile>> {
+    let pairs = load_pairs(config.keys)?;
+    let first_key = key(0);
+    let plan = read_plan(config.reads, config.keys)?;
     let dir = config.dir.join("profile");
+    let guard = DirGuard::new(&dir);
     fresh(&dir)?;
     let ledger = Ledger::default();
     let disk = TimedDisk {
@@ -307,18 +332,18 @@ fn profiles(config: &Config) -> Result<Vec<Profile>> {
     let mut db = Database::create(&disk, Settings::default())?;
     let _creation = ledger.take();
     let started = Instant::now();
-    load(&mut db, config.keys)?;
+    load(&mut db, &pairs)?;
     measured("load", started);
     db.close()?;
     let _closing = ledger.take();
 
     let started = Instant::now();
     let mut db = Database::open(&disk)?;
-    let _first = db.get(&key(0))?;
+    let _first = db.get(&first_key)?;
     measured("startup", started);
 
     let started = Instant::now();
-    let _elapsed = reads(&mut db, config.reads, config.keys)?;
+    let _elapsed = reads(&mut db, &plan)?;
     measured("point reads", started);
 
     let started = Instant::now();
@@ -330,7 +355,7 @@ fn profiles(config: &Config) -> Result<Vec<Profile>> {
     measured("commits, 1 thread", started);
 
     drop(db);
-    std::fs::remove_dir_all(&dir)?;
+    guard.remove()?;
     Ok(result)
 }
 
@@ -398,7 +423,8 @@ mod tests {
     #[test]
     fn load_writes_full_batches_and_then_the_rest() {
         let mut engine = Fake::default();
-        load(&mut engine, 2500).unwrap();
+        let pairs = load_pairs(2500).unwrap();
+        load(&mut engine, &pairs).unwrap();
         assert_eq!(engine.batches, [1000, 1000, 500]);
     }
 
@@ -408,7 +434,8 @@ mod tests {
             entries: 4,
             ..Fake::default()
         };
-        let wrong = reads(&mut engine, 1, 10).unwrap_err().to_string();
+        let plan = read_plan(1, 10).unwrap();
+        let wrong = reads(&mut engine, &plan).unwrap_err().to_string();
         assert_eq!(wrong, "wrong value for key number 0");
         let short = scan(&mut engine, 5).unwrap_err().to_string();
         assert_eq!(short, "scan saw 4 entries, wanted 5");
@@ -420,20 +447,58 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("crashdb-bench-reads-{}", std::process::id()));
         fresh(&dir).unwrap();
         let mut engine = Kind::Sqlite.create(&dir).unwrap();
-        load(engine.as_mut(), 10).unwrap();
-        assert!(reads(engine.as_mut(), 10, 10).unwrap() > Duration::ZERO);
+        let pairs = load_pairs(10).unwrap();
+        load(engine.as_mut(), &pairs).unwrap();
+        let plan = read_plan(10, 10).unwrap();
+        assert!(reads(engine.as_mut(), &plan).unwrap() > Duration::ZERO);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
     #[test]
     fn closing_crashdb_leaves_no_journal_to_replay() {
         let dir = std::env::temp_dir().join(format!("crashdb-bench-close-{}", std::process::id()));
         fresh(&dir).unwrap();
         let mut engine = Kind::Crashdb.create(&dir).unwrap();
-        load(engine.as_mut(), 10).unwrap();
+        let pairs = load_pairs(10).unwrap();
+        load(engine.as_mut(), &pairs).unwrap();
         let journal = dir.join("data.wal");
         assert!(std::fs::metadata(&journal).unwrap().len() > 0);
         engine.close().unwrap();
         assert_eq!(std::fs::metadata(&journal).unwrap().len(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn thread_runs_reset_to_a_fresh_loaded_database() {
+        let dir = std::env::temp_dir().join(format!("crashdb-bench-reset-{}", std::process::id()));
+        let pairs = load_pairs(20).unwrap();
+        for threads in [1_u64, 4] {
+            reset_loaded(&dir, Kind::Crashdb, &pairs).unwrap();
+            let mut engine = Kind::Crashdb.open(&dir).unwrap();
+            let _run = commits(engine.as_mut(), threads, 8, 20, 1).unwrap();
+            engine.close().unwrap();
+            let db = Database::open(&RealFs::new(&dir).unwrap()).unwrap();
+            assert_eq!(db.last_tx(), 9, "threads={threads}");
+            db.close().unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn one_removes_the_run_directory_on_error() {
+        let dir =
+            std::env::temp_dir().join(format!("crashdb-bench-one-fail-{}", std::process::id()));
+        let config = Config {
+            dir: dir.clone(),
+            keys: 0,
+            reads: 0,
+            commits: 1,
+            threads: vec![1],
+            repetitions: 1,
+        };
+        let mut samples = Vec::new();
+        assert!(one(&config, Kind::Sqlite, &mut samples).is_err());
+        assert!(!dir.join("run").exists());
+        drop(std::fs::remove_dir_all(&dir));
     }
 }

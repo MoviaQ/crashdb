@@ -753,7 +753,7 @@ impl<F: DiskFile> Database<F> {
             }
         }
         #[cfg(not(feature = "test-breakage"))]
-        let _only_used_by_broken_versions = first_len;
+        let _ = first_len;
         self.write_journal(self.journal_len, bytes)?;
         self.sync_journal()
     }
@@ -815,13 +815,20 @@ impl<F: DiskFile> Database<F> {
     }
 
     pub fn checkpoint(&mut self) -> Result<(), DbError> {
-        self.try_checkpoint(self.store.superblock().settings)
-            .map_err(|(_committed, err)| err)
+        self.try_checkpoint(self.store.superblock().settings, None)
     }
 
-    fn try_checkpoint(&mut self, settings: Settings) -> Result<(), (bool, DbError)> {
+    fn try_checkpoint(
+        &mut self,
+        settings: Settings,
+        drop_range: Option<(&[u8], &[u8])>,
+    ) -> Result<(), DbError> {
         if self.read_only {
-            return Err((false, DbError::ReadOnly));
+            return Err(DbError::ReadOnly);
+        }
+        if self.mark.check_sync().is_err() {
+            self.read_only = true;
+            return Err(DbError::ReadOnly);
         }
         self.read_only = true;
         self.events.emit(|| Event::new("checkpoint_start"));
@@ -830,24 +837,21 @@ impl<F: DiskFile> Database<F> {
         #[cfg(not(feature = "test-breakage"))]
         let early_truncate = false;
         if early_truncate {
-            self.truncate_journal().map_err(|err| (true, err.into()))?;
+            self.truncate_journal()?;
             self.journal_len = 0;
         }
-        if let Err(err) = self.store.checkpoint_with_settings(
+        self.store.checkpoint_with_settings_dropping(
             LogPosition {
                 tx_id: self.last_tx,
                 lsn: self.last_lsn,
                 wal_id: new_journal_id(),
             },
             settings,
-        ) {
-            return Err((false, err.into()));
-        }
-        self.mark
-            .secure(self.last_tx)
-            .map_err(|err| (true, err.into()))?;
+            drop_range,
+        )?;
+        self.mark.secure(self.last_tx)?;
         if !early_truncate {
-            self.truncate_journal().map_err(|err| (true, err.into()))?;
+            self.truncate_journal()?;
         }
         self.journal_len = 0;
         self.read_only = false;
@@ -919,19 +923,11 @@ impl<F: DiskFile> Database<F> {
             self.read_only = true;
             return Err(DbError::ReadOnly);
         }
-        let purge = collect_history_outside(&mut self.store, self.last_tx, settings.history_len)?;
-        for (key, _value) in &purge {
-            self.store.delete(key).map_err(StoreError::from)?;
-        }
-        if let Err((store_committed, err)) = self.try_checkpoint(settings) {
-            if !store_committed {
-                for (key, value) in &purge {
-                    let _restored = self.store.insert(key, value);
-                }
-            }
-            return Err(err);
-        }
-        Ok(())
+        let drop_end = history_purge_end(self.last_tx, settings.history_len);
+        let drop_range = drop_end
+            .as_deref()
+            .map(|end| (history::HISTORY_PREFIX, end));
+        self.try_checkpoint(settings, drop_range)
     }
 
     pub fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
@@ -950,7 +946,6 @@ impl<F: DiskFile> Database<F> {
     }
 }
 
-type KeyValue = (Vec<u8>, Vec<u8>);
 type BatchEntry = (Vec<u8>, Option<Vec<u8>>);
 
 fn apply_committed<F: DiskFile>(
@@ -1031,25 +1026,15 @@ fn collect_history_tx<F: DiskFile>(
     Ok(keys)
 }
 
-fn collect_history_outside<F: DiskFile>(
-    store: &mut Store<F>,
-    last_tx: u64,
-    new_limit: u64,
-) -> Result<Vec<KeyValue>, DbError> {
-    let end = if new_limit == 0 {
-        b"_history0".to_vec()
+fn history_purge_end(last_tx: u64, new_limit: u64) -> Option<Vec<u8>> {
+    if new_limit == 0 {
+        Some(b"_history0".to_vec())
     } else if new_limit != u64::MAX && last_tx > new_limit {
         let oldest_kept = last_tx.saturating_sub(new_limit).saturating_add(1);
-        history::tx_key_range(oldest_kept).0
+        Some(history::tx_key_range(oldest_kept).0)
     } else {
-        return Ok(Vec::new());
-    };
-    let mut entries = Vec::new();
-    let scan = store.scan(history::HISTORY_PREFIX..end.as_slice())?;
-    for entry in scan {
-        entries.push(entry?);
+        None
     }
-    Ok(entries)
 }
 
 struct OpenedFiles<F> {
@@ -1125,10 +1110,7 @@ fn finish_open<D: Disk>(
         read_only: false,
         events,
     };
-    if db.mark_problem.is_some() {
-        db.checkpoint()?;
-        db.mark.secure(db.last_tx)?;
-    } else if !ends_cleanly {
+    if db.mark_problem.is_some() || !ends_cleanly {
         db.checkpoint()?;
     } else if db.journal_len > 0 {
         wal::rewrite(&mut db.journal, &db.events)?;

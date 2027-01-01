@@ -1,3 +1,4 @@
+import re
 import subprocess
 import tempfile
 import unittest
@@ -57,6 +58,56 @@ class CheckRepoTest(unittest.TestCase):
         self.assertEqual(
             self.board("| CD-001 | x |\n| CD-002 | x |\n| CD-003 | x |\n", cards + "## CD-001 again\n"),
             ["docs/tasks.md: card CD-001 is repeated", "docs/tasks.md: missing card CD-003"],
+        )
+
+    def test_board_headings(self) -> None:
+        cards = "## CD-001\n"
+        canonical = "\n".join(
+            [
+                "## Zasady przejmowania",
+                "## W toku",
+                "## Przegląd",
+                "| CD-001 | x |",
+                "## Gotowe",
+                "## Gotowe do wzięcia",
+                "## Backlog",
+                "### Etap 6",
+                "## Wersja 2 (poza MVP)",
+                "## Dziennik",
+                "```md",
+                "## Not a heading",
+                "```",
+            ]
+        ) + "\n"
+        self.assertEqual(self.board(canonical, cards), [])
+
+        duplicate = canonical + "## Przegląd\n## Gotowe\n"
+        dup_errors = self.board(duplicate, cards)
+        self.assertIn("KANBAN.md: duplicate heading '## Przegląd' (2 times)", dup_errors)
+        self.assertIn("KANBAN.md: duplicate heading '## Gotowe' (2 times)", dup_errors)
+
+        unknown = canonical + "## Inne\n"
+        self.assertEqual(
+            self.board(unknown, cards),
+            ["KANBAN.md: unknown heading '## Inne'"],
+        )
+
+        wrong_order = "\n".join(
+            [
+                "## Zasady przejmowania",
+                "## W toku",
+                "## Gotowe",
+                "## Przegląd",
+                "| CD-001 | x |",
+                "## Gotowe do wzięcia",
+                "## Backlog",
+                "## Wersja 2 (poza MVP)",
+                "## Dziennik",
+            ]
+        ) + "\n"
+        self.assertEqual(
+            self.board(wrong_order, cards),
+            ["KANBAN.md: headings are not in canonical order"],
         )
 
     def test_crates(self) -> None:
@@ -123,6 +174,53 @@ class CheckRepoTest(unittest.TestCase):
                 )
         self.write("a.rs", '#[expect(dead_code, reason = "ignore")]\nfn ignore() {}\n')
         self.assertEqual(check_repo.check_skipped_tests(self.root), [])
+
+    def test_require_python_version(self) -> None:
+        with self.assertRaises(SystemExit) as ctx:
+            check_repo.require_python_version((3, 9, 6))
+        self.assertIn("Python 3.11+", str(ctx.exception))
+        self.assertIn("3.9.6", str(ctx.exception))
+        check_repo.require_python_version((3, 11, 0))
+        check_repo.require_python_version((3, 13, 0))
+
+    def test_macos_filter_table(self) -> None:
+        workflow = (Path(__file__).resolve().parent.parent / ".github/workflows/ci.yml").read_text()
+        match = re.search(r"grep -Eq '([^']+)'", workflow)
+        self.assertIsNotNone(match, "macOS filter regex not found in .github/workflows/ci.yml")
+        pattern = match.group(1)
+
+        cases = [
+            ("crates/crashdb/src/disk.rs", True),
+            ("crates/crashdb/src/disk/real.rs", True),
+            ("crates/crashdb/src/checksum.rs", True),
+            ("crates/crashdb/tests/store.rs", True),
+            ("crates/crashdb-cli/src/main.rs", True),
+            ("crates/crashdb-bench/src/engine.rs", True),
+            ("crates/crashdb-bench/src/cli.rs", True),
+            ("scripts/check.sh", True),
+            ("scripts/check-disk-gate.sh", True),
+            ("scripts/check_repo.py", True),
+            ("Cargo.toml", True),
+            ("crates/crashdb/Cargo.toml", True),
+            ("Cargo.lock", True),
+            ("rust-toolchain.toml", True),
+            (".github/workflows/ci.yml", True),
+            ("README.md", False),
+            ("KANBAN.md", False),
+            ("docs/PROJEKT.md", False),
+            ("crates/crashdb/src/tree.rs", False),
+            ("crates/crashdb/src/checksum_other.rs", False),
+            ("crates/crashdb/src/disk_other.rs", False),
+            ("scripts_other/foo.sh", False),
+        ]
+        for path, expected in cases:
+            with self.subTest(path=path):
+                result = subprocess.run(
+                    ["grep", "-Eq", pattern],
+                    input=f"{path}\n",
+                    text=True,
+                )
+                self.assertEqual(result.returncode == 0, expected)
 
 
 if __name__ == "__main__":

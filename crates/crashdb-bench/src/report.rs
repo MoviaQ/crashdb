@@ -145,7 +145,7 @@ fn losses(out: &mut String, config: &Config, results: &Results) -> Result<()> {
 fn breakdown(out: &mut String, results: &Results) -> Result<()> {
     writeln!(
         out,
-        "\n## Where crashdb spends its time\n\nOne extra run of `crashdb` with every disk call timed. `data.mark sync request` only hands the sync to a background thread. The row outside timed disk calls is what is left of the total: it is not engine time alone, it also holds the benchmark making keys and checking answers, the timer itself and the background sync of the mark.\n"
+        "\n## Where crashdb spends its time\n\nOne extra run of `crashdb` with every disk call timed. `data.mark sync request` only hands the sync to a background thread. The row outside timed disk calls is what is left of the total: it holds engine work, thread coordination, the timer itself and the background sync of the mark.\n"
     )?;
     for profile in &results.profiles {
         writeln!(
@@ -155,7 +155,7 @@ fn breakdown(out: &mut String, results: &Results) -> Result<()> {
         )?;
         for part in &profile.parts {
             let share = part.millis / profile.millis * 100.0;
-            if share >= 0.1 || part.name.ends_with("sync") || part.name.ends_with("read") {
+            if share >= 0.1 || part.name.contains("sync") || part.name.ends_with("read") {
                 writeln!(
                     out,
                     "| {} | {} | {:.1} | {share:.1}% |",
@@ -172,7 +172,7 @@ pub fn render(config: &Config, results: &Results, machine: &str) -> Result<Strin
     let mut out = String::new();
     writeln!(
         out,
-        "# Benchmark: crashdb, SQLite, LMDB\n\n## Setup\n\n{machine}\n\n- data: {} keys of 16 bytes with values of 100 bytes\n- commit runs: {} transactions of one overwrite of an existing key, split among the threads\n- point reads: {} keys in scattered order, one thread\n- repetitions: {}; every cell is `median (min–max)`\n- `crashdb` and `crashdb, history off`: every thread calls commit itself and commits waiting at the same time share one `fsync`\n- the other databases: threads queue their transactions first-in first-out to one writer, nothing groups commits\n- latency of a commit includes waiting for the writer or for the group\n- before startup every database is closed the normal way; crashdb and SQLite then move their journal into the data file, so startup has no crash to recover from\n- startup and reads run with a warm operating system cache\n",
+        "# Benchmark: crashdb, SQLite, LMDB\n\n## Setup\n\n{machine}\n\n- data: {} keys of 16 bytes with values of 100 bytes\n- commit runs: {} transactions of one overwrite of an existing key, split among the threads\n- point reads: {} keys in scattered order, one thread\n- repetitions: {}; every cell is `median (min–max)`\n- keys, values, and expected read answers are precomputed and checked outside the timed regions\n- each thread-count commit run starts from a freshly created, loaded, closed, and reopened database so rows do not share a growing state\n- `crashdb` and `crashdb, history off`: every thread calls commit itself and commits waiting at the same time share one `fsync`\n- the other databases: threads queue their transactions first-in first-out to one writer, nothing groups commits\n- latency of a commit includes waiting for the writer or for the group\n- before startup every database is closed the normal way; crashdb and SQLite then move their journal into the data file, so startup has no crash to recover from\n- startup and reads run with a warm operating system cache\n",
         config.keys, config.commits, config.reads, config.repetitions
     )?;
     for kind in Kind::ALL {

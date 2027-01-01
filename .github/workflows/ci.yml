@@ -45,7 +45,7 @@ jobs:
             exit 0
           fi
           changed=$(git diff --name-only "$BASE"...HEAD)
-          if printf '%s\n' "$changed" | grep -Eq '^(crates/crashdb/src/disk\.rs|crates/crashdb/src/disk/.*|crates/[^/]+/tests/.*|crates/crashdb-cli/src/.*|Cargo\.lock|rust-toolchain\.toml|scripts/check\.sh|\.github/workflows/ci\.yml)$|(^|/)Cargo\.toml$'; then
+          if printf '%s\n' "$changed" | grep -Eq '^(crates/crashdb/src/disk\.rs|crates/crashdb/src/disk/.*|crates/crashdb/src/checksum\.rs|crates/[^/]+/tests/.*|crates/crashdb-cli/src/.*|crates/crashdb-bench/src/.*|Cargo\.lock|rust-toolchain\.toml|scripts/.*|\.github/workflows/ci\.yml)$|(^|/)Cargo\.toml$'; then
             echo "macos=true" >> "$GITHUB_OUTPUT"
           else
             echo "macos=false" >> "$GITHUB_OUTPUT"

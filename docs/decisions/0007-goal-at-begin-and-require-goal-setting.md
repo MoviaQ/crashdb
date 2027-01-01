@@ -32,8 +32,10 @@ an agent could hide a real change that way.
 - The database has a **"require goal"** setting. On: a write without a goal is
   rejected with an explanation. Off: the goal may be omitted.
 - A read never requires a goal.
-- A transaction without a goal gets no history entry (decision 0006). Tests and
-  benchmarks work with the requirement off.
+- A transaction without a goal writes no `0000` history header, but still writes
+  per-key `0001+` markers for every changed key so an older goal is not
+  misattributed to the new change ([decision 0019](0019-history-entry-format.md)).
+  Tests and benchmarks work with the requirement off.
 - A human chooses the setting when configuring the database. It cannot be changed
   with a request.
 

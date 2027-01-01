@@ -233,10 +233,11 @@ impl<F: DiskFile> Store<F> {
         write_superblock(&mut file, &first, &events)?;
         let superblock = second_superblock(first);
         write_superblock(&mut file, &superblock, &events)?;
+        let generation = superblock.generation;
         Ok(Self {
             file,
             superblock,
-            tree: Tree::new(FIRST_PAGE_ID, cache_frames, events.clone()),
+            tree: Tree::new(FIRST_PAGE_ID, generation, cache_frames, events.clone()),
             superblock_is_durable: true,
             needs_reopen: false,
             events,
@@ -337,6 +338,15 @@ impl<F: DiskFile> Store<F> {
         log: LogPosition,
         settings: Settings,
     ) -> Result<(), StoreError> {
+        self.checkpoint_with_settings_dropping(log, settings, None)
+    }
+
+    pub(crate) fn checkpoint_with_settings_dropping(
+        &mut self,
+        log: LogPosition,
+        settings: Settings,
+        drop_range: Option<(&[u8], &[u8])>,
+    ) -> Result<(), StoreError> {
         if self.needs_reopen {
             return Err(StoreError::NeedsReopen);
         }
@@ -347,9 +357,9 @@ impl<F: DiskFile> Store<F> {
             .ok_or(StoreError::GenerationsExhausted)?;
         self.secure()?;
         let old_page_count = self.superblock.page_count;
-        let rebuilt = self
-            .tree
-            .rebuild_in_range(&mut self.file, generation, old_page_count)?;
+        let rebuilt =
+            self.tree
+                .rebuild_in_range(&mut self.file, generation, old_page_count, drop_range)?;
         let max_added = rebuilt.added.iter().copied().max();
         let page_count = max_added.map_or(old_page_count, |id| {
             old_page_count.max(id.saturating_add(1))
@@ -663,6 +673,44 @@ mod tests {
                 page,
                 superblock
             }) if page == generation + 1 && superblock == generation
+        ));
+    }
+
+    #[test]
+    fn read_after_check_rejects_a_page_newer_than_the_superblock() {
+        let disk = SimDisk::new(1);
+        let mut store = Store::create(&disk, Settings::default(), NO_LOG).unwrap();
+        store.insert(b"a", b"ORIGINAL").unwrap();
+        store.checkpoint(NO_LOG).unwrap();
+        drop(store);
+
+        let template_disk = SimDisk::new(2);
+        let mut template = Store::create(&template_disk, Settings::default(), NO_LOG).unwrap();
+        template.insert(b"a", b"WRONG").unwrap();
+        template.checkpoint(NO_LOG).unwrap();
+        let template_root = template.superblock().root_page_id;
+        let template_page =
+            read_page(&template_disk.open(DATA_FILE).unwrap(), template_root).unwrap();
+        drop(template);
+
+        let mut store =
+            Store::open_unwalked(&disk, DEFAULT_CACHE_FRAMES, Events::default()).unwrap();
+        store.check().unwrap();
+        let root = store.superblock().root_page_id;
+        let generation = store.superblock().generation;
+        let mut wrong = template_page;
+        wrong.page_id = root;
+        wrong.generation = generation + 1;
+        let mut file = disk.open(DATA_FILE).unwrap();
+        file.write_at(page_offset(root).unwrap(), &wrong.encode())
+            .unwrap();
+        assert!(matches!(
+            store.get(b"a"),
+            Err(StoreError::PageNewerThanSuperblock {
+                page_id,
+                page,
+                superblock
+            }) if page_id == root && page == generation + 1 && superblock == generation
         ));
     }
 }

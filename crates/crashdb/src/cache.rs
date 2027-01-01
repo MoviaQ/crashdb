@@ -15,24 +15,31 @@ pub(crate) enum CacheError<E> {
 struct Frame {
     page: Arc<Page>,
     dirty: bool,
-    last_used: u64,
+    prev: Option<usize>,
+    next: Option<usize>,
 }
 
 #[derive(Debug)]
 pub(crate) struct PageCache {
     frames: Vec<Option<Frame>>,
+    free: Vec<usize>,
     index: HashMap<u64, usize>,
-    tick: u64,
+    lru_head: Option<usize>,
+    lru_tail: Option<usize>,
     events: Events,
 }
 
 impl PageCache {
     pub(crate) fn new(capacity: NonZeroUsize, events: Events) -> Self {
-        let frames = (0..capacity.get()).map(|_| None).collect();
+        let cap = capacity.get();
+        let frames = (0..cap).map(|_| None).collect();
+        let free = (0..cap).rev().collect();
         Self {
             frames,
-            index: HashMap::new(),
-            tick: 0,
+            free,
+            index: HashMap::with_capacity(cap),
+            lru_head: None,
+            lru_tail: None,
             events,
         }
     }
@@ -48,11 +55,9 @@ impl PageCache {
 
     pub(crate) fn get(&mut self, page_id: u64) -> Option<Arc<Page>> {
         let slot = *self.index.get(&page_id)?;
-        let tick = self.tick.saturating_add(1);
-        let frame = self.frames.get_mut(slot)?.as_mut()?;
-        frame.last_used = tick;
-        self.tick = tick;
-        Some(Arc::clone(&frame.page))
+        let page = Arc::clone(&self.frames.get(slot)?.as_ref()?.page);
+        self.move_to_tail(slot);
+        Some(page)
     }
 
     pub(crate) fn put<E>(
@@ -62,18 +67,16 @@ impl PageCache {
         mut write: impl FnMut(&Page) -> Result<(), E>,
     ) -> Result<(), CacheError<E>> {
         let page_id = page.page_id;
-        let tick = self.tick.saturating_add(1);
         if let Some(slot) = self.index.get(&page_id).copied()
             && let Some(frame) = self.frames.get_mut(slot).and_then(Option::as_mut)
         {
             frame.page = Arc::new(page);
             frame.dirty = dirty;
-            frame.last_used = tick;
-            self.tick = tick;
+            self.move_to_tail(slot);
             return Ok(());
         }
 
-        let slot = match self.frames.iter().position(Option::is_none) {
+        let slot = match self.free.pop() {
             Some(slot) => slot,
             None => self.evict_one(&mut write)?,
         };
@@ -83,11 +86,12 @@ impl PageCache {
         *frame = Some(Frame {
             page: Arc::new(page),
             dirty,
-            last_used: tick,
+            prev: None,
+            next: None,
         });
         let _old = self.index.insert(page_id, slot);
         report(&self.events, "page_load", page_id);
-        self.tick = tick;
+        self.push_tail(slot);
         Ok(())
     }
 
@@ -107,49 +111,118 @@ impl PageCache {
     pub(crate) fn remove(&mut self, page_id: u64) -> Option<Arc<Page>> {
         let slot = self.index.remove(&page_id)?;
         report(&self.events, "page_evict", page_id);
-        self.frames.get_mut(slot)?.take().map(|frame| frame.page)
+        self.unlink(slot);
+        let page = self.frames.get_mut(slot)?.take().map(|frame| frame.page);
+        self.free.push(slot);
+        page
     }
 
     pub(crate) fn retain(&mut self, keep: impl Fn(u64) -> bool) {
-        let mut dropped: Vec<u64> = self.index.keys().copied().filter(|id| !keep(*id)).collect();
-        dropped.sort_unstable();
-        for page_id in dropped {
-            let _old = self.remove(page_id);
+        let mut current = self.lru_head;
+        while let Some(slot) = current {
+            let (page_id, next) = match self.frames.get(slot).and_then(Option::as_ref) {
+                Some(frame) => (frame.page.page_id, frame.next),
+                None => break,
+            };
+            if !keep(page_id) {
+                report(&self.events, "page_evict", page_id);
+                self.unlink(slot);
+                let _old_index = self.index.remove(&page_id);
+                if let Some(frame) = self.frames.get_mut(slot) {
+                    let _old = frame.take();
+                }
+                self.free.push(slot);
+            }
+            current = next;
         }
+    }
+
+    fn unlink(&mut self, slot: usize) {
+        let Some((prev, next)) = self
+            .frames
+            .get_mut(slot)
+            .and_then(Option::as_mut)
+            .map(|frame| (frame.prev.take(), frame.next.take()))
+        else {
+            return;
+        };
+        match prev {
+            Some(prev_slot) => {
+                if let Some(Some(prev_frame)) = self.frames.get_mut(prev_slot) {
+                    prev_frame.next = next;
+                }
+            }
+            None => self.lru_head = next,
+        }
+        match next {
+            Some(next_slot) => {
+                if let Some(Some(next_frame)) = self.frames.get_mut(next_slot) {
+                    next_frame.prev = prev;
+                }
+            }
+            None => self.lru_tail = prev,
+        }
+    }
+
+    fn push_tail(&mut self, slot: usize) {
+        let tail = self.lru_tail;
+        let Some(Some(frame)) = self.frames.get_mut(slot) else {
+            return;
+        };
+        frame.prev = tail;
+        frame.next = None;
+        match tail {
+            Some(tail_slot) => {
+                if let Some(Some(tail_frame)) = self.frames.get_mut(tail_slot) {
+                    tail_frame.next = Some(slot);
+                }
+            }
+            None => self.lru_head = Some(slot),
+        }
+        self.lru_tail = Some(slot);
+    }
+
+    fn move_to_tail(&mut self, slot: usize) {
+        if self.lru_tail == Some(slot) {
+            return;
+        }
+        self.unlink(slot);
+        self.push_tail(slot);
     }
 
     fn evict_one<E>(
         &mut self,
         write: &mut impl FnMut(&Page) -> Result<(), E>,
     ) -> Result<usize, CacheError<E>> {
-        let mut victim: Option<(usize, u64)> = None;
-        for (slot, frame) in self.frames.iter().enumerate() {
-            let Some(frame) = frame else {
-                continue;
+        let mut current = self.lru_head;
+        let victim = loop {
+            let Some(slot) = current else {
+                return Err(CacheError::AllInUse);
             };
-            if Arc::strong_count(&frame.page) != 1 {
-                continue;
+            let Some(frame) = self.frames.get(slot).and_then(Option::as_ref) else {
+                return Err(CacheError::AllInUse);
+            };
+            if Arc::strong_count(&frame.page) == 1 {
+                break slot;
             }
-            if victim.is_none_or(|(_, last_used)| frame.last_used < last_used) {
-                victim = Some((slot, frame.last_used));
-            }
-        }
-        let (slot, _last_used) = victim.ok_or(CacheError::AllInUse)?;
-        let evicted_id = match self.frames.get(slot) {
-            Some(Some(frame)) => {
+            current = frame.next;
+        };
+        let evicted_id = match self.frames.get(victim).and_then(Option::as_ref) {
+            Some(frame) => {
                 if frame.dirty {
                     write(&frame.page).map_err(CacheError::Write)?;
                 }
                 frame.page.page_id
             }
-            _ => return Err(CacheError::AllInUse),
+            None => return Err(CacheError::AllInUse),
         };
+        self.unlink(victim);
         let _old_index = self.index.remove(&evicted_id);
         report(&self.events, "page_evict", evicted_id);
-        if let Some(frame) = self.frames.get_mut(slot) {
+        if let Some(frame) = self.frames.get_mut(victim) {
             let _old = frame.take();
         }
-        Ok(slot)
+        Ok(victim)
     }
 }
 
@@ -202,16 +275,151 @@ mod tests {
         assert_eq!(writes, 0);
     }
 
+    fn assert_lru_invariants(cache: &PageCache, expected_lru_to_mru: &[u64]) {
+        assert_eq!(cache.len(), expected_lru_to_mru.len());
+        assert_eq!(
+            cache.free.len().saturating_add(cache.len()),
+            cache.frames.len()
+        );
+        for &slot in &cache.free {
+            assert!(cache.frames[slot].is_none());
+        }
+        let mut forward = Vec::new();
+        let mut current = cache.lru_head;
+        let mut prev_seen = None;
+        while let Some(slot) = current {
+            let frame = cache.frames[slot].as_ref().unwrap();
+            assert_eq!(frame.prev, prev_seen);
+            forward.push(frame.page.page_id);
+            prev_seen = Some(slot);
+            current = frame.next;
+        }
+        assert_eq!(prev_seen, cache.lru_tail);
+        assert_eq!(forward, expected_lru_to_mru);
+
+        let mut backward = Vec::new();
+        let mut current = cache.lru_tail;
+        let mut next_seen = None;
+        while let Some(slot) = current {
+            let frame = cache.frames[slot].as_ref().unwrap();
+            assert_eq!(frame.next, next_seen);
+            backward.push(frame.page.page_id);
+            next_seen = Some(slot);
+            current = frame.prev;
+        }
+        assert_eq!(next_seen, cache.lru_head);
+        backward.reverse();
+        assert_eq!(backward, expected_lru_to_mru);
+    }
+
     #[test]
-    fn eviction_tie_uses_frame_order() {
+    fn evicts_in_insertion_order_without_tick_ties() {
         let mut cache = cache(2);
-        cache.tick = u64::MAX.saturating_sub(1);
+        let mut write = |_: &Page| Ok::<(), ()>(());
+        cache.put(page(1), false, &mut write).unwrap();
+        assert_lru_invariants(&cache, &[1]);
+        cache.put(page(2), false, &mut write).unwrap();
+        assert_lru_invariants(&cache, &[1, 2]);
+        cache.put(page(3), false, &mut write).unwrap();
+        assert_lru_invariants(&cache, &[2, 3]);
+    }
+
+    #[test]
+    fn pinned_head_is_skipped_without_corrupting_lru_order() {
+        let mut cache = cache(3);
         let mut write = |_: &Page| Ok::<(), ()>(());
         cache.put(page(1), false, &mut write).unwrap();
         cache.put(page(2), false, &mut write).unwrap();
         cache.put(page(3), false, &mut write).unwrap();
-        assert!(!cache.contains(1), "the first frame is evicted on a tie");
-        assert!(cache.contains(2) && cache.contains(3));
+        let held_head = cache.get(1).unwrap();
+        drop(cache.get(2).unwrap());
+        drop(cache.get(3).unwrap());
+        assert_lru_invariants(&cache, &[1, 2, 3]);
+
+        cache.put(page(4), false, &mut write).unwrap();
+        assert_lru_invariants(&cache, &[1, 3, 4]);
+
+        let held_middle = cache.get(3).unwrap();
+        drop(cache.get(4).unwrap());
+        drop(held_head);
+        let held_head = cache.get(1).unwrap();
+        drop(cache.get(3).unwrap());
+        drop(cache.get(4).unwrap());
+        assert_lru_invariants(&cache, &[1, 3, 4]);
+
+        cache.put(page(5), false, &mut write).unwrap();
+        assert_lru_invariants(&cache, &[1, 3, 5]);
+
+        drop(held_head);
+        drop(held_middle);
+        cache.put(page(6), false, &mut write).unwrap();
+        assert_lru_invariants(&cache, &[3, 5, 6]);
+    }
+
+    #[test]
+    fn dirty_pinned_head_is_not_written_until_unpinned() {
+        let mut cache = cache(2);
+        let mut written = Vec::new();
+        cache
+            .put(page(1), true, |_: &Page| Ok::<(), ()>(()))
+            .unwrap();
+        cache
+            .put(page(2), false, |_: &Page| Ok::<(), ()>(()))
+            .unwrap();
+        let held = cache.get(1).unwrap();
+        drop(cache.get(2).unwrap());
+        assert_lru_invariants(&cache, &[1, 2]);
+
+        cache
+            .put(page(3), false, |p: &Page| {
+                written.push(p.page_id);
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+        assert_eq!(written, Vec::<u64>::new());
+        assert_lru_invariants(&cache, &[1, 3]);
+
+        drop(held);
+        let err = cache.put(page(4), false, |_: &Page| Err("disk full"));
+        assert_eq!(err, Err(CacheError::Write("disk full")));
+        assert_lru_invariants(&cache, &[1, 3]);
+
+        cache
+            .put(page(4), false, |p: &Page| {
+                written.push(p.page_id);
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+        assert_eq!(written, [1]);
+        assert_lru_invariants(&cache, &[3, 4]);
+    }
+
+    #[test]
+    fn replace_remove_and_retain_preserve_lru_and_free_slots() {
+        let mut cache = cache(3);
+        let mut write = |_: &Page| Ok::<(), ()>(());
+        cache.put(page(1), false, &mut write).unwrap();
+        cache.put(page(2), false, &mut write).unwrap();
+        cache.put(page(3), false, &mut write).unwrap();
+        cache.put(page(1), true, &mut write).unwrap();
+        assert_lru_invariants(&cache, &[2, 3, 1]);
+
+        assert_eq!(cache.remove(2).map(|p| p.page_id), Some(2));
+        assert_lru_invariants(&cache, &[3, 1]);
+        cache.put(page(4), false, &mut write).unwrap();
+        assert_lru_invariants(&cache, &[3, 1, 4]);
+
+        cache.retain(|id| id == 1);
+        assert_lru_invariants(&cache, &[1]);
+        cache.put(page(5), false, &mut write).unwrap();
+        cache.put(page(6), false, &mut write).unwrap();
+        assert_lru_invariants(&cache, &[1, 5, 6]);
+        assert_eq!(cache.remove(6).map(|p| p.page_id), Some(6));
+        assert_lru_invariants(&cache, &[1, 5]);
+        assert_eq!(cache.remove(1).map(|p| p.page_id), Some(1));
+        assert_lru_invariants(&cache, &[5]);
+        assert_eq!(cache.remove(5).map(|p| p.page_id), Some(5));
+        assert_lru_invariants(&cache, &[]);
     }
 
     #[test]

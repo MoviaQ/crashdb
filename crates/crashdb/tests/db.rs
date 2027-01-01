@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::ErrorKind;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crashdb::db::{Condition, Database, DbError, Limit, Options, Transaction};
 use crashdb::disk::{Disk, DiskFile};
@@ -33,11 +35,13 @@ fn put(key: &str, value: &str) -> Transaction {
     tx
 }
 
-fn contents(db: &mut Database<SimFile>) -> TestResult<Model> {
+const MAX_SCAN_ENTRIES: usize = 200_000;
+
+fn contents_limited<F: DiskFile>(db: &mut Database<F>, limit: usize) -> TestResult<Model> {
     db.check()?;
     let mut all = Model::new();
     let mut last: Option<Vec<u8>> = None;
-    for entry in db.scan(..)?.take(10_000) {
+    for entry in db.scan(..)? {
         let (key, value) = entry?;
         if let Some(previous) = &last
             && previous >= &key
@@ -45,11 +49,31 @@ fn contents(db: &mut Database<SimFile>) -> TestResult<Model> {
             return Err(format!("scan order violation: {previous:?} followed by {key:?}").into());
         }
         last = Some(key.clone());
+        if all.len() >= limit {
+            return Err(format!("scan exceeded limit of {limit} entries").into());
+        }
         if !is_reserved_key(&key) {
             all.extend([(key, value)]);
         }
     }
     Ok(all)
+}
+
+fn contents<F: DiskFile>(db: &mut Database<F>) -> TestResult<Model> {
+    contents_limited(db, MAX_SCAN_ENTRIES)
+}
+
+#[test]
+fn contents_limited_rejects_exceeding_cap() {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    let mut tx = Transaction::new("three");
+    tx.put("a", "1");
+    tx.put("b", "2");
+    tx.put("c", "3");
+    let _tx = db.commit(&tx).unwrap();
+    let err = contents_limited(&mut db, 2).unwrap_err();
+    assert!(err.to_string().contains("exceeded limit of 2"));
 }
 
 fn value(db: &mut Database<SimFile>, key: &str) -> TestResult<Option<Vec<u8>>> {
@@ -787,14 +811,132 @@ fn a_journal_with_more_changes_than_a_transaction_may_have_is_refused() {
     ));
 }
 
+struct TrackingDisk<D> {
+    inner: D,
+    wal_written: Arc<AtomicBool>,
+}
+
+struct TrackingFile<F> {
+    inner: F,
+    is_wal: bool,
+    wal_written: Arc<AtomicBool>,
+}
+
+impl<D: Disk> TrackingDisk<D> {
+    fn new(inner: D) -> Self {
+        Self {
+            inner,
+            wal_written: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn reset_wal_written(&self) {
+        self.wal_written.store(false, Ordering::SeqCst);
+    }
+
+    fn wal_written(&self) -> bool {
+        self.wal_written.load(Ordering::SeqCst)
+    }
+}
+
+impl<D: Disk> Disk for TrackingDisk<D> {
+    type File = TrackingFile<D::File>;
+
+    fn create(&self, name: &str) -> std::io::Result<Self::File> {
+        self.inner.create(name).map(|inner| TrackingFile {
+            inner,
+            is_wal: name == WAL_FILE,
+            wal_written: Arc::clone(&self.wal_written),
+        })
+    }
+
+    fn open(&self, name: &str) -> std::io::Result<Self::File> {
+        self.inner.open(name).map(|inner| TrackingFile {
+            inner,
+            is_wal: name == WAL_FILE,
+            wal_written: Arc::clone(&self.wal_written),
+        })
+    }
+}
+
+impl<F: DiskFile> DiskFile for TrackingFile<F> {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> std::io::Result<()> {
+        if self.is_wal && !buf.is_empty() {
+            self.wal_written.store(true, Ordering::SeqCst);
+        }
+        self.inner.write_at(offset, buf)
+    }
+
+    fn sync(&mut self) -> std::io::Result<()> {
+        self.inner.sync()
+    }
+
+    fn sync_soon(&mut self) -> std::io::Result<()> {
+        self.inner.sync_soon()
+    }
+
+    fn check_sync(&self) -> std::io::Result<()> {
+        self.inner.check_sync()
+    }
+
+    fn set_len(&mut self, len: u64) -> std::io::Result<()> {
+        self.inner.set_len(len)
+    }
+
+    fn len(&self) -> std::io::Result<u64> {
+        self.inner.len()
+    }
+
+    fn try_lock(&mut self) -> std::io::Result<bool> {
+        self.inner.try_lock()
+    }
+}
+
 #[derive(Default)]
 struct Client {
+    created: bool,
     confirmed: Model,
     in_flight: Option<Model>,
 }
 
+fn record_commit_outcome(
+    client: &mut Client,
+    next: Model,
+    outcome: &Result<u64, DbError>,
+    wal_written: bool,
+) {
+    match outcome {
+        Ok(_) => {
+            client.confirmed = next;
+            client.in_flight = None;
+        }
+        Err(DbError::CommitUnknown(_)) if wal_written => {
+            client.in_flight = Some(next);
+        }
+        Err(_) => {
+            client.in_flight = None;
+        }
+    }
+}
+
+fn is_incomplete_creation_error(err: &DbError) -> bool {
+    match err {
+        DbError::Store(StoreError::Superblock(_) | StoreError::Unfinished) => true,
+        DbError::Store(StoreError::Io(io_err)) | DbError::Io(io_err) => {
+            io_err.kind() == ErrorKind::NotFound
+        }
+        _ => false,
+    }
+}
+
 fn scenario(disk: &SimDisk, client: &mut Client) -> Result<(), DbError> {
-    let mut db = Database::create_with(disk, Settings::default(), SMALL)?;
+    let tracked = TrackingDisk::new(disk.clone());
+    let mut db = Database::create_with(&tracked, Settings::default(), SMALL)?;
+    client.created = true;
     for round in 0..8_u32 {
         let mut tx = Transaction::new(format!("round {round}"));
         let mut next = client.confirmed.clone();
@@ -809,13 +951,13 @@ fn scenario(disk: &SimDisk, client: &mut Client) -> Result<(), DbError> {
                 next.extend([(key, value)]);
             }
         }
-        client.in_flight = Some(next.clone());
-        let _tx = db.commit(&tx)?;
-        client.confirmed = next;
-        client.in_flight = None;
+        tracked.reset_wal_written();
+        let outcome = db.commit(&tx);
+        record_commit_outcome(client, next, &outcome, tracked.wal_written());
+        let _tx = outcome?;
         if round == 4 {
             drop(db);
-            db = Database::open_with(disk, SMALL)?;
+            db = Database::open_with(&tracked, SMALL)?;
         }
     }
     Ok(())
@@ -824,23 +966,65 @@ fn scenario(disk: &SimDisk, client: &mut Client) -> Result<(), DbError> {
 fn verify(disk: &SimDisk, client: &Client, context: &str) -> TestResult {
     let mut db = match Database::open_with(disk, SMALL) {
         Ok(db) => db,
-        Err(err) if client.confirmed.is_empty() => {
-            drop(err);
+        Err(err) if !client.created && is_incomplete_creation_error(&err) => {
             create(disk).or_else(|_| Database::open(disk))?
         }
         Err(err) => return Err(format!("{context}: {err}").into()),
     };
     let found = contents(&mut db)?;
-    assert!(
-        found == client.confirmed || Some(&found) == client.in_flight.as_ref(),
-        "{context}: {found:?}"
-    );
+    let allowed = found == client.confirmed
+        || (client.in_flight.is_some() && Some(&found) == client.in_flight.as_ref());
+    if !allowed {
+        return Err(format!(
+            "{context}: state {found:?} matches neither confirmed {:?} nor allowed in_flight {:?}",
+            client.confirmed, client.in_flight
+        )
+        .into());
+    }
     let _tx = db.commit(&put("after", "1"))?;
     let mut db = Database::open(&restarted(disk)?)?;
     let mut expected = found;
     expected.extend([(b"after".to_vec(), b"1".to_vec())]);
     assert_eq!(contents(&mut db)?, expected, "{context}");
     Ok(())
+}
+
+#[test]
+fn commit_outcome_and_verify_reject_disallowed_in_flight_states() {
+    let mut client = Client::default();
+    let next = Model::from([(b"k".to_vec(), b"v".to_vec())]);
+    record_commit_outcome(&mut client, next.clone(), &Err(DbError::ReadOnly), true);
+    assert!(client.in_flight.is_none());
+    record_commit_outcome(
+        &mut client,
+        next.clone(),
+        &Err(DbError::CommitUnknown(std::io::Error::other("before wal"))),
+        false,
+    );
+    assert!(client.in_flight.is_none());
+    record_commit_outcome(
+        &mut client,
+        next.clone(),
+        &Err(DbError::CommitUnknown(std::io::Error::other("after wal"))),
+        true,
+    );
+    assert_eq!(client.in_flight, Some(next));
+
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    let _tx = db.commit(&put("extra", "1")).unwrap();
+    drop(db);
+    let strict_client = Client {
+        created: true,
+        confirmed: Model::new(),
+        in_flight: None,
+    };
+    assert!(verify(&disk, &strict_client, "disallowed in_flight").is_err());
+    assert!(!is_incomplete_creation_error(&DbError::MissingJournal));
+    assert!(!is_incomplete_creation_error(&DbError::ConfirmedDataLost {
+        recovered: 0,
+        confirmed: 1
+    }));
 }
 
 fn operations_of_the_scenario() -> TestResult<u64> {
@@ -876,7 +1060,10 @@ fn a_crash_during_recovery_keeps_transactions_whole() {
     let prepare = |seed| {
         let disk = SimDisk::new(seed);
         let mut db = create(&disk).unwrap();
-        let mut client = Client::default();
+        let mut client = Client {
+            created: true,
+            ..Client::default()
+        };
         for i in 0..5 {
             let key = format!("key/{i}");
             let _tx = db.commit(&put(&key, "v")).unwrap();

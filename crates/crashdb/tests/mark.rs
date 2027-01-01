@@ -1,13 +1,17 @@
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::ErrorKind;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crashdb::checksum::crc32c;
 use crashdb::db::{Database, DbError, Options, Transaction};
 use crashdb::disk::{Disk, DiskFile};
 use crashdb::format::{Settings, Superblock};
+use crashdb::history::{self, HistoryEntry};
 use crashdb::mark::{MARK_FILE, MarkProblem, SLOT_OFFSETS};
 use crashdb::sim::{Fault, SimDisk, SimFile};
-use crashdb::store::DATA_FILE;
+use crashdb::store::{DATA_FILE, StoreError};
 use crashdb::wal::{RecordBody, WAL_FILE, decode_record};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -59,6 +63,89 @@ fn marked(disk: &SimDisk) -> TestResult<u64> {
         }
     }
     highest.ok_or_else(|| "no valid slot".into())
+}
+
+struct CountingDisk {
+    inner: SimDisk,
+    mark_syncs: Arc<AtomicUsize>,
+    mark_writes: Arc<AtomicUsize>,
+}
+
+struct CountingFile {
+    inner: SimFile,
+    mark_syncs: Option<Arc<AtomicUsize>>,
+    mark_writes: Option<Arc<AtomicUsize>>,
+}
+
+impl CountingDisk {
+    fn new(inner: SimDisk) -> Self {
+        Self {
+            inner,
+            mark_syncs: Arc::new(AtomicUsize::new(0)),
+            mark_writes: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn file(&self, name: &str, inner: SimFile) -> CountingFile {
+        let is_mark = name == MARK_FILE;
+        CountingFile {
+            inner,
+            mark_syncs: is_mark.then(|| Arc::clone(&self.mark_syncs)),
+            mark_writes: is_mark.then(|| Arc::clone(&self.mark_writes)),
+        }
+    }
+}
+
+impl Disk for CountingDisk {
+    type File = CountingFile;
+
+    fn create(&self, name: &str) -> std::io::Result<CountingFile> {
+        Ok(self.file(name, self.inner.create(name)?))
+    }
+
+    fn open(&self, name: &str) -> std::io::Result<CountingFile> {
+        Ok(self.file(name, self.inner.open(name)?))
+    }
+}
+
+impl DiskFile for CountingFile {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> std::io::Result<()> {
+        if let Some(writes) = &self.mark_writes {
+            let _previous = writes.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.write_at(offset, buf)
+    }
+
+    fn sync(&mut self) -> std::io::Result<()> {
+        if let Some(syncs) = &self.mark_syncs {
+            let _previous = syncs.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.sync()
+    }
+
+    fn sync_soon(&mut self) -> std::io::Result<()> {
+        self.inner.sync_soon()
+    }
+
+    fn check_sync(&self) -> std::io::Result<()> {
+        self.inner.check_sync()
+    }
+
+    fn set_len(&mut self, len: u64) -> std::io::Result<()> {
+        self.inner.set_len(len)
+    }
+
+    fn len(&self) -> std::io::Result<u64> {
+        self.inner.len()
+    }
+
+    fn try_lock(&mut self) -> std::io::Result<bool> {
+        self.inner.try_lock()
+    }
 }
 
 fn rest_of(bytes: &[u8], offset: usize) -> TestResult<&[u8]> {
@@ -264,44 +351,234 @@ fn opening_marks_a_recovered_transaction_as_confirmed() {
     assert_eq!(marked(&disk).unwrap(), 1);
 }
 
+fn is_incomplete_creation_error(err: &DbError) -> bool {
+    match err {
+        DbError::Store(StoreError::Superblock(_) | StoreError::Unfinished) => true,
+        DbError::Store(StoreError::Io(io_err)) | DbError::Io(io_err) => {
+            io_err.kind() == ErrorKind::NotFound
+        }
+        _ => false,
+    }
+}
+
+fn validate_plain_crash_history(
+    history_entries: BTreeMap<Vec<u8>, Vec<u8>>,
+    count: u64,
+    context: &str,
+) -> Result<(), String> {
+    let mut grouped: BTreeMap<u64, BTreeMap<u32, Vec<u8>>> = BTreeMap::new();
+    for (key, value) in history_entries {
+        let rest = key
+            .strip_prefix(history::HISTORY_PREFIX)
+            .ok_or_else(|| format!("{context}: unexpected reserved key {key:?}"))?;
+        let slash = rest
+            .iter()
+            .position(|byte| *byte == b'/')
+            .ok_or_else(|| format!("{context}: history key missing slash: {key:?}"))?;
+        let tx_part = rest.get(..slash).ok_or("missing tx id")?;
+        let idx_part = rest.get(slash.saturating_add(1)..).ok_or("missing index")?;
+        if tx_part.len() != 20 || idx_part.len() != 4 {
+            return Err(format!("{context}: malformed history key {key:?}"));
+        }
+        let tx_id = std::str::from_utf8(tx_part)
+            .map_err(|err| format!("{context}: bad tx utf8: {err}"))?
+            .parse::<u64>()
+            .map_err(|err| format!("{context}: bad tx id: {err}"))?;
+        let index = std::str::from_utf8(idx_part)
+            .map_err(|err| format!("{context}: bad index utf8: {err}"))?
+            .parse::<u32>()
+            .map_err(|err| format!("{context}: bad index: {err}"))?;
+        if grouped
+            .entry(tx_id)
+            .or_default()
+            .insert(index, value)
+            .is_some()
+        {
+            return Err(format!("{context}: duplicate history key {key:?}"));
+        }
+    }
+    if grouped.len() != usize::try_from(count).unwrap_or(usize::MAX) {
+        return Err(format!(
+            "{context}: expected {count} history transactions, found {}",
+            grouped.len()
+        ));
+    }
+    for tx_id in 1..=count {
+        let entries = grouped
+            .get(&tx_id)
+            .ok_or_else(|| format!("{context}: missing history for tx {tx_id}"))?;
+        let header_bytes = entries
+            .get(&0)
+            .ok_or_else(|| format!("{context}: missing header for tx {tx_id}"))?;
+        let header = HistoryEntry::decode_value(tx_id, header_bytes)
+            .map_err(|err| format!("{context}: bad history header: {err}"))?;
+        if header.goal != "test" {
+            return Err(format!(
+                "{context}: unexpected goal {:?} for tx {tx_id}",
+                header.goal
+            ));
+        }
+        let expected_key = format!("key/{}", tx_id.saturating_sub(1)).into_bytes();
+        if entries.len() != 2 || entries.get(&1) != Some(&expected_key) {
+            return Err(format!(
+                "{context}: unexpected history entries for tx {tx_id}: {entries:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_plain_crash_open(
+    reopened: Result<Database<SimFile>, DbError>,
+    created: bool,
+    confirmed: u64,
+    total_commits: u64,
+    context: &str,
+) -> Result<(), String> {
+    match reopened {
+        Ok(mut db) => {
+            db.check()
+                .map_err(|err| format!("{context}: check failed: {err}"))?;
+            let mut user = BTreeMap::new();
+            let mut history_entries = BTreeMap::new();
+            let mut last: Option<Vec<u8>> = None;
+            let scan = db
+                .scan(..)
+                .map_err(|err| format!("{context}: scan failed: {err}"))?;
+            for entry in scan {
+                let (key, value) =
+                    entry.map_err(|err| format!("{context}: scan item failed: {err}"))?;
+                if let Some(prev) = &last
+                    && prev >= &key
+                {
+                    return Err(format!(
+                        "{context}: scan order violation: {prev:?} then {key:?}"
+                    ));
+                }
+                last = Some(key.clone());
+                if history::is_reserved_key(&key) {
+                    let _old = history_entries.insert(key, value);
+                } else {
+                    let _old = user.insert(key, value);
+                }
+            }
+            let count = db.last_tx();
+            let allowed = if created {
+                count == confirmed
+                    || (confirmed < total_commits && count == confirmed.saturating_add(1))
+            } else {
+                count == 0
+            };
+            if !allowed {
+                return Err(format!(
+                    "{context}: unexpected tx count {count} (created={created}, confirmed={confirmed})"
+                ));
+            }
+            let expected_user: BTreeMap<Vec<u8>, Vec<u8>> = (0..count)
+                .map(|i| (format!("key/{i}").into_bytes(), b"value".to_vec()))
+                .collect();
+            if user != expected_user {
+                return Err(format!(
+                    "{context}: user state {user:?} does not match expected {expected_user:?}"
+                ));
+            }
+            validate_plain_crash_history(history_entries, count, context)
+        }
+        Err(err) => {
+            if !created && is_incomplete_creation_error(&err) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{context}: unexpected open error (created={created}, confirmed={confirmed}): {err}"
+                ))
+            }
+        }
+    }
+}
+
 #[test]
 fn a_plain_crash_never_refuses_the_start() {
-    let run = |disk: &SimDisk, confirmed: &mut u64| -> Result<(), DbError> {
+    const TOTAL_COMMITS: u64 = 12;
+    let run = |disk: &SimDisk, created: &mut bool, confirmed: &mut u64| -> Result<(), DbError> {
         let options = Options {
             cache_frames: 8,
             checkpoint_bytes: 300,
             events: None,
         };
         let mut db = Database::create_with(disk, Settings::default(), options)?;
-        for i in 0..12_u64 {
+        *created = true;
+        for i in 0..TOTAL_COMMITS {
             let _tx = db.commit(&put(&format!("key/{i}")))?;
             *confirmed = i.saturating_add(1);
         }
         Ok(())
     };
     let disk = SimDisk::new(0);
-    run(&disk, &mut 0).unwrap();
+    run(&disk, &mut false, &mut 0).unwrap();
     for operation in 1..=disk.operations().unwrap() {
         for seed in 0..20 {
             let disk = SimDisk::new(seed);
             disk.inject(operation, Fault::Crash).unwrap();
+            let mut created = false;
             let mut confirmed = 0;
-            let _error = run(&disk, &mut confirmed).unwrap_err();
+            let _error = run(&disk, &mut created, &mut confirmed).unwrap_err();
             let disk = disk.restart().unwrap();
-            match Database::open(&disk) {
-                Ok(mut db) => {
-                    let found = db.scan(..).unwrap().count();
-                    assert!(u64::try_from(found).unwrap() >= confirmed);
-                }
-                Err(err) => {
-                    assert!(
-                        confirmed == 0 && !matches!(err, DbError::ConfirmedDataLost { .. }),
-                        "operation {operation}, seed {seed}: {err}"
-                    );
-                }
-            }
+            let context = format!("operation {operation}, seed {seed}");
+            check_plain_crash_open(
+                Database::open(&disk),
+                created,
+                confirmed,
+                TOTAL_COMMITS,
+                &context,
+            )
+            .unwrap();
         }
     }
+}
+
+#[test]
+fn plain_crash_checker_rejects_unexpected_errors_and_wrong_states() {
+    assert!(
+        check_plain_crash_open(Err(DbError::MissingJournal), true, 0, 12, "after create").is_err()
+    );
+    assert!(
+        check_plain_crash_open(
+            Err(DbError::ConfirmedDataLost {
+                recovered: 0,
+                confirmed: 1
+            }),
+            false,
+            0,
+            12,
+            "lost during create"
+        )
+        .is_err()
+    );
+    assert!(
+        check_plain_crash_open(
+            Err(DbError::Io(std::io::Error::from(
+                ErrorKind::PermissionDenied
+            ))),
+            false,
+            0,
+            12,
+            "perm denied"
+        )
+        .is_err()
+    );
+
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    let _tx = db.commit(&put("key/0")).unwrap();
+    let _tx = db.commit(&put("key/1")).unwrap();
+    drop(db);
+    assert!(check_plain_crash_open(Database::open(&disk), true, 0, 12, "two ahead").is_err());
+
+    let disk = SimDisk::new(2);
+    let mut db = create(&disk).unwrap();
+    let _tx = db.commit(&put("wrong")).unwrap();
+    drop(db);
+    assert!(check_plain_crash_open(Database::open(&disk), true, 1, 12, "wrong key").is_err());
 }
 
 #[test]
@@ -373,6 +650,113 @@ fn a_failed_background_sync_of_the_mark_stops_further_writes() {
 }
 
 #[test]
+fn a_failed_background_sync_stops_a_checkpoint_before_it_writes() -> TestResult {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk)?;
+    let before = disk.operations()?;
+    let _tx = db.commit(&put("a"))?;
+    let per_commit = disk.operations()?.saturating_sub(before);
+    disk.inject(
+        disk.operations()?.saturating_add(per_commit),
+        Fault::Error(ErrorKind::Other),
+    )?;
+    let _tx = db.commit(&put("b"))?;
+    let generation = db.superblock().generation;
+    let before_checkpoint = disk.operations()?;
+    assert!(matches!(db.checkpoint(), Err(DbError::ReadOnly)));
+    assert_eq!(db.superblock().generation, generation);
+    assert_eq!(disk.operations()?, before_checkpoint);
+    assert!(matches!(db.commit(&put("c")), Err(DbError::ReadOnly)));
+    Ok(())
+}
+
+#[test]
+fn opening_a_damaged_mark_repairs_both_slots_with_one_sync() -> TestResult {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk)?;
+    let _tx = db.commit(&put("a"))?;
+    db.checkpoint()?;
+    drop(db);
+    overwrite(&disk, MARK_FILE, &[])?;
+
+    let counted = CountingDisk::new(disk.clone());
+    let db = Database::open(&counted)?;
+    assert_eq!(db.mark_problem(), Some(MarkProblem::Damaged));
+    assert_eq!(counted.mark_syncs.load(Ordering::SeqCst), 1);
+    assert_eq!(counted.mark_writes.load(Ordering::SeqCst), 2);
+    drop(db);
+
+    let reopened = Database::open(&disk)?;
+    assert_eq!(reopened.mark_problem(), None);
+    Ok(())
+}
+
+#[test]
+fn opening_a_mark_with_one_damaged_slot_rewrites_only_that_slot() -> TestResult {
+    for damaged in SLOT_OFFSETS {
+        let disk = SimDisk::new(1);
+        let mut db = create(&disk)?;
+        let _tx = db.commit(&put("a"))?;
+        db.checkpoint()?;
+        drop(db);
+        let mut file = disk.open(MARK_FILE)?;
+        file.write_at(damaged, &[0; 20])?;
+        file.sync()?;
+        drop(file);
+
+        let counted = CountingDisk::new(disk.clone());
+        let db = Database::open(&counted)?;
+        assert_eq!(db.mark_problem(), Some(MarkProblem::Damaged));
+        assert_eq!(counted.mark_syncs.load(Ordering::SeqCst), 1);
+        assert_eq!(counted.mark_writes.load(Ordering::SeqCst), 1);
+        assert_eq!(marked(&disk)?, 1);
+        drop(db);
+
+        let reopened = Database::open(&disk)?;
+        assert_eq!(reopened.mark_problem(), None);
+    }
+    Ok(())
+}
+
+fn check_recreated_mark_open(
+    reopened: Result<Database<SimFile>, DbError>,
+    context: &str,
+) -> Result<(), String> {
+    let mut db = reopened.map_err(|err| format!("{context}: open failed: {err}"))?;
+    db.check()
+        .map_err(|err| format!("{context}: check failed: {err}"))?;
+    let expected = match db.last_tx() {
+        0 => BTreeMap::new(),
+        1 => BTreeMap::from([(b"a".to_vec(), b"value".to_vec())]),
+        other => {
+            return Err(format!("{context}: unexpected last_tx {other}"));
+        }
+    };
+    let expected_a = expected.get(b"a".as_slice()).cloned();
+    if db
+        .get(b"a")
+        .map_err(|err| format!("{context}: get failed: {err}"))?
+        != expected_a
+    {
+        return Err(format!("{context}: key 'a' does not match expected state"));
+    }
+    let mut user = BTreeMap::new();
+    let scan = db
+        .scan(..)
+        .map_err(|err| format!("{context}: scan failed: {err}"))?;
+    for entry in scan {
+        let (key, value) = entry.map_err(|err| format!("{context}: scan item failed: {err}"))?;
+        if !history::is_reserved_key(&key) {
+            let _old = user.insert(key, value);
+        }
+    }
+    if user != expected {
+        return Err(format!("{context}: user state {user:?} != {expected:?}"));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_crash_while_recreating_a_missing_mark_never_refuses_the_start() {
     let source = SimDisk::new(1);
     let mut db = create(&source).unwrap();
@@ -403,13 +787,27 @@ fn a_crash_while_recreating_a_missing_mark_never_refuses_the_start() {
             )
             .unwrap();
             let _error = Database::open(&disk).unwrap_err();
-            let reopened = Database::open(&disk.restart().unwrap());
-            assert!(
-                !matches!(reopened, Err(DbError::ConfirmedDataLost { .. })),
-                "step {step}, seed {seed}"
-            );
+            let context = format!("step {step}, seed {seed}");
+            check_recreated_mark_open(Database::open(&disk.restart().unwrap()), &context).unwrap();
         }
     }
+}
+
+#[test]
+fn recreated_mark_checker_rejects_errors_and_wrong_state() {
+    assert!(check_recreated_mark_open(Err(DbError::MissingJournal), "missing journal").is_err());
+    assert!(check_recreated_mark_open(Err(DbError::ReadOnly), "read only").is_err());
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    let _tx = db.commit(&put("wrong")).unwrap();
+    drop(db);
+    assert!(check_recreated_mark_open(Database::open(&disk), "wrong key").is_err());
+    let disk = SimDisk::new(2);
+    let mut db = create(&disk).unwrap();
+    let _tx = db.commit(&put("a")).unwrap();
+    let _tx = db.commit(&put("b")).unwrap();
+    drop(db);
+    assert!(check_recreated_mark_open(Database::open(&disk), "tx 2").is_err());
 }
 
 #[test]

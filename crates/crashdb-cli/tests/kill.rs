@@ -161,9 +161,33 @@ enum Outcome {
     Completed(Output),
 }
 
+fn classify_kill_output(output: Output, write_started: bool) -> Result<Outcome, String> {
+    if output.status.success() {
+        return Ok(Outcome::Completed(output));
+    }
+    #[cfg(unix)]
+    let killed_by_sigkill = {
+        use std::os::unix::process::ExitStatusExt;
+        output.status.signal() == Some(9)
+    };
+    #[cfg(not(unix))]
+    let killed_by_sigkill = output.status.code().is_none();
+    if killed_by_sigkill {
+        Ok(Outcome::Killed { write_started })
+    } else {
+        Err(format!(
+            "unexpected child exit status {}, stdout: {}, stderr: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+}
+
 #[expect(
     clippy::unwrap_used,
-    reason = "test helper: child process and pipes must work"
+    clippy::panic,
+    reason = "test helper: child process, pipes and exit status must match expected semantics"
 )]
 fn run_until_kill(dir: &Path, request: &str, moment: &KillMoment) -> Outcome {
     let before = wal_len(dir);
@@ -176,7 +200,7 @@ fn run_until_kill(dir: &Path, request: &str, moment: &KillMoment) -> Outcome {
         .unwrap();
     let mut write_started = false;
     if let KillMoment::AfterWriteStart { extra_micros } = moment {
-        for _ in 0..10_000 {
+        for _ in 0..50_000 {
             if child.try_wait().unwrap().is_some() {
                 break;
             }
@@ -184,7 +208,7 @@ fn run_until_kill(dir: &Path, request: &str, moment: &KillMoment) -> Outcome {
                 write_started = true;
                 break;
             }
-            std::thread::sleep(Duration::from_micros(250));
+            std::thread::sleep(Duration::from_micros(50));
         }
         if write_started && *extra_micros > 0 {
             std::thread::sleep(Duration::from_micros(*extra_micros));
@@ -196,11 +220,7 @@ fn run_until_kill(dir: &Path, request: &str, moment: &KillMoment) -> Outcome {
     }
     child.kill().unwrap();
     let output = child.wait_with_output().unwrap();
-    if output.status.success() {
-        Outcome::Completed(output)
-    } else {
-        Outcome::Killed { write_started }
-    }
+    classify_kill_output(output, write_started).unwrap_or_else(|err| panic!("{err}"))
 }
 
 struct Report {
@@ -272,6 +292,18 @@ impl Report {
         );
     }
 
+    fn assert_sufficient(&self, label: &str) -> Result<(), String> {
+        if self.kills == 0 {
+            return Err(format!("{label}: no process was killed while alive"));
+        }
+        if self.write_phase_kills == 0 {
+            return Err(format!(
+                "{label}: no process was killed during the journal write"
+            ));
+        }
+        Ok(())
+    }
+
     fn print(&self, label: &str) {
         eprintln!(
             "{label}: {} kills ({} during the journal write), {} completed before the kill, {} fully present, {} fully absent, 0 partial states; kill -9 terminates the process and does not simulate power loss",
@@ -313,7 +345,7 @@ fn kill_during_write_never_leaves_partial_state() {
     }
 
     report.print("Kill test");
-    assert!(report.kills > 0, "no process was killed while alive");
+    assert_eq!(report.assert_sufficient("Kill test"), Ok(()));
     cleanup(&dir);
 }
 
@@ -354,6 +386,62 @@ fn confirmed_transactions_survive_kills() {
     }
 
     report.print("Confirmed transactions survive kills");
-    assert!(report.kills > 0, "no write process was killed alive");
+    assert_eq!(
+        report.assert_sufficient("Confirmed transactions survive kills"),
+        Ok(())
+    );
     cleanup(&dir);
+}
+
+#[test]
+fn report_assert_sufficient_requires_kills_and_write_phase_kills() {
+    let mut report = Report::new();
+    assert!(
+        report
+            .assert_sufficient("empty")
+            .unwrap_err()
+            .contains("no process was killed while alive")
+    );
+    report.kills = 1;
+    assert!(
+        report
+            .assert_sufficient("no write phase")
+            .unwrap_err()
+            .contains("journal write")
+    );
+    report.write_phase_kills = 1;
+    assert_eq!(report.assert_sufficient("ok"), Ok(()));
+}
+
+#[cfg(unix)]
+#[test]
+fn classify_kill_output_distinguishes_completed_sigkill_and_errors() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    let make = |raw: i32| Output {
+        status: ExitStatus::from_raw(raw),
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    };
+    assert!(matches!(
+        classify_kill_output(make(0), false),
+        Ok(Outcome::Completed(_))
+    ));
+    assert!(matches!(
+        classify_kill_output(make(9), true),
+        Ok(Outcome::Killed {
+            write_started: true
+        })
+    ));
+    assert!(
+        classify_kill_output(make(1 << 8), true)
+            .unwrap_err()
+            .contains("unexpected child exit status")
+    );
+    assert!(
+        classify_kill_output(make(15), true)
+            .unwrap_err()
+            .contains("unexpected child exit status")
+    );
 }

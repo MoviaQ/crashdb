@@ -135,3 +135,7 @@ library itself accepts any bytes. Binary data in JSON comes later (for example a
 - To change the same key twice, send two transactions.
 - A scan returns the whole range until response budgets exist.
 - Typing JSON by hand is less comfortable than typing commands.
+- `crashdb-cli` caps request input read from stdin or `--file` at 16 MiB
+  (16,777,216 bytes), which exceeds a worst-case `\u00xx`-escaped 1000-change
+  transaction with `if_value` on every change; larger input is refused with
+  `invalid_request`. Structural validation runs before opening the database.

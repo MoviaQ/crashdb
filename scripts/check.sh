@@ -11,6 +11,7 @@ step() {
 code() {
   step cargo fmt --all --check
   step cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+  step cargo clippy --workspace --all-targets --locked -- -D warnings
   step cargo doc --workspace --all-features --no-deps --document-private-items --locked
   step python3 scripts/test_check_repo.py
   step python3 scripts/check_repo.py
@@ -20,6 +21,7 @@ code() {
 
 tests() {
   step cargo test --workspace --all-features --locked --no-fail-fast
+  step cargo test -p crashdb --locked --no-fail-fast
   step cargo test -p crashdb --test crash_scenarios --all-features --locked -- --nocapture
   step cargo test --workspace --all-features --locked --no-fail-fast --release
 }

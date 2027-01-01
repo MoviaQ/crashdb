@@ -19,16 +19,49 @@ const GOAL: &str = "bench";
 const LMDB_META_NEEDS_SYNC: bool = cfg!(target_os = "macos");
 
 #[cfg(target_os = "macos")]
-const LMDB_FULL_SETTINGS: &str = "default flags plus `force_sync` after every commit, because on macOS LMDB writes its meta page with `O_DSYNC` only";
+const LMDB_FULL_SETTINGS: &str = "map_size=1 GiB, default flags plus `force_sync` after every commit, because on macOS LMDB writes its meta page with `O_DSYNC` only";
 #[cfg(not(target_os = "macos"))]
 const LMDB_FULL_SETTINGS: &str =
-    "default flags, which are fully durable on this system, so no extra sync";
+    "map_size=1 GiB, default flags, which are fully durable on this system, so no extra sync";
 
 #[cfg(target_os = "macos")]
-const LMDB_SHIPPED_SETTINGS: &str =
-    "default flags; on macOS weaker than the others: a power loss may drop the last commit";
+const LMDB_SHIPPED_SETTINGS: &str = "map_size=1 GiB, default flags; on macOS weaker than the others: a power loss may drop the last commit";
 #[cfg(not(target_os = "macos"))]
-const LMDB_SHIPPED_SETTINGS: &str = "default flags, the same configuration as `LMDB, full sync`";
+const LMDB_SHIPPED_SETTINGS: &str =
+    "map_size=1 GiB, default flags, the same configuration as `LMDB, full sync`";
+
+pub(crate) struct DirGuard<'a> {
+    path: &'a Path,
+    active: bool,
+}
+
+impl<'a> DirGuard<'a> {
+    pub(crate) fn new(path: &'a Path) -> Self {
+        Self { path, active: true }
+    }
+
+    pub(crate) fn remove(mut self) -> Result<()> {
+        self.active = false;
+        if self.path.exists() {
+            std::fs::remove_dir_all(self.path)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for DirGuard<'_> {
+    fn drop(&mut self) {
+        if self.active
+            && self.path.exists()
+            && let Err(err) = std::fs::remove_dir_all(self.path)
+        {
+            eprintln!(
+                "crashdb-bench: failed to remove {}: {err}",
+                self.path.display()
+            );
+        }
+    }
+}
 
 pub fn key(number: u64) -> Vec<u8> {
     format!("key/{number:012}").into_bytes()

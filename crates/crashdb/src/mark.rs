@@ -15,16 +15,6 @@ const VERSION: u32 = 1;
 const SLOT_LEN: usize = 20;
 const SLOT_BYTES: u64 = 20;
 
-#[cfg(feature = "test-breakage")]
-fn omit_checksum() -> bool {
-    breakage::armed(Breakage::OmittedChecksum)
-}
-
-#[cfg(not(feature = "test-breakage"))]
-fn omit_checksum() -> bool {
-    false
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarkProblem {
     Missing,
@@ -37,6 +27,7 @@ pub(crate) struct Mark<F> {
     file: F,
     next_slot: usize,
     events: Events,
+    repair_both: bool,
 }
 
 #[derive(Debug)]
@@ -56,6 +47,7 @@ impl<F: DiskFile> Mark<F> {
             file: disk.create(MARK_FILE)?,
             next_slot: 0,
             events,
+            repair_both: false,
         };
         for _slot in SLOT_OFFSETS {
             mark.write(confirmed_through)?;
@@ -93,6 +85,7 @@ impl<F: DiskFile> Mark<F> {
                 file,
                 next_slot: usize::from(first > second),
                 events,
+                repair_both: first.is_none() && second.is_none(),
             }),
             confirmed_through: first.max(second).unwrap_or(0),
             problem: unreadable.map(MarkProblem::Unreadable).or(damaged),
@@ -100,7 +93,7 @@ impl<F: DiskFile> Mark<F> {
     }
 
     pub(crate) fn advance(&mut self, confirmed_through: u64) -> io::Result<()> {
-        self.write(confirmed_through)?;
+        self.write_current(confirmed_through)?;
         self.events.emit(|| {
             Event::new("sync")
                 .text("file", MARK_FILE)
@@ -114,9 +107,17 @@ impl<F: DiskFile> Mark<F> {
     }
 
     pub(crate) fn secure(&mut self, confirmed_through: u64) -> io::Result<()> {
-        self.write(confirmed_through)?;
+        self.write_current(confirmed_through)?;
         self.events.sync(MARK_FILE);
         self.file.sync()
+    }
+
+    fn write_current(&mut self, confirmed_through: u64) -> io::Result<()> {
+        self.write(confirmed_through)?;
+        if std::mem::take(&mut self.repair_both) {
+            self.write(confirmed_through)?;
+        }
+        Ok(())
     }
 
     fn write(&mut self, confirmed_through: u64) -> io::Result<()> {
@@ -151,7 +152,11 @@ fn encode(confirmed_through: u64) -> [u8; SLOT_LEN] {
     for (target, byte) in bytes.iter_mut().zip(fields) {
         *target = byte;
     }
-    if !omit_checksum() {
+    #[cfg(feature = "test-breakage")]
+    let omit = breakage::armed(Breakage::OmittedChecksum);
+    #[cfg(not(feature = "test-breakage"))]
+    let omit = false;
+    if !omit {
         let (content, checksum) = bytes.split_at_mut(SLOT_LEN - 4);
         checksum.copy_from_slice(&crc32c(content).to_le_bytes());
     }
@@ -162,7 +167,11 @@ fn decode(bytes: &[u8; SLOT_LEN]) -> Option<u64> {
     let value = bytes.get(8..16)?.try_into().ok()?;
     let confirmed_through = u64::from_le_bytes(value);
     let expected = encode(confirmed_through);
-    let matches = if omit_checksum() {
+    #[cfg(feature = "test-breakage")]
+    let omit = breakage::armed(Breakage::OmittedChecksum);
+    #[cfg(not(feature = "test-breakage"))]
+    let omit = false;
+    let matches = if omit {
         bytes.get(..(SLOT_LEN - 4))? == expected.get(..(SLOT_LEN - 4))?
     } else {
         *bytes == expected
