@@ -245,11 +245,11 @@ fn usage_and_argument_errors_exit_one_on_stderr() {
         vec![dir_arg, "settings", "--nope"],
         vec![dir_arg, "settings", "--require-goal"],
         vec![dir_arg, "--nope"],
-        vec!["--version", "extra"],
-        vec!["-V", "extra"],
         vec!["--unknown"],
         vec!["--file"],
         vec!["--file", "req.json"],
+        vec!["--file", "req.json", "--nope"],
+        vec!["--require-goal", "false"],
     ];
     for args in cases {
         let output = cli().args(&args).output().unwrap();
@@ -263,6 +263,18 @@ fn usage_and_argument_errors_exit_one_on_stderr() {
         stderr.starts_with("check: missing directory argument"),
         "{stderr}"
     );
+    let output = cli().args(["--file", "req.json"]).output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("missing command or directory argument"),
+        "{stderr}"
+    );
+    let output = cli()
+        .args(["--file", "req.json", "--nope"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.starts_with("unknown argument: --nope"), "{stderr}");
     cleanup(&dir);
 }
 
@@ -1024,15 +1036,35 @@ fn help_prints_usage_to_stdout_and_exits_zero() {
 }
 
 #[test]
-fn version_rejects_extra_arguments() {
-    let output = cli().args(["--version", "extra"]).output().unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(output.stdout, Vec::<u8>::new());
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        stderr.starts_with("--version: unexpected argument: extra"),
-        "{stderr}"
-    );
+fn version_matches_help_placement_and_help_takes_precedence() {
+    let expected = format!("crashdb {}\n", env!("CARGO_PKG_VERSION"));
+    for args in [
+        vec!["--version"],
+        vec!["-V"],
+        vec!["--version", "extra"],
+        vec!["-V", "extra"],
+        vec!["check", "db", "--version"],
+        vec!["check", "db", "-V"],
+    ] {
+        let output = cli().args(&args).output().unwrap();
+        assert!(output.status.success(), "args: {args:?}");
+        assert_eq!(output.stderr, Vec::<u8>::new(), "args: {args:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            expected,
+            "args: {args:?}"
+        );
+    }
+    for args in [vec!["--help", "--version"], vec!["--version", "--help"]] {
+        let output = cli().args(&args).output().unwrap();
+        assert!(output.status.success(), "args: {args:?}");
+        assert_eq!(output.stderr, Vec::<u8>::new(), "args: {args:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.starts_with("crashdb-cli — "),
+            "args: {args:?}: {stdout}"
+        );
+    }
 }
 
 #[test]
