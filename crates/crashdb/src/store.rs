@@ -214,10 +214,11 @@ impl<F: DiskFile> Store<F> {
         write_superblock(&mut file, &first)?;
         let superblock = second_superblock(first);
         write_superblock(&mut file, &superblock)?;
+        let generation = superblock.generation;
         Ok(Self {
             file,
             superblock,
-            tree: Tree::new(FIRST_PAGE_ID, cache_frames),
+            tree: Tree::new(FIRST_PAGE_ID, generation, cache_frames),
             superblock_is_durable: true,
             needs_reopen: false,
         })
@@ -603,6 +604,43 @@ mod tests {
                 page,
                 superblock
             }) if page == generation + 1 && superblock == generation
+        ));
+    }
+
+    #[test]
+    fn read_after_check_rejects_a_page_newer_than_the_superblock() {
+        let disk = SimDisk::new(1);
+        let mut store = Store::create(&disk, Settings::default(), NO_LOG).unwrap();
+        store.insert(b"a", b"ORIGINAL").unwrap();
+        store.checkpoint(NO_LOG).unwrap();
+        drop(store);
+
+        let template_disk = SimDisk::new(2);
+        let mut template = Store::create(&template_disk, Settings::default(), NO_LOG).unwrap();
+        template.insert(b"a", b"WRONG").unwrap();
+        template.checkpoint(NO_LOG).unwrap();
+        let template_root = template.superblock().root_page_id;
+        let template_page =
+            read_page(&template_disk.open(DATA_FILE).unwrap(), template_root).unwrap();
+        drop(template);
+
+        let mut store = Store::open_unwalked(&disk, DEFAULT_CACHE_FRAMES).unwrap();
+        store.check().unwrap();
+        let root = store.superblock().root_page_id;
+        let generation = store.superblock().generation;
+        let mut wrong = template_page;
+        wrong.page_id = root;
+        wrong.generation = generation + 1;
+        let mut file = disk.open(DATA_FILE).unwrap();
+        file.write_at(page_offset(root).unwrap(), &wrong.encode())
+            .unwrap();
+        assert!(matches!(
+            store.get(b"a"),
+            Err(StoreError::PageNewerThanSuperblock {
+                page_id,
+                page,
+                superblock
+            }) if page_id == root && page == generation + 1 && superblock == generation
         ));
     }
 }
