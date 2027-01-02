@@ -444,9 +444,24 @@ impl Tree {
         Ok(())
     }
 
+    pub(crate) fn insert_owned(&mut self, key: Vec<u8>, value: Vec<u8>) -> Result<(), TreeError> {
+        check_key_len(&key)?;
+        if value.len() > MAX_VALUE_LEN {
+            return Err(TreeError::ValueTooLong { len: value.len() });
+        }
+        let _previous = self.pending.insert(key, Some(value));
+        Ok(())
+    }
+
     pub(crate) fn delete(&mut self, key: &[u8]) -> Result<(), TreeError> {
         check_key_len(key)?;
         let _previous = self.pending.insert(key.to_vec(), None);
+        Ok(())
+    }
+
+    pub(crate) fn delete_owned(&mut self, key: Vec<u8>) -> Result<(), TreeError> {
+        check_key_len(&key)?;
+        let _previous = self.pending.insert(key, None);
         Ok(())
     }
 

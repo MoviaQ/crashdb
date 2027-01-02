@@ -5,7 +5,7 @@ use std::io;
 
 #[cfg(feature = "test-breakage")]
 use crate::breakage::{self, Breakage};
-use crate::checksum::crc32c;
+use crate::checksum::crc32c_parts;
 use crate::disk::DiskFile;
 use crate::events::{Event, Events};
 use crate::format::WAL_ID_LEN;
@@ -62,34 +62,114 @@ pub struct Record {
     pub body: RecordBody,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordBodyRef<'a> {
+    Begin {
+        goal: &'a str,
+        confirmed_through: u64,
+    },
+    Put {
+        key: &'a [u8],
+        value: &'a [u8],
+    },
+    Delete {
+        key: &'a [u8],
+    },
+    Commit {
+        commit_time: u64,
+        change_count: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordRef<'a> {
+    pub lsn: u64,
+    pub tx_id: u64,
+    pub body: RecordBodyRef<'a>,
+}
+
+impl RecordBody {
+    pub fn as_ref(&self) -> RecordBodyRef<'_> {
+        match self {
+            Self::Begin {
+                goal,
+                confirmed_through,
+            } => RecordBodyRef::Begin {
+                goal,
+                confirmed_through: *confirmed_through,
+            },
+            Self::Put { key, value } => RecordBodyRef::Put { key, value },
+            Self::Delete { key } => RecordBodyRef::Delete { key },
+            Self::Commit {
+                commit_time,
+                change_count,
+            } => RecordBodyRef::Commit {
+                commit_time: *commit_time,
+                change_count: *change_count,
+            },
+        }
+    }
+}
+
+impl RecordRef<'_> {
+    pub fn encoded_len(&self) -> Result<usize, WalError> {
+        let validated = ValidatedBody::new(self.body)?;
+        let (total, _total_u32) = checked_total_len(validated.payload_len())?;
+        Ok(total)
+    }
+
+    pub fn encode_into(
+        &self,
+        out: &mut Vec<u8>,
+        offset: u64,
+        wal_id: &[u8; WAL_ID_LEN],
+    ) -> Result<(), WalError> {
+        let validated = ValidatedBody::new(self.body)?;
+        let (total, total_u32) = checked_total_len(validated.payload_len())?;
+        encode_validated_into(
+            out, self.lsn, self.tx_id, &validated, total, total_u32, offset, wal_id,
+        );
+        Ok(())
+    }
+}
+
+pub(crate) fn encoded_record_len_hint(body: RecordBodyRef<'_>) -> usize {
+    let payload = match body {
+        RecordBodyRef::Begin { goal, .. } => 10_usize.saturating_add(goal.len()),
+        RecordBodyRef::Put { key, value } => 4_usize
+            .saturating_add(key.len())
+            .saturating_add(value.len()),
+        RecordBodyRef::Delete { key } => 2_usize.saturating_add(key.len()),
+        RecordBodyRef::Commit { .. } => 12,
+    };
+    HEADER_SIZE
+        .saturating_add(payload)
+        .saturating_add(CHECKSUM_LEN)
+}
+
 impl Record {
     pub fn encode(&self, offset: u64, wal_id: &[u8; WAL_ID_LEN]) -> Result<Vec<u8>, WalError> {
-        let payload = encode_payload(&self.body)?;
-        let total = HEADER_SIZE
-            .saturating_add(payload.len())
-            .saturating_add(CHECKSUM_LEN);
-        let Ok(total_u32) = u32::try_from(total) else {
-            return Err(WalError::InvalidLength { len: total });
-        };
+        let validated = ValidatedBody::new(self.body.as_ref())?;
+        let (total, total_u32) = checked_total_len(validated.payload_len())?;
         let mut out = Vec::with_capacity(total);
-        out.extend_from_slice(&RECORD_MAGIC);
-        out.extend_from_slice(&total_u32.to_le_bytes());
-        out.extend_from_slice(&self.lsn.to_le_bytes());
-        out.extend_from_slice(&self.tx_id.to_le_bytes());
-        out.push(body_type(&self.body));
-        out.extend_from_slice(&[0; HEADER_SIZE - RESERVED_START]);
-        out.extend_from_slice(&payload);
-        #[cfg(feature = "test-breakage")]
-        let omit = breakage::armed(Breakage::OmittedChecksum);
-        #[cfg(not(feature = "test-breakage"))]
-        let omit = false;
-        if omit {
-            out.extend_from_slice(&[0; CHECKSUM_LEN]);
-        } else {
-            let checksum = record_checksum(wal_id, offset, &out);
-            out.extend_from_slice(&checksum.to_le_bytes());
-        }
+        encode_validated_into(
+            &mut out, self.lsn, self.tx_id, &validated, total, total_u32, offset, wal_id,
+        );
         Ok(out)
+    }
+
+    pub fn encode_into(
+        &self,
+        out: &mut Vec<u8>,
+        offset: u64,
+        wal_id: &[u8; WAL_ID_LEN],
+    ) -> Result<(), WalError> {
+        RecordRef {
+            lsn: self.lsn,
+            tx_id: self.tx_id,
+            body: self.body.as_ref(),
+        }
+        .encode_into(out, offset, wal_id)
     }
 }
 
@@ -512,58 +592,173 @@ pub fn decode_record(
     Ok((Record { lsn, tx_id, body }, declared))
 }
 
-fn encode_payload(body: &RecordBody) -> Result<Vec<u8>, WalError> {
-    match body {
-        RecordBody::Begin {
-            goal,
-            confirmed_through,
-        } => {
-            let chars = goal.chars().count();
-            if chars > MAX_GOAL_CHARS {
-                return Err(WalError::GoalTooManyChars { chars });
+enum ValidatedBody<'a> {
+    Begin {
+        goal: &'a str,
+        goal_len: u16,
+        confirmed_through: u64,
+    },
+    Put {
+        key: &'a [u8],
+        key_len: u16,
+        value: &'a [u8],
+        value_len: u16,
+    },
+    Delete {
+        key: &'a [u8],
+        key_len: u16,
+    },
+    Commit {
+        commit_time: u64,
+        change_count: u32,
+    },
+}
+
+impl<'a> ValidatedBody<'a> {
+    fn new(body: RecordBodyRef<'a>) -> Result<Self, WalError> {
+        match body {
+            RecordBodyRef::Begin {
+                goal,
+                confirmed_through,
+            } => {
+                let chars = goal.chars().count();
+                if chars > MAX_GOAL_CHARS {
+                    return Err(WalError::GoalTooManyChars { chars });
+                }
+                let bytes = goal.len();
+                let goal_len = match u16::try_from(bytes) {
+                    Ok(len) if usize::from(len) <= MAX_GOAL_BYTES => len,
+                    _ => return Err(WalError::GoalTooLong { bytes }),
+                };
+                Ok(Self::Begin {
+                    goal,
+                    goal_len,
+                    confirmed_through,
+                })
             }
-            let bytes = goal.len();
-            let goal_len = match u16::try_from(bytes) {
-                Ok(len) if usize::from(len) <= MAX_GOAL_BYTES => len,
-                _ => return Err(WalError::GoalTooLong { bytes }),
-            };
-            let mut out = Vec::with_capacity(10_usize.saturating_add(bytes));
-            out.extend_from_slice(&confirmed_through.to_le_bytes());
-            out.extend_from_slice(&goal_len.to_le_bytes());
-            out.extend_from_slice(goal.as_bytes());
-            Ok(out)
+            RecordBodyRef::Put { key, value } => Ok(Self::Put {
+                key,
+                key_len: checked_key_len(key)?,
+                value,
+                value_len: checked_value_len(value)?,
+            }),
+            RecordBodyRef::Delete { key } => Ok(Self::Delete {
+                key,
+                key_len: checked_key_len(key)?,
+            }),
+            RecordBodyRef::Commit {
+                commit_time,
+                change_count,
+            } => {
+                check_change_count(change_count)?;
+                Ok(Self::Commit {
+                    commit_time,
+                    change_count,
+                })
+            }
         }
-        RecordBody::Put { key, value } => {
-            let key_len = checked_key_len(key)?;
-            let value_len = checked_value_len(value)?;
-            let mut out = Vec::with_capacity(
-                4_usize
-                    .saturating_add(key.len())
-                    .saturating_add(value.len()),
-            );
-            out.extend_from_slice(&key_len.to_le_bytes());
-            out.extend_from_slice(&value_len.to_le_bytes());
-            out.extend_from_slice(key);
-            out.extend_from_slice(value);
-            Ok(out)
+    }
+
+    fn kind(&self) -> u8 {
+        match self {
+            Self::Begin { .. } => TYPE_BEGIN,
+            Self::Put { .. } => TYPE_PUT,
+            Self::Delete { .. } => TYPE_DELETE,
+            Self::Commit { .. } => TYPE_COMMIT,
         }
-        RecordBody::Delete { key } => {
-            let key_len = checked_key_len(key)?;
-            let mut out = Vec::with_capacity(2_usize.saturating_add(key.len()));
-            out.extend_from_slice(&key_len.to_le_bytes());
-            out.extend_from_slice(key);
-            Ok(out)
+    }
+
+    fn payload_len(&self) -> usize {
+        match self {
+            Self::Begin { goal, .. } => 10_usize.saturating_add(goal.len()),
+            Self::Put { key, value, .. } => 4_usize
+                .saturating_add(key.len())
+                .saturating_add(value.len()),
+            Self::Delete { key, .. } => 2_usize.saturating_add(key.len()),
+            Self::Commit { .. } => 12,
         }
-        RecordBody::Commit {
-            commit_time,
-            change_count,
-        } => {
-            check_change_count(*change_count)?;
-            let mut out = Vec::with_capacity(12);
-            out.extend_from_slice(&commit_time.to_le_bytes());
-            out.extend_from_slice(&change_count.to_le_bytes());
-            Ok(out)
+    }
+
+    fn write_to(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Begin {
+                goal,
+                goal_len,
+                confirmed_through,
+            } => {
+                out.extend_from_slice(&confirmed_through.to_le_bytes());
+                out.extend_from_slice(&goal_len.to_le_bytes());
+                out.extend_from_slice(goal.as_bytes());
+            }
+            Self::Put {
+                key,
+                key_len,
+                value,
+                value_len,
+            } => {
+                out.extend_from_slice(&key_len.to_le_bytes());
+                out.extend_from_slice(&value_len.to_le_bytes());
+                out.extend_from_slice(key);
+                out.extend_from_slice(value);
+            }
+            Self::Delete { key, key_len } => {
+                out.extend_from_slice(&key_len.to_le_bytes());
+                out.extend_from_slice(key);
+            }
+            Self::Commit {
+                commit_time,
+                change_count,
+            } => {
+                out.extend_from_slice(&commit_time.to_le_bytes());
+                out.extend_from_slice(&change_count.to_le_bytes());
+            }
         }
+    }
+}
+
+fn checked_total_len(payload_len: usize) -> Result<(usize, u32), WalError> {
+    let total = HEADER_SIZE
+        .saturating_add(payload_len)
+        .saturating_add(CHECKSUM_LEN);
+    let Ok(total_u32) = u32::try_from(total) else {
+        return Err(WalError::InvalidLength { len: total });
+    };
+    Ok((total, total_u32))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper writes the pre-validated WAL record header, body and checksum without re-validating"
+)]
+fn encode_validated_into(
+    out: &mut Vec<u8>,
+    lsn: u64,
+    tx_id: u64,
+    body: &ValidatedBody<'_>,
+    total: usize,
+    total_u32: u32,
+    offset: u64,
+    wal_id: &[u8; WAL_ID_LEN],
+) {
+    let start = out.len();
+    out.reserve(total);
+    out.extend_from_slice(&RECORD_MAGIC);
+    out.extend_from_slice(&total_u32.to_le_bytes());
+    out.extend_from_slice(&lsn.to_le_bytes());
+    out.extend_from_slice(&tx_id.to_le_bytes());
+    out.push(body.kind());
+    out.extend_from_slice(&[0; HEADER_SIZE - RESERVED_START]);
+    body.write_to(out);
+    #[cfg(feature = "test-breakage")]
+    let omit = breakage::armed(Breakage::OmittedChecksum);
+    #[cfg(not(feature = "test-breakage"))]
+    let omit = false;
+    if omit {
+        out.extend_from_slice(&[0; CHECKSUM_LEN]);
+    } else {
+        let (_, content) = out.split_at(start);
+        let checksum = record_checksum(wal_id, offset, content);
+        out.extend_from_slice(&checksum.to_le_bytes());
     }
 }
 
@@ -587,15 +782,6 @@ fn check_change_count(count: u32) -> Result<(), WalError> {
         return Err(WalError::TooManyChanges { count });
     }
     Ok(())
-}
-
-fn body_type(body: &RecordBody) -> u8 {
-    match body {
-        RecordBody::Begin { .. } => TYPE_BEGIN,
-        RecordBody::Put { .. } => TYPE_PUT,
-        RecordBody::Delete { .. } => TYPE_DELETE,
-        RecordBody::Commit { .. } => TYPE_COMMIT,
-    }
 }
 
 fn parse_body(kind: u8, payload: &[u8]) -> Result<RecordBody, WalError> {
@@ -727,11 +913,8 @@ fn parse_commit(payload: &[u8]) -> Result<RecordBody, WalError> {
 }
 
 fn record_checksum(wal_id: &[u8; WAL_ID_LEN], offset: u64, content: &[u8]) -> u32 {
-    let mut input = Vec::with_capacity(WAL_ID_LEN.saturating_add(8).saturating_add(content.len()));
-    input.extend_from_slice(wal_id);
-    input.extend_from_slice(&offset.to_le_bytes());
-    input.extend_from_slice(content);
-    crc32c(&input)
+    let offset_bytes = offset.to_le_bytes();
+    crc32c_parts(&[wal_id, &offset_bytes, content])
 }
 
 fn read_u16_le(bytes: &[u8]) -> u16 {
@@ -750,4 +933,38 @@ fn read_u64_le(bytes: &[u8]) -> u64 {
     let mut raw = [0_u8; 8];
     raw.copy_from_slice(bytes);
     u64::from_le_bytes(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encoded_record_len_hint_matches_exact_length() {
+        let cases = [
+            RecordBodyRef::Begin {
+                goal: "hint check",
+                confirmed_through: 7,
+            },
+            RecordBodyRef::Put {
+                key: b"key",
+                value: b"value-bytes",
+            },
+            RecordBodyRef::Delete { key: b"gone" },
+            RecordBodyRef::Commit {
+                commit_time: 99,
+                change_count: 2,
+            },
+        ];
+        for body in cases {
+            let exact = RecordRef {
+                lsn: 1,
+                tx_id: 1,
+                body,
+            }
+            .encoded_len()
+            .unwrap();
+            assert_eq!(encoded_record_len_hint(body), exact);
+        }
+    }
 }

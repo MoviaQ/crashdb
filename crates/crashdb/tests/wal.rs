@@ -8,8 +8,8 @@ use crashdb::sim::SimDisk;
 use crashdb::tree::{MAX_KEY_LEN, MAX_VALUE_LEN};
 use crashdb::wal::{
     CHECKSUM_LEN, HEADER_SIZE, MAX_GOAL_BYTES, MAX_GOAL_CHARS, MAX_RECORD_LEN, MAX_TX_CHANGES,
-    MIN_RECORD_LEN, RECORD_MAGIC, Record, RecordBody, TYPE_BEGIN, TYPE_COMMIT, TYPE_DELETE,
-    TYPE_PUT, WAL_FILE, WalError, decode_record, read, read_bytes,
+    MIN_RECORD_LEN, RECORD_MAGIC, Record, RecordBody, RecordRef, TYPE_BEGIN, TYPE_COMMIT,
+    TYPE_DELETE, TYPE_PUT, WAL_FILE, WalError, decode_record, read, read_bytes,
 };
 
 fn off(value: usize) -> u64 {
@@ -1201,4 +1201,175 @@ fn a_short_journal_is_read_from_disk_once() {
     };
     assert_eq!(read(&file, &wal_id()).unwrap().records.len(), 30);
     assert_eq!(file.reads.get(), 1);
+}
+
+#[test]
+fn encode_into_matches_reference_bytes_for_every_variant_and_offset() {
+    let cases = [
+        (
+            0_u64,
+            rec(
+                1,
+                1,
+                RecordBody::Begin {
+                    goal: "holiday discount".to_owned(),
+                    confirmed_through: 0,
+                },
+            ),
+            TYPE_BEGIN,
+            {
+                let mut p = Vec::new();
+                p.extend_from_slice(&0_u64.to_le_bytes());
+                p.extend_from_slice(&16_u16.to_le_bytes());
+                p.extend_from_slice(b"holiday discount");
+                p
+            },
+        ),
+        (
+            37_u64,
+            rec(
+                2,
+                1,
+                RecordBody::Put {
+                    key: b"item/1".to_vec(),
+                    value: vec![0xAB; MAX_VALUE_LEN],
+                },
+            ),
+            TYPE_PUT,
+            {
+                let mut p = Vec::new();
+                p.extend_from_slice(&6_u16.to_le_bytes());
+                p.extend_from_slice(&u16::try_from(MAX_VALUE_LEN).unwrap().to_le_bytes());
+                p.extend_from_slice(b"item/1");
+                p.extend_from_slice(&vec![0xAB; MAX_VALUE_LEN]);
+                p
+            },
+        ),
+        (
+            5000_u64,
+            rec(
+                3,
+                1,
+                RecordBody::Delete {
+                    key: vec![b'd'; MAX_KEY_LEN],
+                },
+            ),
+            TYPE_DELETE,
+            {
+                let mut p = Vec::new();
+                p.extend_from_slice(&u16::try_from(MAX_KEY_LEN).unwrap().to_le_bytes());
+                p.extend_from_slice(&[b'd'; MAX_KEY_LEN]);
+                p
+            },
+        ),
+        (
+            12_345_u64,
+            rec(
+                4,
+                1,
+                RecordBody::Commit {
+                    commit_time: 1_700_000_000,
+                    change_count: 2,
+                },
+            ),
+            TYPE_COMMIT,
+            {
+                let mut p = Vec::new();
+                p.extend_from_slice(&1_700_000_000_u64.to_le_bytes());
+                p.extend_from_slice(&2_u32.to_le_bytes());
+                p
+            },
+        ),
+    ];
+
+    let mut journal = b"prefix".to_vec();
+    for (offset, record, kind, payload) in cases {
+        let expected = raw_record(offset, record.lsn, record.tx_id, kind, &payload);
+        let record_ref = RecordRef {
+            lsn: record.lsn,
+            tx_id: record.tx_id,
+            body: record.body.as_ref(),
+        };
+        assert_eq!(record_ref.encoded_len().unwrap(), expected.len());
+        assert_eq!(record.encode(offset, &wal_id()).unwrap(), expected);
+
+        let mut buf = Vec::new();
+        record.encode_into(&mut buf, offset, &wal_id()).unwrap();
+        assert_eq!(buf, expected);
+
+        let start = journal.len();
+        record_ref
+            .encode_into(&mut journal, offset, &wal_id())
+            .unwrap();
+        assert_eq!(&journal[start..], expected.as_slice());
+        let (decoded, consumed) = decode_record(&journal[start..], offset, &wal_id()).unwrap();
+        assert_eq!(consumed, expected.len());
+        assert_eq!(decoded, record);
+    }
+}
+
+#[test]
+fn encode_into_leaves_buffer_untouched_on_validation_error() {
+    let invalid = [
+        rec(
+            1,
+            1,
+            RecordBody::Begin {
+                goal: "a".repeat(MAX_GOAL_CHARS + 1),
+                confirmed_through: 0,
+            },
+        ),
+        rec(
+            1,
+            1,
+            RecordBody::Begin {
+                goal: "é".repeat((MAX_GOAL_BYTES / 2) + 1),
+                confirmed_through: 0,
+            },
+        ),
+        rec(
+            1,
+            1,
+            RecordBody::Put {
+                key: vec![b'k'; MAX_KEY_LEN + 1],
+                value: b"v".to_vec(),
+            },
+        ),
+        rec(
+            1,
+            1,
+            RecordBody::Put {
+                key: b"k".to_vec(),
+                value: vec![b'v'; MAX_VALUE_LEN + 1],
+            },
+        ),
+        rec(
+            1,
+            1,
+            RecordBody::Delete {
+                key: vec![b'k'; MAX_KEY_LEN + 1],
+            },
+        ),
+        rec(
+            1,
+            1,
+            RecordBody::Commit {
+                commit_time: 1,
+                change_count: u32::try_from(MAX_TX_CHANGES + 1).unwrap(),
+            },
+        ),
+    ];
+
+    for record in invalid {
+        let mut buf = b"sentinel".to_vec();
+        let err = record.encode_into(&mut buf, 0, &wal_id()).unwrap_err();
+        assert_ne!(err.to_string(), "");
+        assert_eq!(buf, b"sentinel");
+        let record_ref = RecordRef {
+            lsn: record.lsn,
+            tx_id: record.tx_id,
+            body: record.body.as_ref(),
+        };
+        assert_eq!(record_ref.encoded_len(), Err(err));
+    }
 }

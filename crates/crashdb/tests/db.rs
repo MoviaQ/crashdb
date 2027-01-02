@@ -1406,3 +1406,63 @@ fn point_reads_of_data_larger_than_the_cache_find_present_and_missing_keys() {
         assert_eq!(db.get(key).unwrap(), None);
     }
 }
+
+#[test]
+fn duplicate_key_check_handles_small_and_large_transactions() {
+    let disk = SimDisk::new(1);
+    let mut db = create(&disk).unwrap();
+    for size in [16_usize, 17_usize] {
+        let mut clean = Transaction::new("clean");
+        for i in 0..size {
+            clean.put(format!("s{size}-k{i:02}"), b"ok");
+        }
+        let _tx_id = db.commit(&clean).unwrap();
+
+        let mut dup = Transaction::new("dup");
+        for i in 0..size.saturating_sub(1) {
+            dup.put(format!("d{size}-k{i:02}"), b"ok");
+        }
+        let repeated = format!("d{size}-k00").into_bytes();
+        dup.put(repeated.clone(), b"again");
+        assert!(matches!(
+            db.commit(&dup),
+            Err(DbError::DuplicateKey { key }) if key == repeated
+        ));
+    }
+}
+
+#[test]
+fn replay_of_transactions_that_expire_history_matches_committed_state() {
+    let disk = SimDisk::new(1);
+    let settings = Settings {
+        require_goal: true,
+        history_len: 2,
+    };
+    let mut db = Database::create(&disk, settings).unwrap();
+    for i in 1..=5_u8 {
+        let mut tx = Transaction::new(format!("goal {i}"));
+        tx.put(format!("k{i}"), vec![i; 8]);
+        let _tx_id = db.commit(&tx).unwrap();
+    }
+    drop(db);
+
+    let mut reopened = Database::open(&disk).unwrap();
+    for i in 1..=5_u8 {
+        assert_eq!(
+            reopened.get(format!("k{i}").as_bytes()).unwrap(),
+            Some(vec![i; 8])
+        );
+    }
+    for i in 1..=3_u8 {
+        assert_eq!(
+            reopened.history(format!("k{i}").as_bytes()).unwrap(),
+            crashdb::history::HistoryAnswer::NotFound
+        );
+    }
+    for i in 4..=5_u8 {
+        assert!(matches!(
+            reopened.history(format!("k{i}").as_bytes()).unwrap(),
+            crashdb::history::HistoryAnswer::Found(entry) if entry.goal == format!("goal {i}")
+        ));
+    }
+}

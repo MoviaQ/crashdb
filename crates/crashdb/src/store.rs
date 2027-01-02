@@ -423,8 +423,16 @@ impl<F: DiskFile> Store<F> {
         self.tree.insert(key, value)
     }
 
+    pub(crate) fn insert_owned(&mut self, key: Vec<u8>, value: Vec<u8>) -> Result<(), TreeError> {
+        self.tree.insert_owned(key, value)
+    }
+
     pub fn delete(&mut self, key: &[u8]) -> Result<(), TreeError> {
         self.tree.delete(key)
+    }
+
+    pub(crate) fn delete_owned(&mut self, key: Vec<u8>) -> Result<(), TreeError> {
+        self.tree.delete_owned(key)
     }
 
     pub fn scan<'a>(
