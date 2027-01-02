@@ -41,9 +41,11 @@ export function TopBar({ route, onNavigate }: TopBarProps) {
           <a
             href="#/player"
             className={
-              route.view === "player" ? "wu-nav-link is-current" : "wu-nav-link"
+              route.view !== "overview"
+                ? "wu-nav-link is-current"
+                : "wu-nav-link"
             }
-            aria-current={route.view === "player" ? "page" : undefined}
+            aria-current={route.view !== "overview" ? "page" : undefined}
             onClick={(e) => {
               e.preventDefault();
               onNavigate({

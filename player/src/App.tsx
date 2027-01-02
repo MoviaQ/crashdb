@@ -11,7 +11,7 @@ import { TreeAndPagesPanel } from "./components/TreeAndPagesPanel";
 import { parseRecording } from "./engine/parser";
 import { buildTimeline } from "./engine/replay";
 import type { ParsedRecording, PlayerSnapshot } from "./engine/types";
-import { buildHash, parseHash } from "./routing";
+import { buildHash, parseHash, routesEqual } from "./routing";
 import type { AppRoute } from "./routing";
 import { BUNDLED_SCENARIOS } from "./scenarios";
 
@@ -27,9 +27,13 @@ interface LoadedData {
 const DEFAULT_SCENARIO = BUNDLED_SCENARIOS[0];
 
 export function App() {
-  const [route, setRoute] = useState<AppRoute>(() =>
-    parseHash(window.location.hash),
-  );
+  const [route, setRoute] = useState<AppRoute>(() => {
+    const initial = parseHash(window.location.hash);
+    if (initial.view === "custom") {
+      return { view: "player", scenarioId: DEFAULT_SCENARIO.id };
+    }
+    return initial;
+  });
   const [activeScenarioId, setActiveScenarioId] = useState<string>(() => {
     const initial = parseHash(window.location.hash);
     return initial.view === "player" ? initial.scenarioId : DEFAULT_SCENARIO.id;
@@ -42,15 +46,23 @@ export function App() {
   const [isDragging, setIsDragging] = useState(false);
   const loadSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
-  const skipNextAutoLoadRef = useRef(false);
+  const routeRef = useRef<AppRoute>(route);
+  routeRef.current = route;
+
+  const isPlayerView = route.view !== "overview";
+  const requestedScenarioId =
+    route.view === "player" ? route.scenarioId : null;
 
   const navigate = useCallback((nextRoute: AppRoute) => {
     const targetHash = buildHash(nextRoute);
     if (window.location.hash !== targetHash) {
       window.location.hash = targetHash;
     }
-    setRoute(nextRoute);
+    setRoute((prev) => (routesEqual(prev, nextRoute) ? prev : nextRoute));
     if (nextRoute.view === "overview") {
+      loadSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
       setIsPlaying(false);
       document.title = "crashdb — wind-up systems";
     }
@@ -60,8 +72,11 @@ export function App() {
   useEffect(() => {
     const onHashChange = () => {
       const next = parseHash(window.location.hash);
-      setRoute(next);
+      setRoute((prev) => (routesEqual(prev, next) ? prev : next));
       if (next.view === "overview") {
+        loadSeqRef.current += 1;
+        abortRef.current?.abort();
+        abortRef.current = null;
         setIsPlaying(false);
         document.title = "crashdb — wind-up systems";
       }
@@ -93,7 +108,11 @@ export function App() {
         );
       }
       const text = await response.text();
-      if (loadSeqRef.current !== seq) {
+      if (
+        controller.signal.aborted ||
+        loadSeqRef.current !== seq ||
+        routeRef.current.view !== "player"
+      ) {
         return;
       }
       const recording = parseRecording(text);
@@ -109,7 +128,11 @@ export function App() {
       setStep(0);
       document.title = `${scenario.shortTitle} | crashdb`;
     } catch (err) {
-      if (controller.signal.aborted || loadSeqRef.current !== seq) {
+      if (
+        controller.signal.aborted ||
+        loadSeqRef.current !== seq ||
+        routeRef.current.view !== "player"
+      ) {
         return;
       }
       setError(
@@ -119,16 +142,17 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (route.view !== "player") {
+    if (route.view === "overview") {
+      loadSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
       document.title = "crashdb — wind-up systems";
       return;
     }
-    if (skipNextAutoLoadRef.current) {
-      skipNextAutoLoadRef.current = false;
-      return;
+    if (requestedScenarioId !== null) {
+      void loadBundledScenario(requestedScenarioId);
     }
-    void loadBundledScenario(route.scenarioId);
-  }, [route, loadBundledScenario]);
+  }, [route.view, requestedScenarioId, loadBundledScenario]);
 
   useEffect(() => {
     return () => {
@@ -138,15 +162,9 @@ export function App() {
 
   const handleSelectScenario = useCallback(
     (id: string) => {
-      const nextRoute: AppRoute = { view: "player", scenarioId: id };
-      const targetHash = buildHash(nextRoute);
-      if (window.location.hash !== targetHash) {
-        window.location.hash = targetHash;
-      }
-      setRoute(nextRoute);
-      void loadBundledScenario(id);
+      navigate({ view: "player", scenarioId: id });
     },
-    [loadBundledScenario],
+    [navigate],
   );
 
   const handleUploadFile = useCallback(
@@ -157,14 +175,11 @@ export function App() {
       abortRef.current = null;
       setIsPlaying(false);
       setError(null);
-      if (route.view !== "player") {
-        skipNextAutoLoadRef.current = true;
-        navigate({ view: "player", scenarioId: activeScenarioId });
-      }
+      navigate({ view: "custom" });
       file
         .text()
         .then((text) => {
-          if (loadSeqRef.current !== seq) {
+          if (loadSeqRef.current !== seq || routeRef.current.view !== "custom") {
             return;
           }
           const recording = parseRecording(text);
@@ -181,7 +196,7 @@ export function App() {
           document.title = `${file.name} | crashdb`;
         })
         .catch((err) => {
-          if (loadSeqRef.current !== seq) {
+          if (loadSeqRef.current !== seq || routeRef.current.view !== "custom") {
             return;
           }
           setError(
@@ -191,7 +206,7 @@ export function App() {
           );
         });
     },
-    [activeScenarioId, navigate, route.view],
+    [navigate],
   );
 
   const totalSteps = loaded ? loaded.recording.events.length : 0;
@@ -227,7 +242,7 @@ export function App() {
   }, [step, totalSteps]);
 
   useEffect(() => {
-    if (!isPlaying || totalSteps === 0 || route.view !== "player") {
+    if (!isPlaying || totalSteps === 0 || !isPlayerView) {
       return;
     }
     const intervalMs = Math.max(120, Math.round(700 / speed));
@@ -245,7 +260,7 @@ export function App() {
       });
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [isPlaying, route.view, speed, totalSteps]);
+  }, [isPlaying, isPlayerView, speed, totalSteps]);
 
   const milestones = useMemo(
     () => loaded?.recording.milestones ?? [],
@@ -253,7 +268,7 @@ export function App() {
   );
 
   const keyActionsRef = useRef({
-    view: route.view,
+    isPlayerView,
     goToStep,
     handleBack,
     handleNext,
@@ -262,7 +277,7 @@ export function App() {
     totalSteps,
   });
   keyActionsRef.current = {
-    view: route.view,
+    isPlayerView,
     goToStep,
     handleBack,
     handleNext,
@@ -274,7 +289,7 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const actions = keyActionsRef.current;
-      if (actions.view !== "player") {
+      if (!actions.isPlayerView) {
         return;
       }
       const target = event.target;
@@ -384,13 +399,20 @@ export function App() {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <a href="#main-heading" className="skip-link visually-hidden">
+      <a
+        href="#main-heading"
+        className="skip-link visually-hidden"
+        onClick={(e) => {
+          e.preventDefault();
+          document.getElementById("main-heading")?.focus();
+        }}
+      >
         Skip to content
       </a>
 
       <TopBar route={route} onNavigate={navigate} />
 
-      {route.view === "overview" ? (
+      {!isPlayerView ? (
         <OverviewPage
           scenarios={BUNDLED_SCENARIOS}
           onOpenScenario={(id) => navigate({ view: "player", scenarioId: id })}

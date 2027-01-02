@@ -171,4 +171,87 @@ test.describe("crashdb overview and crash player", () => {
     );
     expect(playerOverflow).toBeLessThanOrEqual(1);
   });
+
+  test("skip link keeps the active player route and focuses the heading", async ({
+    page,
+  }) => {
+    await page.goto("/#/player/after-sync-crash");
+    await expect(page.getByTestId("step-counter")).toHaveText("Step 0 / 78");
+
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+
+    await expect(page).toHaveURL(/#\/player\/after-sync-crash$/);
+    await expect(page.locator("#main-heading")).toBeFocused();
+    await expect(page.getByTestId("step-counter")).toHaveText("Step 0 / 78");
+  });
+
+  test("uploading a custom .jsonl from overview opens it without bundled overwrite", async ({
+    page,
+  }) => {
+    let bundledRequests = 0;
+    await page.route("**/recordings/*.jsonl", async (route) => {
+      bundledRequests += 1;
+      await route.continue();
+    });
+
+    await page.goto("/");
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Scenarios." }),
+    ).toBeVisible();
+
+    const customRecording = [
+      '{"format":"crashdb-events","version":1}',
+      '{"n":1,"event":"begin","tx":1,"goal":"Uploaded from overview"}',
+      '{"n":2,"event":"journal_write","file":"data.wal","offset":0,"bytes":80}',
+      '{"n":3,"event":"sync","file":"data.wal"}',
+      '{"n":4,"event":"confirmed","tx":1}',
+      '{"n":5,"event":"crash"}',
+      '{"n":6,"event":"open"}',
+      '{"n":7,"event":"replayed","tx":1}',
+      '{"n":8,"event":"open_end"}',
+    ].join("\n");
+
+    await page.locator("#overview-jsonl-upload").setInputFiles({
+      name: "from-overview.jsonl",
+      mimeType: "application/x-ndjson",
+      buffer: Buffer.from(customRecording, "utf8"),
+    });
+
+    await expect(page).toHaveURL(/#\/player\/custom$/);
+    await expect(page.getByTestId("step-counter")).toHaveText("Step 0 / 8");
+    await expect(
+      page.getByRole("heading", { level: 1, name: "from-overview.jsonl" }),
+    ).toBeVisible();
+    await page.keyboard.press("End");
+    await expect(page.getByText("Uploaded from overview")).toBeVisible();
+    expect(bundledRequests).toBe(0);
+  });
+
+  test("aborts in-flight scenario fetch when returning to overview so title stays overview", async ({
+    page,
+  }) => {
+    const gate: { release: (() => void) | null } = { release: null };
+    await page.route(
+      "**/recordings/tree-split-and-refusal.jsonl",
+      async (route) => {
+        await new Promise<void>((resolve) => {
+          gate.release = resolve;
+        });
+        await route.continue();
+      },
+    );
+
+    await page.goto("/");
+    await page
+      .getByRole("link", { name: /Open the interactive crash player/i })
+      .click();
+    await expect(page).toHaveURL(/#\/player\/tree-split-and-refusal$/);
+
+    await page.getByRole("link", { name: /Back to overview/i }).click();
+    await expect(page).toHaveURL(/#\/$/);
+    gate.release?.();
+    await page.waitForTimeout(150);
+    await expect(page).toHaveTitle("crashdb — wind-up systems");
+  });
 });
