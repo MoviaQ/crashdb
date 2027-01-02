@@ -68,6 +68,7 @@ fn build_db_with_txs(seed: u64, count: u64) -> TestResult<(SimDisk, Model)> {
     let options = Options {
         cache_frames: 8,
         checkpoint_bytes: 1_000_000,
+        events: None,
     };
     let mut model = Model::new(settings);
     let mut db = Database::create_with(&disk, settings, options)?;
@@ -450,7 +451,7 @@ pub(crate) fn checksum_encoding_scenario() -> TestResult {
 
     let disk = SimDisk::new(17);
     let options = Options::default();
-    let db = Database::create_with(&disk, Settings::default(), options)?;
+    let db = Database::create_with(&disk, Settings::default(), options.clone())?;
     drop(db);
     let mark = read_file_bytes(&disk, MARK_FILE)?;
     for offset in SLOT_OFFSETS {
@@ -477,9 +478,10 @@ pub(crate) fn omitted_checksum_scenario() -> TestResult<bool> {
     let options = Options {
         cache_frames: 8,
         checkpoint_bytes: 1_000_000,
+        events: None,
     };
     let disk = SimDisk::new(16);
-    let mut db = Database::create_with(&disk, settings, options)?;
+    let mut db = Database::create_with(&disk, settings, options.clone())?;
     let mut tx = Transaction::new("checksum scenario");
     tx.put(b"k".to_vec(), b"value".to_vec());
     let _tx_id = db.commit(&tx)?;
@@ -548,7 +550,7 @@ fn run_single_corruption_scenario(seed: u64, report: &mut CorruptionReport) -> T
     let options = random_options(&mut rng);
     let disk = SimDisk::new(seed);
     let mut model = Model::new(settings);
-    let mut db = Database::create_with(&disk, settings, options)?;
+    let mut db = Database::create_with(&disk, settings, options.clone())?;
 
     let txs = rng.range(3, 10);
     for idx in 0..txs {

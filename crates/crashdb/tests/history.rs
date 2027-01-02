@@ -16,11 +16,13 @@ type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 const SMALL: Options = Options {
     cache_frames: 8,
     checkpoint_bytes: 600,
+    events: None,
 };
 
 const NO_CHECKPOINT: Options = Options {
     cache_frames: 16,
     checkpoint_bytes: u64::MAX,
+    events: None,
 };
 
 const HISTORY_LIMIT: u64 = 3;
@@ -1086,7 +1088,7 @@ fn multi_page_history_purge_handles_boundaries_pending_entries_and_reuses_pages(
         ..Options::default()
     };
     let disk = SimDisk::new(42);
-    let mut db = Database::create_with(&disk, Settings::default(), options)?;
+    let mut db = Database::create_with(&disk, Settings::default(), options.clone())?;
     let big_goal = "é".repeat(450);
 
     let mut setup = Transaction::new("setup");
@@ -1200,7 +1202,7 @@ fn failed_multi_page_history_purge_preserves_atomicity_and_rollback() -> TestRes
 
     for step in 1..=80_u64 {
         let disk = SimDisk::new(7);
-        let mut db = Database::create_with(&disk, original, options)?;
+        let mut db = Database::create_with(&disk, original, options.clone())?;
         for round in 1..=total_txs {
             let mut tx = Transaction::new(format!("{big_goal}-{round:04}"));
             tx.put(format!("k{round:03}"), format!("v{round:03}"));
@@ -1233,7 +1235,7 @@ fn failed_multi_page_history_purge_preserves_atomicity_and_rollback() -> TestRes
         }
         drop(db);
 
-        let mut reopened = Database::open_with(&disk, options)?;
+        let mut reopened = Database::open_with(&disk, options.clone())?;
         let reopened_settings = reopened.superblock().settings;
         let reopened_scan = stored_history(&mut reopened)?.len();
         if reopened_settings == original {

@@ -503,6 +503,7 @@ fn a_plain_crash_never_refuses_the_start() {
         let options = Options {
             cache_frames: 8,
             checkpoint_bytes: 300,
+            events: None,
         };
         let mut db = Database::create_with(disk, Settings::default(), options)?;
         *created = true;

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use crate::events::{Event, Events};
 use crate::format::Page;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,10 +26,11 @@ pub(crate) struct PageCache {
     index: HashMap<u64, usize>,
     lru_head: Option<usize>,
     lru_tail: Option<usize>,
+    events: Events,
 }
 
 impl PageCache {
-    pub(crate) fn new(capacity: NonZeroUsize) -> Self {
+    pub(crate) fn new(capacity: NonZeroUsize, events: Events) -> Self {
         let cap = capacity.get();
         let frames = (0..cap).map(|_| None).collect();
         let free = (0..cap).rev().collect();
@@ -38,6 +40,7 @@ impl PageCache {
             index: HashMap::with_capacity(cap),
             lru_head: None,
             lru_tail: None,
+            events,
         }
     }
 
@@ -87,6 +90,7 @@ impl PageCache {
             next: None,
         });
         let _old = self.index.insert(page_id, slot);
+        report(&self.events, "page_load", page_id);
         self.push_tail(slot);
         Ok(())
     }
@@ -106,6 +110,7 @@ impl PageCache {
 
     pub(crate) fn remove(&mut self, page_id: u64) -> Option<Arc<Page>> {
         let slot = self.index.remove(&page_id)?;
+        report(&self.events, "page_evict", page_id);
         self.unlink(slot);
         let page = self.frames.get_mut(slot)?.take().map(|frame| frame.page);
         self.free.push(slot);
@@ -120,6 +125,7 @@ impl PageCache {
                 None => break,
             };
             if !keep(page_id) {
+                report(&self.events, "page_evict", page_id);
                 self.unlink(slot);
                 let _old_index = self.index.remove(&page_id);
                 if let Some(frame) = self.frames.get_mut(slot) {
@@ -212,11 +218,16 @@ impl PageCache {
         };
         self.unlink(victim);
         let _old_index = self.index.remove(&evicted_id);
+        report(&self.events, "page_evict", evicted_id);
         if let Some(frame) = self.frames.get_mut(victim) {
             let _old = frame.take();
         }
         Ok(victim)
     }
+}
+
+fn report(events: &Events, name: &str, page_id: u64) {
+    events.emit(|| Event::new(name).number("page", page_id));
 }
 
 #[cfg(test)]
@@ -225,7 +236,7 @@ mod tests {
     use crate::format::PageType;
 
     fn cache(capacity: usize) -> PageCache {
-        PageCache::new(NonZeroUsize::new(capacity).unwrap())
+        PageCache::new(NonZeroUsize::new(capacity).unwrap(), Events::default())
     }
 
     fn page(page_id: u64) -> Page {

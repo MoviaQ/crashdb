@@ -4,6 +4,7 @@ use std::io::{self, ErrorKind};
 use crate::breakage::{self, Breakage};
 use crate::checksum::crc32c;
 use crate::disk::{Disk, DiskFile};
+use crate::events::{Event, Events};
 
 pub const MARK_FILE: &str = "data.mark";
 
@@ -25,6 +26,7 @@ pub enum MarkProblem {
 pub(crate) struct Mark<F> {
     file: F,
     next_slot: usize,
+    events: Events,
     repair_both: bool,
 }
 
@@ -36,20 +38,26 @@ pub(crate) struct Loaded<F> {
 }
 
 impl<F: DiskFile> Mark<F> {
-    pub(crate) fn create<D: Disk<File = F>>(disk: &D, confirmed_through: u64) -> io::Result<Self> {
+    pub(crate) fn create<D: Disk<File = F>>(
+        disk: &D,
+        confirmed_through: u64,
+        events: Events,
+    ) -> io::Result<Self> {
         let mut mark = Self {
             file: disk.create(MARK_FILE)?,
             next_slot: 0,
+            events,
             repair_both: false,
         };
         for _slot in SLOT_OFFSETS {
             mark.write(confirmed_through)?;
         }
+        mark.events.sync(MARK_FILE);
         mark.file.sync()?;
         Ok(mark)
     }
 
-    pub(crate) fn load<D: Disk<File = F>>(disk: &D) -> io::Result<Loaded<F>> {
+    pub(crate) fn load<D: Disk<File = F>>(disk: &D, events: Events) -> io::Result<Loaded<F>> {
         let file = match disk.open(MARK_FILE) {
             Ok(file) => file,
             Err(err) if err.kind() == ErrorKind::NotFound => {
@@ -76,6 +84,7 @@ impl<F: DiskFile> Mark<F> {
             mark: Some(Mark {
                 file,
                 next_slot: usize::from(first > second),
+                events,
                 repair_both: first.is_none() && second.is_none(),
             }),
             confirmed_through: first.max(second).unwrap_or(0),
@@ -85,6 +94,11 @@ impl<F: DiskFile> Mark<F> {
 
     pub(crate) fn advance(&mut self, confirmed_through: u64) -> io::Result<()> {
         self.write_current(confirmed_through)?;
+        self.events.emit(|| {
+            Event::new("sync")
+                .text("file", MARK_FILE)
+                .text("when", "background")
+        });
         self.file.sync_soon()
     }
 
@@ -94,6 +108,7 @@ impl<F: DiskFile> Mark<F> {
 
     pub(crate) fn secure(&mut self, confirmed_through: u64) -> io::Result<()> {
         self.write_current(confirmed_through)?;
+        self.events.sync(MARK_FILE);
         self.file.sync()
     }
 
@@ -108,6 +123,11 @@ impl<F: DiskFile> Mark<F> {
     fn write(&mut self, confirmed_through: u64) -> io::Result<()> {
         let [first, second] = SLOT_OFFSETS;
         let offset = if self.next_slot == 0 { first } else { second };
+        self.events.emit(|| {
+            Event::new("mark_write")
+                .text("file", MARK_FILE)
+                .number("confirmed_through", confirmed_through)
+        });
         self.file.write_at(offset, &encode(confirmed_through))?;
         self.next_slot ^= 1;
         Ok(())
@@ -179,7 +199,7 @@ mod tests {
             file.write_at(offset, &encode(value)).unwrap();
         }
         file.sync().unwrap();
-        Mark::load(disk).unwrap().mark.unwrap()
+        Mark::load(disk, Events::default()).unwrap().mark.unwrap()
     }
 
     #[test]
@@ -190,7 +210,7 @@ mod tests {
             let mut file = disk.open(MARK_FILE).unwrap();
             file.write_at(offset, &[0; SLOT_LEN]).unwrap();
             file.sync().unwrap();
-            let loaded = Mark::load(&disk).unwrap();
+            let loaded = Mark::load(&disk, Events::default()).unwrap();
             assert_eq!(loaded.problem, Some(MarkProblem::Damaged));
             assert_eq!(loaded.confirmed_through, left);
         }
@@ -207,7 +227,7 @@ mod tests {
                 Fault::Error(ErrorKind::PermissionDenied),
             )
             .unwrap();
-            let loaded = Mark::load(&disk).unwrap();
+            let loaded = Mark::load(&disk, Events::default()).unwrap();
             assert_eq!(
                 loaded.problem,
                 Some(MarkProblem::Unreadable(ErrorKind::PermissionDenied))
@@ -226,7 +246,7 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(
-            Mark::load(&disk).unwrap_err().kind(),
+            Mark::load(&disk, Events::default()).unwrap_err().kind(),
             ErrorKind::PermissionDenied
         );
     }
@@ -247,7 +267,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                Mark::load(&disk).unwrap_err().kind(),
+                Mark::load(&disk, Events::default()).unwrap_err().kind(),
                 ErrorKind::PermissionDenied
             );
         }
@@ -262,7 +282,7 @@ mod tests {
             file.write_at(offset, &[0; SLOT_LEN]).unwrap();
         }
         file.sync().unwrap();
-        let loaded = Mark::load(&disk).unwrap();
+        let loaded = Mark::load(&disk, Events::default()).unwrap();
         assert_eq!(loaded.problem, Some(MarkProblem::Damaged));
         assert_eq!(loaded.confirmed_through, 0);
     }
@@ -288,7 +308,9 @@ mod tests {
             disk.crash().unwrap();
             let disk = disk.restart().unwrap();
             assert_eq!(
-                Mark::load(&disk).unwrap().confirmed_through,
+                Mark::load(&disk, Events::default())
+                    .unwrap()
+                    .confirmed_through,
                 3,
                 "seed {seed}"
             );

@@ -6,6 +6,7 @@ mod cache;
 pub mod checksum;
 pub mod db;
 pub mod disk;
+pub mod events;
 pub mod format;
 pub mod history;
 pub mod mark;

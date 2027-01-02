@@ -10,6 +10,7 @@ const MIB: u64 = 1024 * 1024;
 const NEVER: Options = Options {
     cache_frames: 1024,
     checkpoint_bytes: u64::MAX,
+    events: None,
 };
 
 fn fill(
