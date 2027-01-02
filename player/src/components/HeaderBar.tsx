@@ -6,9 +6,11 @@ import { UploadIcon } from "./Icons";
 interface HeaderBarProps {
   readonly scenarios: readonly BundledScenario[];
   readonly activeScenarioId: string;
+  readonly activeTitle: string;
   readonly customFileName: string | null;
   readonly activeSummary: string;
   readonly activeSource: string;
+  readonly onBackToOverview: () => void;
   readonly onSelectScenario: (id: string) => void;
   readonly onUploadFile: (file: File) => void;
 }
@@ -16,9 +18,11 @@ interface HeaderBarProps {
 export function HeaderBar({
   scenarios,
   activeScenarioId,
+  activeTitle,
   customFileName,
   activeSummary,
   activeSource,
+  onBackToOverview,
   onSelectScenario,
   onUploadFile,
 }: HeaderBarProps) {
@@ -33,18 +37,18 @@ export function HeaderBar({
   };
 
   return (
-    <header className="site-header">
-      <div className="header-top">
-        <div className="brand-block">
-          <h1 id="main-heading" tabIndex={-1}>
-            crashdb <span className="brand-divider" aria-hidden="true">/</span>{" "}
-            <span className="brand-sub">Crash Recovery Player</span>
-          </h1>
-          <p className="promise-line">
-            Kill the power mid-write. Everything confirmed survives; anything
-            unfinished disappears cleanly.
-          </p>
-        </div>
+    <header className="player-header">
+      <div className="player-header-top">
+        <a
+          href="#/"
+          className="back-overview-link"
+          onClick={(e) => {
+            e.preventDefault();
+            onBackToOverview();
+          }}
+        >
+          <span aria-hidden="true">←</span> Back to overview
+        </a>
 
         <div className="header-actions">
           <input
@@ -64,6 +68,16 @@ export function HeaderBar({
             <UploadIcon />
             <span>Load .jsonl</span>
           </button>
+        </div>
+      </div>
+
+      <div className="player-title-block">
+        <h1 id="main-heading" tabIndex={-1}>
+          {customFileName !== null ? customFileName : activeTitle}
+        </h1>
+        <div className="scenario-meta">
+          <p className="scenario-summary">{activeSummary}</p>
+          <span className="scenario-source mono">{activeSource}</span>
         </div>
       </div>
 
@@ -91,10 +105,6 @@ export function HeaderBar({
               Custom: {customFileName}
             </span>
           )}
-        </div>
-        <div className="scenario-meta">
-          <p className="scenario-summary">{activeSummary}</p>
-          <span className="scenario-source mono">{activeSource}</span>
         </div>
       </nav>
     </header>

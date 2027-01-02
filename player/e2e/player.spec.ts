@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
-test.describe("crashdb crash player", () => {
-  test("walks through an entire real scenario step by step with Next, Back, and keyboard", async ({
+test.describe("crashdb overview and crash player", () => {
+  test("opens overview first, navigates into a scenario subpage, and walks through every step", async ({
     page,
   }) => {
     const errors: string[] = [];
@@ -11,8 +11,17 @@ test.describe("crashdb crash player", () => {
     await expect(
       page.getByRole("heading", { level: 1, name: /crashdb/i }),
     ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Promise." }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Scenarios." }),
+    ).toBeVisible();
 
-    await page.getByRole("button", { name: "Crash before reply" }).click();
+    await page
+      .getByRole("link", { name: "Power cut after fsync, before reply" })
+      .click();
+    await expect(page).toHaveURL(/#\/player\/after-sync-crash$/);
     await expect(page.getByTestId("step-counter")).toHaveText("Step 0 / 78");
 
     const nextBtn = page.getByRole("button", { name: "Next", exact: true });
@@ -54,13 +63,21 @@ test.describe("crashdb crash player", () => {
     await page.keyboard.press("ArrowLeft");
     await expect(page.getByTestId("step-counter")).toHaveText("Step 76 / 78");
 
+    await page.getByRole("link", { name: /Back to overview/i }).click();
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Scenarios." }),
+    ).toBeVisible();
+
     expect(errors).toEqual([]);
   });
 
-  test("shows B+ tree split, refused condition, crash & recovery jumps on Full tour", async ({
+  test("opens Full tour from CTA and jumps to crash, recovery, and split B+ tree", async ({
     page,
   }) => {
     await page.goto("/");
+    await page
+      .getByRole("link", { name: /Open the interactive crash player/i })
+      .click();
     await expect(page.getByTestId("step-counter")).toHaveText("Step 0 / 169");
 
     await page.keyboard.press("c");
@@ -89,7 +106,7 @@ test.describe("crashdb crash player", () => {
   test("loads a custom .jsonl file and reports malformed uploads cleanly", async ({
     page,
   }) => {
-    await page.goto("/");
+    await page.goto("/#/player");
     await expect(page.getByTestId("step-counter")).toHaveText("Step 0 / 169");
 
     const fileInput = page.locator("#jsonl-upload");
@@ -128,19 +145,30 @@ test.describe("crashdb crash player", () => {
     await expect(page.getByRole("alert")).toContainText("crashdb-events");
   });
 
-  test("fits the viewport without horizontal overflow on desktop and mobile", async ({
+  test("fits desktop and mobile viewports without horizontal overflow on overview and player", async ({
     page,
   }) => {
     await page.goto("/");
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Scenarios." }),
+    ).toBeVisible();
+    const overviewOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
+    expect(overviewOverflow).toBeLessThanOrEqual(1);
+
+    await page
+      .getByRole("link", { name: /Open the interactive crash player/i })
+      .click();
     await expect(page.getByTestId("step-counter")).toHaveText("Step 0 / 169");
     await page.keyboard.press("End");
     await expect(page.getByTestId("promise-verdict")).toContainText(
       "Promise verified",
     );
 
-    const overflow = await page.evaluate(
+    const playerOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
     );
-    expect(overflow).toBeLessThanOrEqual(1);
+    expect(playerOverflow).toBeLessThanOrEqual(1);
   });
 });

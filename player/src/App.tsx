@@ -2,18 +2,23 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent } from "react";
 import { HeaderBar } from "./components/HeaderBar";
 import { MemoryAndLogPanel } from "./components/MemoryAndLogPanel";
+import { OverviewPage } from "./components/OverviewPage";
 import { PlaybackControls } from "./components/PlaybackControls";
 import { StoryBanner } from "./components/StoryBanner";
+import { TopBar } from "./components/TopBar";
 import { TransactionsPanel } from "./components/TransactionsPanel";
 import { TreeAndPagesPanel } from "./components/TreeAndPagesPanel";
 import { parseRecording } from "./engine/parser";
 import { buildTimeline } from "./engine/replay";
 import type { ParsedRecording, PlayerSnapshot } from "./engine/types";
+import { buildHash, parseHash } from "./routing";
+import type { AppRoute } from "./routing";
 import { BUNDLED_SCENARIOS } from "./scenarios";
 
 interface LoadedData {
   readonly recording: ParsedRecording;
   readonly snapshots: readonly PlayerSnapshot[];
+  readonly title: string;
   readonly summary: string;
   readonly source: string;
   readonly customFileName: string | null;
@@ -22,9 +27,13 @@ interface LoadedData {
 const DEFAULT_SCENARIO = BUNDLED_SCENARIOS[0];
 
 export function App() {
-  const [activeScenarioId, setActiveScenarioId] = useState<string>(
-    DEFAULT_SCENARIO.id,
+  const [route, setRoute] = useState<AppRoute>(() =>
+    parseHash(window.location.hash),
   );
+  const [activeScenarioId, setActiveScenarioId] = useState<string>(() => {
+    const initial = parseHash(window.location.hash);
+    return initial.view === "player" ? initial.scenarioId : DEFAULT_SCENARIO.id;
+  });
   const [loaded, setLoaded] = useState<LoadedData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [step, setStep] = useState(0);
@@ -33,6 +42,33 @@ export function App() {
   const [isDragging, setIsDragging] = useState(false);
   const loadSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const skipNextAutoLoadRef = useRef(false);
+
+  const navigate = useCallback((nextRoute: AppRoute) => {
+    const targetHash = buildHash(nextRoute);
+    if (window.location.hash !== targetHash) {
+      window.location.hash = targetHash;
+    }
+    setRoute(nextRoute);
+    if (nextRoute.view === "overview") {
+      setIsPlaying(false);
+      document.title = "crashdb — wind-up systems";
+    }
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const next = parseHash(window.location.hash);
+      setRoute(next);
+      if (next.view === "overview") {
+        setIsPlaying(false);
+        document.title = "crashdb — wind-up systems";
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
 
   const loadBundledScenario = useCallback(async (id: string) => {
     const scenario =
@@ -48,7 +84,9 @@ export function App() {
     setError(null);
 
     try {
-      const response = await fetch(scenario.file, { signal: controller.signal });
+      const response = await fetch(scenario.file, {
+        signal: controller.signal,
+      });
       if (!response.ok) {
         throw new Error(
           `Could not fetch ${scenario.file} (HTTP ${response.status}).`,
@@ -63,12 +101,13 @@ export function App() {
       setLoaded({
         recording,
         snapshots,
+        title: scenario.title,
         summary: scenario.summary,
         source: scenario.source,
         customFileName: null,
       });
       setStep(0);
-      document.title = `${scenario.shortTitle} | crashdb Crash Player`;
+      document.title = `${scenario.shortTitle} | crashdb`;
     } catch (err) {
       if (controller.signal.aborted || loadSeqRef.current !== seq) {
         return;
@@ -80,48 +119,80 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void loadBundledScenario(DEFAULT_SCENARIO.id);
+    if (route.view !== "player") {
+      document.title = "crashdb — wind-up systems";
+      return;
+    }
+    if (skipNextAutoLoadRef.current) {
+      skipNextAutoLoadRef.current = false;
+      return;
+    }
+    void loadBundledScenario(route.scenarioId);
+  }, [route, loadBundledScenario]);
+
+  useEffect(() => {
     return () => {
       abortRef.current?.abort();
     };
-  }, [loadBundledScenario]);
-
-  const handleUploadFile = useCallback((file: File) => {
-    loadSeqRef.current += 1;
-    const seq = loadSeqRef.current;
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setIsPlaying(false);
-    setError(null);
-    file
-      .text()
-      .then((text) => {
-        if (loadSeqRef.current !== seq) {
-          return;
-        }
-        const recording = parseRecording(text);
-        const snapshots = buildTimeline(recording);
-        setLoaded({
-          recording,
-          snapshots,
-          summary: `Loaded ${recording.events.length} recorded engine events from "${file.name}".`,
-          source: `custom file (${recording.events.length} events)`,
-          customFileName: file.name,
-        });
-        setStep(0);
-        document.title = `${file.name} | crashdb Crash Player`;
-      })
-      .catch((err) => {
-        if (loadSeqRef.current !== seq) {
-          return;
-        }
-        setError(
-          err instanceof Error
-            ? `Could not parse "${file.name}": ${err.message}`
-            : `Could not read "${file.name}".`,
-        );
-      });
   }, []);
+
+  const handleSelectScenario = useCallback(
+    (id: string) => {
+      const nextRoute: AppRoute = { view: "player", scenarioId: id };
+      const targetHash = buildHash(nextRoute);
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      }
+      setRoute(nextRoute);
+      void loadBundledScenario(id);
+    },
+    [loadBundledScenario],
+  );
+
+  const handleUploadFile = useCallback(
+    (file: File) => {
+      loadSeqRef.current += 1;
+      const seq = loadSeqRef.current;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      setIsPlaying(false);
+      setError(null);
+      if (route.view !== "player") {
+        skipNextAutoLoadRef.current = true;
+        navigate({ view: "player", scenarioId: activeScenarioId });
+      }
+      file
+        .text()
+        .then((text) => {
+          if (loadSeqRef.current !== seq) {
+            return;
+          }
+          const recording = parseRecording(text);
+          const snapshots = buildTimeline(recording);
+          setLoaded({
+            recording,
+            snapshots,
+            title: file.name,
+            summary: `Loaded ${recording.events.length} recorded engine events from "${file.name}".`,
+            source: `custom file (${recording.events.length} events)`,
+            customFileName: file.name,
+          });
+          setStep(0);
+          document.title = `${file.name} | crashdb`;
+        })
+        .catch((err) => {
+          if (loadSeqRef.current !== seq) {
+            return;
+          }
+          setError(
+            err instanceof Error
+              ? `Could not parse "${file.name}": ${err.message}`
+              : `Could not read "${file.name}".`,
+          );
+        });
+    },
+    [activeScenarioId, navigate, route.view],
+  );
 
   const totalSteps = loaded ? loaded.recording.events.length : 0;
 
@@ -156,7 +227,7 @@ export function App() {
   }, [step, totalSteps]);
 
   useEffect(() => {
-    if (!isPlaying || totalSteps === 0) {
+    if (!isPlaying || totalSteps === 0 || route.view !== "player") {
       return;
     }
     const intervalMs = Math.max(120, Math.round(700 / speed));
@@ -174,7 +245,7 @@ export function App() {
       });
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [isPlaying, speed, totalSteps]);
+  }, [isPlaying, route.view, speed, totalSteps]);
 
   const milestones = useMemo(
     () => loaded?.recording.milestones ?? [],
@@ -182,6 +253,7 @@ export function App() {
   );
 
   const keyActionsRef = useRef({
+    view: route.view,
     goToStep,
     handleBack,
     handleNext,
@@ -190,6 +262,7 @@ export function App() {
     totalSteps,
   });
   keyActionsRef.current = {
+    view: route.view,
     goToStep,
     handleBack,
     handleNext,
@@ -200,6 +273,10 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      const actions = keyActionsRef.current;
+      if (actions.view !== "player") {
+        return;
+      }
       const target = event.target;
       if (target instanceof HTMLInputElement && target.type === "range") {
         if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -217,8 +294,6 @@ export function App() {
       if (event.metaKey || event.ctrlKey || event.altKey) {
         return;
       }
-
-      const actions = keyActionsRef.current;
 
       switch (event.key) {
         case "ArrowRight":
@@ -304,85 +379,104 @@ export function App() {
 
   return (
     <div
-      className={`app-shell ${isDragging ? "is-dragging" : ""}`}
+      className={`wu-shell ${isDragging ? "is-dragging" : ""}`}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
       <a href="#main-heading" className="skip-link visually-hidden">
-        Skip to crash player
+        Skip to content
       </a>
 
-      <HeaderBar
-        scenarios={BUNDLED_SCENARIOS}
-        activeScenarioId={activeScenarioId}
-        customFileName={loaded?.customFileName ?? null}
-        activeSummary={loaded?.summary ?? DEFAULT_SCENARIO.summary}
-        activeSource={loaded?.source ?? DEFAULT_SCENARIO.source}
-        onSelectScenario={(id) => void loadBundledScenario(id)}
-        onUploadFile={handleUploadFile}
-      />
+      <TopBar route={route} onNavigate={navigate} />
 
-      <main className="main-content">
-        {error && (
-          <div className="error-banner" role="alert">
-            <strong>Could not load recording:</strong> {error}
-          </div>
-        )}
+      {route.view === "overview" ? (
+        <OverviewPage
+          scenarios={BUNDLED_SCENARIOS}
+          onOpenScenario={(id) => navigate({ view: "player", scenarioId: id })}
+          onUploadFile={handleUploadFile}
+        />
+      ) : (
+        <main id="main-content" className="player-main">
+          <HeaderBar
+            scenarios={BUNDLED_SCENARIOS}
+            activeScenarioId={activeScenarioId}
+            activeTitle={loaded?.title ?? DEFAULT_SCENARIO.title}
+            customFileName={loaded?.customFileName ?? null}
+            activeSummary={loaded?.summary ?? DEFAULT_SCENARIO.summary}
+            activeSource={loaded?.source ?? DEFAULT_SCENARIO.source}
+            onBackToOverview={() => navigate({ view: "overview" })}
+            onSelectScenario={handleSelectScenario}
+            onUploadFile={handleUploadFile}
+          />
 
-        {currentSnapshot ? (
-          <>
-            <PlaybackControls
-              step={step}
-              totalSteps={totalSteps}
-              isPlaying={isPlaying}
-              speed={speed}
-              milestones={milestones}
-              onStepChange={(next) => {
-                setIsPlaying(false);
-                goToStep(next);
-              }}
-              onBack={handleBack}
-              onNext={handleNext}
-              onTogglePlay={handleTogglePlay}
-              onSpeedChange={setSpeed}
-            />
+          {error && (
+            <div className="error-banner" role="alert">
+              <strong>Could not load recording:</strong> {error}
+            </div>
+          )}
 
-            <StoryBanner snapshot={currentSnapshot} isPlaying={isPlaying} />
+          {currentSnapshot ? (
+            <>
+              <PlaybackControls
+                step={step}
+                totalSteps={totalSteps}
+                isPlaying={isPlaying}
+                speed={speed}
+                milestones={milestones}
+                onStepChange={(next) => {
+                  setIsPlaying(false);
+                  goToStep(next);
+                }}
+                onBack={handleBack}
+                onNext={handleNext}
+                onTogglePlay={handleTogglePlay}
+                onSpeedChange={setSpeed}
+              />
 
-            <div className="workspace-grid">
-              <div className="workspace-primary">
-                <TreeAndPagesPanel snapshot={currentSnapshot} />
-                <TransactionsPanel snapshot={currentSnapshot} />
+              <StoryBanner snapshot={currentSnapshot} isPlaying={isPlaying} />
+
+              <div className="workspace-grid">
+                <div className="workspace-primary">
+                  <TreeAndPagesPanel snapshot={currentSnapshot} />
+                  <TransactionsPanel snapshot={currentSnapshot} />
+                </div>
+                <aside
+                  className="workspace-secondary"
+                  aria-label="Memory and safety log"
+                >
+                  <MemoryAndLogPanel snapshot={currentSnapshot} />
+                </aside>
               </div>
-              <aside className="workspace-secondary" aria-label="Memory and safety log">
-                <MemoryAndLogPanel snapshot={currentSnapshot} />
-              </aside>
-            </div>
-          </>
-        ) : (
-          !error && (
-            <div className="loading-state" role="status">
-              Loading recorded engine events…
-            </div>
-          )
-        )}
-      </main>
+            </>
+          ) : (
+            !error && (
+              <div className="loading-state" role="status">
+                Loading recorded engine events…
+              </div>
+            )
+          )}
+        </main>
+      )}
 
-      <footer className="site-footer">
-        <p>
-          All recordings are real outputs from{" "}
-          <a
-            href="https://github.com/MoviaQ/crashdb"
-            target="_blank"
-            rel="noreferrer"
-          >
-            crashdb
-          </a>{" "}
-          running against its simulated power-loss disk. Drop any{" "}
-          <span className="mono">.jsonl</span> recording onto this page to
-          replay it.
-        </p>
+      <footer className="wu-foot">
+        <div className="wu-foot-inner">
+          <p className="wu-foot-brand">crashdb</p>
+          <p className="wu-foot-small">
+            Real engine recordings against a simulated power-loss disk · drop
+            any <span className="mono">.jsonl</span> file to replay
+          </p>
+          <p className="wu-foot-small">
+            <a
+              href="https://github.com/MoviaQ/crashdb"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="wu-inline-link"
+            >
+              github.com/MoviaQ/crashdb ↗
+            </a>
+          </p>
+        </div>
       </footer>
     </div>
   );
