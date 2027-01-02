@@ -1,0 +1,132 @@
+{"format":"crashdb-events","version":1}
+{"n":1,"event":"page_write","file":"data.db","page":2,"kind":"leaf","keys":[]}
+{"n":2,"event":"superblock_write","file":"data.db","slot":0,"generation":1,"root":2}
+{"n":3,"event":"sync","file":"data.db"}
+{"n":4,"event":"superblock_write","file":"data.db","slot":1,"generation":2,"root":2}
+{"n":5,"event":"sync","file":"data.db"}
+{"n":6,"event":"mark_write","file":"data.mark","confirmed_through":0}
+{"n":7,"event":"mark_write","file":"data.mark","confirmed_through":0}
+{"n":8,"event":"sync","file":"data.mark"}
+{"n":9,"event":"begin","tx":1,"goal":"step 0"}
+{"n":10,"event":"change","tx":1,"key":"account-2","value":"balance 504"}
+{"n":11,"event":"journal_write","file":"data.wal","offset":0,"bytes":160}
+{"n":12,"event":"sync","file":"data.wal"}
+{"n":13,"event":"mark_write","file":"data.mark","confirmed_through":1}
+{"n":14,"event":"sync","file":"data.mark","when":"background"}
+{"n":15,"event":"confirmed","tx":1}
+{"n":16,"event":"begin","tx":2,"goal":"step 1"}
+{"n":17,"event":"change","tx":2,"key":"account-7","value":"balance 428"}
+{"n":18,"event":"journal_write","file":"data.wal","offset":160,"bytes":160}
+{"n":19,"event":"sync","file":"data.wal"}
+{"n":20,"event":"mark_write","file":"data.mark","confirmed_through":2}
+{"n":21,"event":"sync","file":"data.mark","when":"background"}
+{"n":22,"event":"confirmed","tx":2}
+{"n":23,"event":"begin","tx":3,"goal":"step 2"}
+{"n":24,"event":"change","tx":3,"key":"account-6","value":null}
+{"n":25,"event":"journal_write","file":"data.wal","offset":320,"bytes":147}
+{"n":26,"event":"sync","file":"data.wal"}
+{"n":27,"event":"mark_write","file":"data.mark","confirmed_through":3}
+{"n":28,"event":"sync","file":"data.mark","when":"background"}
+{"n":29,"event":"confirmed","tx":3}
+{"n":30,"event":"begin","tx":4,"goal":"step 3"}
+{"n":31,"event":"change","tx":4,"key":"account-2","value":"balance 122"}
+{"n":32,"event":"journal_write","file":"data.wal","offset":467,"bytes":160}
+{"n":33,"event":"sync","file":"data.wal"}
+{"n":34,"event":"mark_write","file":"data.mark","confirmed_through":4}
+{"n":35,"event":"sync","file":"data.mark","when":"background"}
+{"n":36,"event":"confirmed","tx":4}
+{"n":37,"event":"begin","tx":5,"goal":"step 4"}
+{"n":38,"event":"change","tx":5,"key":"account-2","value":"balance 736"}
+{"n":39,"event":"journal_write","file":"data.wal","offset":627,"bytes":160}
+{"n":40,"event":"sync","file":"data.wal"}
+{"n":41,"event":"mark_write","file":"data.mark","confirmed_through":5}
+{"n":42,"event":"sync","file":"data.mark","when":"background"}
+{"n":43,"event":"confirmed","tx":5}
+{"n":44,"event":"begin","tx":6,"goal":"step 5"}
+{"n":45,"event":"change","tx":6,"key":"account-2","value":"balance 13"}
+{"n":46,"event":"journal_write","file":"data.wal","offset":787,"bytes":159}
+{"n":47,"event":"sync","file":"data.wal"}
+{"n":48,"event":"mark_write","file":"data.mark","confirmed_through":6}
+{"n":49,"event":"sync","file":"data.mark","when":"background"}
+{"n":50,"event":"confirmed","tx":6}
+{"n":51,"event":"begin","tx":7,"goal":"step 6"}
+{"n":52,"event":"change","tx":7,"key":"account-6","value":null}
+{"n":53,"event":"journal_write","file":"data.wal","offset":946,"bytes":147}
+{"n":54,"event":"sync","file":"data.wal"}
+{"n":55,"event":"mark_write","file":"data.mark","confirmed_through":7}
+{"n":56,"event":"sync","file":"data.mark","when":"background"}
+{"n":57,"event":"confirmed","tx":7}
+{"n":58,"event":"begin","tx":8,"goal":"step 7"}
+{"n":59,"event":"change","tx":8,"key":"account-0","value":"balance 164"}
+{"n":60,"event":"journal_write","file":"data.wal","offset":1093,"bytes":160}
+{"n":61,"event":"sync","file":"data.wal"}
+{"n":62,"event":"mark_write","file":"data.mark","confirmed_through":8}
+{"n":63,"event":"sync","file":"data.mark","when":"background"}
+{"n":64,"event":"confirmed","tx":8}
+{"n":65,"event":"begin","tx":9,"goal":"step 8"}
+{"n":66,"event":"change","tx":9,"key":"account-2","value":null}
+{"n":67,"event":"journal_write","file":"data.wal","offset":1253,"bytes":147}
+{"n":68,"event":"sync","file":"data.wal"}
+{"n":69,"event":"mark_write","file":"data.mark","confirmed_through":9}
+{"n":70,"event":"sync","file":"data.mark","when":"background"}
+{"n":71,"event":"confirmed","tx":9}
+{"n":72,"event":"begin","tx":10,"goal":"step 9"}
+{"n":73,"event":"change","tx":10,"key":"account-6","value":"balance 42"}
+{"n":74,"event":"journal_write","file":"data.wal","offset":1400,"bytes":159}
+{"n":75,"event":"sync","file":"data.wal"}
+{"n":76,"event":"mark_write","file":"data.mark","confirmed_through":10}
+{"n":77,"event":"sync","file":"data.mark","when":"background"}
+{"n":78,"event":"confirmed","tx":10}
+{"n":79,"event":"begin","tx":11,"goal":"step 10"}
+{"n":80,"event":"change","tx":11,"key":"account-7","value":"balance 798"}
+{"n":81,"event":"journal_write","file":"data.wal","offset":1559,"bytes":161}
+{"n":82,"event":"sync","file":"data.wal"}
+{"n":83,"event":"mark_write","file":"data.mark","confirmed_through":11}
+{"n":84,"event":"sync","file":"data.mark","when":"background"}
+{"n":85,"event":"confirmed","tx":11}
+{"n":86,"event":"begin","tx":12,"goal":"step 11"}
+{"n":87,"event":"change","tx":12,"key":"account-4","value":"balance 966"}
+{"n":88,"event":"journal_write","file":"data.wal","offset":1720,"bytes":161}
+{"n":89,"event":"sync","file":"data.wal"}
+{"n":90,"event":"mark_write","file":"data.mark","confirmed_through":12}
+{"n":91,"event":"sync","file":"data.mark","when":"background"}
+{"n":92,"event":"confirmed","tx":12}
+{"n":93,"event":"begin","tx":13,"goal":"step 12"}
+{"n":94,"event":"change","tx":13,"key":"account-3","value":"balance 297"}
+{"n":95,"event":"journal_write","file":"data.wal","offset":1881,"bytes":161}
+{"n":96,"event":"sync","file":"data.wal"}
+{"n":97,"event":"unknown","goal":"step 12","reason":"the disk failed during commit (simulated power loss): the change may or may not be saved. Open the database again and check before retrying"}
+{"n":98,"event":"crash"}
+{"n":99,"event":"open"}
+{"n":100,"event":"replayed","tx":1}
+{"n":101,"event":"replayed","tx":2}
+{"n":102,"event":"replayed","tx":3}
+{"n":103,"event":"replayed","tx":4}
+{"n":104,"event":"replayed","tx":5}
+{"n":105,"event":"replayed","tx":6}
+{"n":106,"event":"replayed","tx":7}
+{"n":107,"event":"replayed","tx":8}
+{"n":108,"event":"replayed","tx":9}
+{"n":109,"event":"replayed","tx":10}
+{"n":110,"event":"replayed","tx":11}
+{"n":111,"event":"replayed","tx":12}
+{"n":112,"event":"journal_write","file":"data.wal","offset":0,"bytes":1881}
+{"n":113,"event":"sync","file":"data.wal"}
+{"n":114,"event":"mark_write","file":"data.mark","confirmed_through":12}
+{"n":115,"event":"sync","file":"data.mark","when":"background"}
+{"n":116,"event":"open_end"}
+{"n":117,"event":"checkpoint_start"}
+{"n":118,"event":"superblock_write","file":"data.db","slot":1,"generation":2,"root":2}
+{"n":119,"event":"sync","file":"data.db"}
+{"n":120,"event":"page_load","page":2}
+{"n":121,"event":"page_load","page":3}
+{"n":122,"event":"page_write","file":"data.db","page":3,"kind":"leaf","keys":["_history/00000000000000000001/0000","_history/00000000000000000001/0001","_history/00000000000000000002/0000","_history/00000000000000000002/0001","_history/00000000000000000003/0000","_history/00000000000000000003/0001","_history/00000000000000000004/0000","_history/00000000000000000004/0001","_history/00000000000000000005/0000","_history/00000000000000000005/0001","_history/00000000000000000006/0000","_history/00000000000000000006/0001","_history/00000000000000000007/0000","_history/00000000000000000007/0001","_history/00000000000000000008/0000","_history/00000000000000000008/0001","_history/00000000000000000009/0000","_history/00000000000000000009/0001","_history/00000000000000000010/0000","_history/00000000000000000010/0001","_history/00000000000000000011/0000","_history/00000000000000000011/0001","_history/00000000000000000012/0000","_history/00000000000000000012/0001","account-0","account-4","account-6","account-7"]}
+{"n":123,"event":"sync","file":"data.db"}
+{"n":124,"event":"superblock_write","file":"data.db","slot":0,"generation":3,"root":3}
+{"n":125,"event":"sync","file":"data.db"}
+{"n":126,"event":"page_evict","page":2}
+{"n":127,"event":"mark_write","file":"data.mark","confirmed_through":12}
+{"n":128,"event":"sync","file":"data.mark"}
+{"n":129,"event":"truncate","file":"data.wal"}
+{"n":130,"event":"sync","file":"data.wal"}
+{"n":131,"event":"checkpoint_end"}

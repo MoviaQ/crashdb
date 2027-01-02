@@ -1,0 +1,170 @@
+{"format":"crashdb-events","version":1}
+{"n":1,"event":"page_write","file":"data.db","page":2,"kind":"leaf","keys":[]}
+{"n":2,"event":"superblock_write","file":"data.db","slot":0,"generation":1,"root":2}
+{"n":3,"event":"sync","file":"data.db"}
+{"n":4,"event":"superblock_write","file":"data.db","slot":1,"generation":2,"root":2}
+{"n":5,"event":"sync","file":"data.db"}
+{"n":6,"event":"mark_write","file":"data.mark","confirmed_through":0}
+{"n":7,"event":"mark_write","file":"data.mark","confirmed_through":0}
+{"n":8,"event":"sync","file":"data.mark"}
+{"n":9,"event":"begin","tx":1,"goal":"Load catalog: coffee & tea"}
+{"n":10,"event":"change","tx":1,"key":"item/01","value":"Product #01 | price=$13.25 | aisle=beverages | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":11,"event":"change","tx":1,"key":"item/02","value":"Product #02 | price=$14.50 | aisle=beverages | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":12,"event":"change","tx":1,"key":"item/03","value":"Product #03 | price=$15.75 | aisle=beverages | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":13,"event":"change","tx":1,"key":"item/04","value":"Product #04 | price=$17.00 | aisle=beverages | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":14,"event":"change","tx":1,"key":"item/05","value":"Product #05 | price=$18.25 | aisle=beverages | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":15,"event":"change","tx":1,"key":"item/06","value":"Product #06 | price=$19.50 | aisle=beverages | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":16,"event":"change","tx":1,"key":"item/07","value":"Product #07 | price=$20.75 | aisle=beverages | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":17,"event":"change","tx":1,"key":"item/08","value":"Product #08 | price=$22.00 | aisle=beverages | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":18,"event":"journal_write","file":"data.wal","offset":0,"bytes":1656}
+{"n":19,"event":"sync","file":"data.wal"}
+{"n":20,"event":"mark_write","file":"data.mark","confirmed_through":1}
+{"n":21,"event":"sync","file":"data.mark","when":"background"}
+{"n":22,"event":"confirmed","tx":1}
+{"n":23,"event":"begin","tx":2,"goal":"Load catalog: bakery"}
+{"n":24,"event":"change","tx":2,"key":"item/09","value":"Product #09 | price=$23.25 | aisle=bakery | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":25,"event":"change","tx":2,"key":"item/10","value":"Product #10 | price=$24.50 | aisle=bakery | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":26,"event":"change","tx":2,"key":"item/11","value":"Product #11 | price=$25.75 | aisle=bakery | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":27,"event":"change","tx":2,"key":"item/12","value":"Product #12 | price=$27.00 | aisle=bakery | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":28,"event":"change","tx":2,"key":"item/13","value":"Product #13 | price=$28.25 | aisle=bakery | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":29,"event":"change","tx":2,"key":"item/14","value":"Product #14 | price=$29.50 | aisle=bakery | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":30,"event":"change","tx":2,"key":"item/15","value":"Product #15 | price=$30.75 | aisle=bakery | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":31,"event":"change","tx":2,"key":"item/16","value":"Product #16 | price=$32.00 | aisle=bakery | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":32,"event":"journal_write","file":"data.wal","offset":1656,"bytes":1626}
+{"n":33,"event":"sync","file":"data.wal"}
+{"n":34,"event":"mark_write","file":"data.mark","confirmed_through":2}
+{"n":35,"event":"sync","file":"data.mark","when":"background"}
+{"n":36,"event":"confirmed","tx":2}
+{"n":37,"event":"checkpoint_start"}
+{"n":38,"event":"page_load","page":2}
+{"n":39,"event":"page_load","page":3}
+{"n":40,"event":"page_write","file":"data.db","page":3,"kind":"leaf","keys":["_history/00000000000000000001/0000","_history/00000000000000000001/0001","_history/00000000000000000001/0002","_history/00000000000000000001/0003","_history/00000000000000000001/0004","_history/00000000000000000001/0005","_history/00000000000000000001/0006","_history/00000000000000000001/0007","_history/00000000000000000001/0008","_history/00000000000000000002/0000","_history/00000000000000000002/0001","_history/00000000000000000002/0002","_history/00000000000000000002/0003","_history/00000000000000000002/0004","_history/00000000000000000002/0005","_history/00000000000000000002/0006","_history/00000000000000000002/0007","_history/00000000000000000002/0008","item/01","item/02","item/03","item/04","item/05","item/06","item/07","item/08","item/09","item/10","item/11","item/12","item/13","item/14","item/15","item/16"]}
+{"n":41,"event":"sync","file":"data.db"}
+{"n":42,"event":"superblock_write","file":"data.db","slot":0,"generation":3,"root":3}
+{"n":43,"event":"sync","file":"data.db"}
+{"n":44,"event":"page_evict","page":2}
+{"n":45,"event":"mark_write","file":"data.mark","confirmed_through":2}
+{"n":46,"event":"sync","file":"data.mark"}
+{"n":47,"event":"truncate","file":"data.wal"}
+{"n":48,"event":"sync","file":"data.wal"}
+{"n":49,"event":"checkpoint_end"}
+{"n":50,"event":"begin","tx":3,"goal":"Load catalog: pantry"}
+{"n":51,"event":"change","tx":3,"key":"item/17","value":"Product #17 | price=$33.25 | aisle=pantry | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":52,"event":"change","tx":3,"key":"item/18","value":"Product #18 | price=$34.50 | aisle=pantry | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":53,"event":"change","tx":3,"key":"item/19","value":"Product #19 | price=$35.75 | aisle=pantry | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":54,"event":"change","tx":3,"key":"item/20","value":"Product #20 | price=$37.00 | aisle=pantry | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":55,"event":"change","tx":3,"key":"item/21","value":"Product #21 | price=$38.25 | aisle=pantry | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":56,"event":"change","tx":3,"key":"item/22","value":"Product #22 | price=$39.50 | aisle=pantry | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":57,"event":"change","tx":3,"key":"item/23","value":"Product #23 | price=$40.75 | aisle=pantry | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":58,"event":"change","tx":3,"key":"item/24","value":"Product #24 | price=$42.00 | aisle=pantry | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":59,"event":"journal_write","file":"data.wal","offset":0,"bytes":1626}
+{"n":60,"event":"sync","file":"data.wal"}
+{"n":61,"event":"mark_write","file":"data.mark","confirmed_through":3}
+{"n":62,"event":"sync","file":"data.mark","when":"background"}
+{"n":63,"event":"confirmed","tx":3}
+{"n":64,"event":"begin","tx":4,"goal":"Load catalog: spices"}
+{"n":65,"event":"change","tx":4,"key":"item/25","value":"Product #25 | price=$43.25 | aisle=spices | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":66,"event":"change","tx":4,"key":"item/26","value":"Product #26 | price=$44.50 | aisle=spices | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":67,"event":"change","tx":4,"key":"item/27","value":"Product #27 | price=$45.75 | aisle=spices | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":68,"event":"change","tx":4,"key":"item/28","value":"Product #28 | price=$47.00 | aisle=spices | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":69,"event":"change","tx":4,"key":"item/29","value":"Product #29 | price=$48.25 | aisle=spices | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":70,"event":"change","tx":4,"key":"item/30","value":"Product #30 | price=$49.50 | aisle=spices | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":71,"event":"change","tx":4,"key":"item/31","value":"Product #31 | price=$50.75 | aisle=spices | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":72,"event":"change","tx":4,"key":"item/32","value":"Product #32 | price=$52.00 | aisle=spices | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":73,"event":"journal_write","file":"data.wal","offset":1626,"bytes":1626}
+{"n":74,"event":"sync","file":"data.wal"}
+{"n":75,"event":"mark_write","file":"data.mark","confirmed_through":4}
+{"n":76,"event":"sync","file":"data.mark","when":"background"}
+{"n":77,"event":"confirmed","tx":4}
+{"n":78,"event":"checkpoint_start"}
+{"n":79,"event":"page_load","page":2}
+{"n":80,"event":"page_load","page":4}
+{"n":81,"event":"page_load","page":5}
+{"n":82,"event":"page_write","file":"data.db","page":2,"kind":"leaf","keys":["_history/00000000000000000001/0000","_history/00000000000000000001/0001","_history/00000000000000000001/0002","_history/00000000000000000001/0003","_history/00000000000000000001/0004","_history/00000000000000000001/0005","_history/00000000000000000001/0006","_history/00000000000000000001/0007","_history/00000000000000000001/0008","_history/00000000000000000002/0000","_history/00000000000000000002/0001","_history/00000000000000000002/0002","_history/00000000000000000002/0003","_history/00000000000000000002/0004","_history/00000000000000000002/0005","_history/00000000000000000002/0006","_history/00000000000000000002/0007","_history/00000000000000000002/0008","_history/00000000000000000003/0000","_history/00000000000000000003/0001","_history/00000000000000000003/0002","_history/00000000000000000003/0003","_history/00000000000000000003/0004","_history/00000000000000000003/0005","_history/00000000000000000003/0006","_history/00000000000000000003/0007","_history/00000000000000000003/0008","_history/00000000000000000004/0000","_history/00000000000000000004/0001","_history/00000000000000000004/0002","_history/00000000000000000004/0003","_history/00000000000000000004/0004","_history/00000000000000000004/0005","_history/00000000000000000004/0006","_history/00000000000000000004/0007","_history/00000000000000000004/0008","item/01","item/02","item/03","item/04","item/05","item/06","item/07","item/08","item/09","item/10"]}
+{"n":83,"event":"page_write","file":"data.db","page":4,"kind":"leaf","keys":["item/11","item/12","item/13","item/14","item/15","item/16","item/17","item/18","item/19","item/20","item/21","item/22","item/23","item/24","item/25","item/26","item/27","item/28","item/29","item/30","item/31","item/32"]}
+{"n":84,"event":"page_write","file":"data.db","page":5,"kind":"internal","keys":["","item/11"]}
+{"n":85,"event":"sync","file":"data.db"}
+{"n":86,"event":"superblock_write","file":"data.db","slot":1,"generation":4,"root":5}
+{"n":87,"event":"sync","file":"data.db"}
+{"n":88,"event":"page_evict","page":3}
+{"n":89,"event":"mark_write","file":"data.mark","confirmed_through":4}
+{"n":90,"event":"sync","file":"data.mark"}
+{"n":91,"event":"truncate","file":"data.wal"}
+{"n":92,"event":"sync","file":"data.wal"}
+{"n":93,"event":"checkpoint_end"}
+{"n":94,"event":"begin","tx":5,"goal":"Load catalog: seasonal"}
+{"n":95,"event":"change","tx":5,"key":"item/33","value":"Product #33 | price=$53.25 | aisle=seasonal | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":96,"event":"change","tx":5,"key":"item/34","value":"Product #34 | price=$54.50 | aisle=seasonal | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":97,"event":"change","tx":5,"key":"item/35","value":"Product #35 | price=$55.75 | aisle=seasonal | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":98,"event":"change","tx":5,"key":"item/36","value":"Product #36 | price=$57.00 | aisle=seasonal | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":99,"event":"change","tx":5,"key":"item/37","value":"Product #37 | price=$58.25 | aisle=seasonal | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":100,"event":"change","tx":5,"key":"item/38","value":"Product #38 | price=$59.50 | aisle=seasonal | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":101,"event":"change","tx":5,"key":"item/39","value":"Product #39 | price=$60.75 | aisle=seasonal | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":102,"event":"change","tx":5,"key":"item/40","value":"Product #40 | price=$62.00 | aisle=seasonal | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":103,"event":"journal_write","file":"data.wal","offset":0,"bytes":1644}
+{"n":104,"event":"sync","file":"data.wal"}
+{"n":105,"event":"mark_write","file":"data.mark","confirmed_through":5}
+{"n":106,"event":"sync","file":"data.mark","when":"background"}
+{"n":107,"event":"confirmed","tx":5}
+{"n":108,"event":"begin","tx":6,"goal":"Apply 15% winter discount to item/01"}
+{"n":109,"event":"change","tx":6,"key":"item/01","value":"Product #01 | price=$11.25 | aisle=beverages | status=winter-sale | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail"}
+{"n":110,"event":"journal_write","file":"data.wal","offset":1644,"bytes":327}
+{"n":111,"event":"sync","file":"data.wal"}
+{"n":112,"event":"mark_write","file":"data.mark","confirmed_through":6}
+{"n":113,"event":"sync","file":"data.mark","when":"background"}
+{"n":114,"event":"confirmed","tx":6}
+{"n":115,"event":"refused","goal":"Retry winter discount with stale price","reason":"condition failed for key \"item/01\": expected \"Product #01 | price=$13.25 | aisle=beverages | status=active | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail\", found \"Product #01 | price=$11.25 | aisle=beverages | status=winter-sale | notes=warehouse-north-verified-catalog-entry-ready-for-fulfillment-and-audit-trail\". Nothing was written."}
+{"n":116,"event":"begin","tx":7,"goal":"Remove discontinued item/07"}
+{"n":117,"event":"change","tx":7,"key":"item/07","value":null}
+{"n":118,"event":"journal_write","file":"data.wal","offset":1971,"bytes":166}
+{"n":119,"event":"sync","file":"data.wal"}
+{"n":120,"event":"mark_write","file":"data.mark","confirmed_through":7}
+{"n":121,"event":"sync","file":"data.mark","when":"background"}
+{"n":122,"event":"confirmed","tx":7}
+{"n":123,"event":"checkpoint_start"}
+{"n":124,"event":"page_load","page":3}
+{"n":125,"event":"page_evict","page":5}
+{"n":126,"event":"page_load","page":6}
+{"n":127,"event":"page_evict","page":2}
+{"n":128,"event":"page_load","page":7}
+{"n":129,"event":"page_write","file":"data.db","page":3,"kind":"leaf","keys":["_history/00000000000000000001/0000","_history/00000000000000000001/0001","_history/00000000000000000001/0002","_history/00000000000000000001/0003","_history/00000000000000000001/0004","_history/00000000000000000001/0005","_history/00000000000000000001/0006","_history/00000000000000000001/0007","_history/00000000000000000001/0008","_history/00000000000000000002/0000","_history/00000000000000000002/0001","_history/00000000000000000002/0002","_history/00000000000000000002/0003","_history/00000000000000000002/0004","_history/00000000000000000002/0005","_history/00000000000000000002/0006","_history/00000000000000000002/0007","_history/00000000000000000002/0008","_history/00000000000000000003/0000","_history/00000000000000000003/0001","_history/00000000000000000003/0002","_history/00000000000000000003/0003","_history/00000000000000000003/0004","_history/00000000000000000003/0005","_history/00000000000000000003/0006","_history/00000000000000000003/0007","_history/00000000000000000003/0008","_history/00000000000000000004/0000","_history/00000000000000000004/0001","_history/00000000000000000004/0002","_history/00000000000000000004/0003","_history/00000000000000000004/0004","_history/00000000000000000004/0005","_history/00000000000000000004/0006","_history/00000000000000000004/0007","_history/00000000000000000004/0008","_history/00000000000000000005/0000","_history/00000000000000000005/0001","_history/00000000000000000005/0002","_history/00000000000000000005/0003","_history/00000000000000000005/0004","_history/00000000000000000005/0005","_history/00000000000000000005/0006","_history/00000000000000000005/0007","_history/00000000000000000005/0008","_history/00000000000000000006/0000","_history/00000000000000000006/0001","_history/00000000000000000007/0000","_history/00000000000000000007/0001","item/01","item/02","item/03","item/04","item/05","item/06","item/08","item/09","item/10"]}
+{"n":130,"event":"page_evict","page":3}
+{"n":131,"event":"page_evict","page":6}
+{"n":132,"event":"page_evict","page":7}
+{"n":133,"event":"refused","goal":"Flash sale on item/02 (interrupted by power loss)","reason":"storage error: disk error: simulated power loss"}
+{"n":134,"event":"crash"}
+{"n":135,"event":"open"}
+{"n":136,"event":"replayed","tx":5}
+{"n":137,"event":"replayed","tx":6}
+{"n":138,"event":"replayed","tx":7}
+{"n":139,"event":"journal_write","file":"data.wal","offset":0,"bytes":2137}
+{"n":140,"event":"sync","file":"data.wal"}
+{"n":141,"event":"mark_write","file":"data.mark","confirmed_through":7}
+{"n":142,"event":"sync","file":"data.mark","when":"background"}
+{"n":143,"event":"open_end"}
+{"n":144,"event":"checkpoint_start"}
+{"n":145,"event":"superblock_write","file":"data.db","slot":1,"generation":4,"root":5}
+{"n":146,"event":"sync","file":"data.db"}
+{"n":147,"event":"page_load","page":5}
+{"n":148,"event":"page_load","page":2}
+{"n":149,"event":"page_load","page":3}
+{"n":150,"event":"page_load","page":4}
+{"n":151,"event":"page_evict","page":5}
+{"n":152,"event":"page_load","page":6}
+{"n":153,"event":"page_evict","page":2}
+{"n":154,"event":"page_load","page":7}
+{"n":155,"event":"page_write","file":"data.db","page":3,"kind":"leaf","keys":["_history/00000000000000000001/0000","_history/00000000000000000001/0001","_history/00000000000000000001/0002","_history/00000000000000000001/0003","_history/00000000000000000001/0004","_history/00000000000000000001/0005","_history/00000000000000000001/0006","_history/00000000000000000001/0007","_history/00000000000000000001/0008","_history/00000000000000000002/0000","_history/00000000000000000002/0001","_history/00000000000000000002/0002","_history/00000000000000000002/0003","_history/00000000000000000002/0004","_history/00000000000000000002/0005","_history/00000000000000000002/0006","_history/00000000000000000002/0007","_history/00000000000000000002/0008","_history/00000000000000000003/0000","_history/00000000000000000003/0001","_history/00000000000000000003/0002","_history/00000000000000000003/0003","_history/00000000000000000003/0004","_history/00000000000000000003/0005","_history/00000000000000000003/0006","_history/00000000000000000003/0007","_history/00000000000000000003/0008","_history/00000000000000000004/0000","_history/00000000000000000004/0001","_history/00000000000000000004/0002","_history/00000000000000000004/0003","_history/00000000000000000004/0004","_history/00000000000000000004/0005","_history/00000000000000000004/0006","_history/00000000000000000004/0007","_history/00000000000000000004/0008","_history/00000000000000000005/0000","_history/00000000000000000005/0001","_history/00000000000000000005/0002","_history/00000000000000000005/0003","_history/00000000000000000005/0004","_history/00000000000000000005/0005","_history/00000000000000000005/0006","_history/00000000000000000005/0007","_history/00000000000000000005/0008","_history/00000000000000000006/0000","_history/00000000000000000006/0001","_history/00000000000000000007/0000","_history/00000000000000000007/0001","item/01","item/02","item/03","item/04","item/05","item/06","item/08","item/09","item/10"]}
+{"n":156,"event":"page_evict","page":3}
+{"n":157,"event":"page_load","page":8}
+{"n":158,"event":"page_write","file":"data.db","page":6,"kind":"leaf","keys":["item/11","item/12","item/13","item/14","item/15","item/16","item/17","item/18","item/19","item/20","item/21","item/22","item/23","item/24","item/25"]}
+{"n":159,"event":"page_write","file":"data.db","page":7,"kind":"leaf","keys":["item/26","item/27","item/28","item/29","item/30","item/31","item/32","item/33","item/34","item/35","item/36","item/37","item/38","item/39","item/40"]}
+{"n":160,"event":"page_write","file":"data.db","page":8,"kind":"internal","keys":["","item/11","item/26"]}
+{"n":161,"event":"sync","file":"data.db"}
+{"n":162,"event":"superblock_write","file":"data.db","slot":0,"generation":5,"root":8}
+{"n":163,"event":"sync","file":"data.db"}
+{"n":164,"event":"page_evict","page":4}
+{"n":165,"event":"mark_write","file":"data.mark","confirmed_through":7}
+{"n":166,"event":"sync","file":"data.mark"}
+{"n":167,"event":"truncate","file":"data.wal"}
+{"n":168,"event":"sync","file":"data.wal"}
+{"n":169,"event":"checkpoint_end"}
