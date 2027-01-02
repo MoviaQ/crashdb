@@ -23,7 +23,6 @@ IGNORE = re.compile(r"#\s*\[\s*(?:cfg_attr\s*\([^\]]*?,\s*)?ignore\s*[\]=,)]")
 KANBAN_HEADINGS = (
     "Zasady przejmowania",
     "W toku",
-    "Przegląd",
     "Gotowe",
     "Gotowe do wzięcia",
     "Backlog",

@@ -66,9 +66,8 @@ class CheckRepoTest(unittest.TestCase):
             [
                 "## Zasady przejmowania",
                 "## W toku",
-                "## Przegląd",
-                "| CD-001 | x |",
                 "## Gotowe",
+                "| CD-001 | x |",
                 "## Gotowe do wzięcia",
                 "## Backlog",
                 "### Etap 6",
@@ -81,23 +80,22 @@ class CheckRepoTest(unittest.TestCase):
         ) + "\n"
         self.assertEqual(self.board(canonical, cards), [])
 
-        duplicate = canonical + "## Przegląd\n## Gotowe\n"
+        duplicate = canonical + "## Gotowe\n## W toku\n"
         dup_errors = self.board(duplicate, cards)
-        self.assertIn("KANBAN.md: duplicate heading '## Przegląd' (2 times)", dup_errors)
         self.assertIn("KANBAN.md: duplicate heading '## Gotowe' (2 times)", dup_errors)
+        self.assertIn("KANBAN.md: duplicate heading '## W toku' (2 times)", dup_errors)
 
-        unknown = canonical + "## Inne\n"
+        unknown = canonical + "## Przegląd\n"
         self.assertEqual(
             self.board(unknown, cards),
-            ["KANBAN.md: unknown heading '## Inne'"],
+            ["KANBAN.md: unknown heading '## Przegląd'"],
         )
 
         wrong_order = "\n".join(
             [
                 "## Zasady przejmowania",
-                "## W toku",
                 "## Gotowe",
-                "## Przegląd",
+                "## W toku",
                 "| CD-001 | x |",
                 "## Gotowe do wzięcia",
                 "## Backlog",
