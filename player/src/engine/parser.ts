@@ -72,7 +72,22 @@ function readByteList(
   return value.map((item) => readByteValue(item, field, line));
 }
 
-function parseEventLine(raw: string, line: number): CrashEvent {
+function readSuperblockSlot(
+  obj: Record<string, unknown>,
+  line: number,
+): 0 | 1 {
+  const slot = readNonNegativeInt(obj, "slot", line);
+  if (slot !== 0 && slot !== 1) {
+    throw new Error(`Line ${line}: expected superblock slot 0 or 1, got ${slot}.`);
+  }
+  return slot;
+}
+
+function parseEventLine(
+  raw: string,
+  line: number,
+  expectedN: number,
+): CrashEvent {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -84,6 +99,11 @@ function parseEventLine(raw: string, line: number): CrashEvent {
   }
 
   const n = readNonNegativeInt(parsed, "n", line);
+  if (n !== expectedN) {
+    throw new Error(
+      `Line ${line}: expected consecutive event number n=${expectedN}, got ${n}.`,
+    );
+  }
   const event = readString(parsed, "event", line);
 
   switch (event) {
@@ -160,7 +180,7 @@ function parseEventLine(raw: string, line: number): CrashEvent {
         n,
         event,
         file: readString(parsed, "file", line),
-        slot: readNonNegativeInt(parsed, "slot", line),
+        slot: readSuperblockSlot(parsed, line),
         generation: readNonNegativeInt(parsed, "generation", line),
         root: readNonNegativeInt(parsed, "root", line),
       };
@@ -259,7 +279,7 @@ export function parseRecording(text: string): ParsedRecording {
     if (raw === undefined) {
       continue;
     }
-    const ev = parseEventLine(raw, i + 1);
+    const ev = parseEventLine(raw, i + 1, i);
     events.push(ev);
     const step = events.length;
 

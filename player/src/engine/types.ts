@@ -64,7 +64,7 @@ export interface SuperblockWriteEvent {
   readonly n: number;
   readonly event: "superblock_write";
   readonly file: string;
-  readonly slot: number;
+  readonly slot: 0 | 1;
   readonly generation: number;
   readonly root: number;
 }

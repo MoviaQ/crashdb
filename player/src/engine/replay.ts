@@ -57,6 +57,7 @@ interface MutableWalSegment {
 interface EngineState {
   phase: EnginePhase;
   inCheckpoint: boolean;
+  checkpointWrittenPages: Set<number>;
   superblocks: [SuperblockSlot | null, SuperblockSlot | null];
   syncedSuperblocks: [SuperblockSlot | null, SuperblockSlot | null];
   pages: Map<number, MutablePage>;
@@ -150,12 +151,6 @@ function computeTreeAndRoles(state: EngineState): {
   const stagingIds = new Set<number>();
   const branches: TreeBranch[] = [];
 
-  for (const page of state.pages.values()) {
-    if (!page.cleared && !page.synced && state.inCheckpoint) {
-      stagingIds.add(page.pageId);
-    }
-  }
-
   if (rootPage && !rootPage.cleared) {
     if (rootPage.kind === "leaf") {
       activeLeafIds.add(rootPage.pageId);
@@ -211,6 +206,21 @@ function computeTreeAndRoles(state: EngineState): {
           leafPageIds: bucketMap[i] ?? [],
         });
       }
+    }
+  }
+
+  for (const page of state.pages.values()) {
+    if (page.cleared) {
+      continue;
+    }
+    if (page.pageId === rootId || activeLeafIds.has(page.pageId)) {
+      continue;
+    }
+    if (
+      !page.synced ||
+      (state.inCheckpoint && state.checkpointWrittenPages.has(page.pageId))
+    ) {
+      stagingIds.add(page.pageId);
     }
   }
 
@@ -744,6 +754,9 @@ function applyEvent(
         page.unreadable = ev.unreadable;
       }
       state.pages.set(ev.page, page);
+      if (state.inCheckpoint) {
+        state.checkpointWrittenPages.add(ev.page);
+      }
       break;
     }
     case "page_clear": {
@@ -773,9 +786,8 @@ function applyEvent(
       if (state.phase === "idle") {
         state.phase = "initializing";
       }
-      const slot: 0 | 1 = ev.slot === 0 ? 0 : 1;
-      state.superblocks[slot] = {
-        slot,
+      state.superblocks[ev.slot] = {
+        slot: ev.slot,
         generation: ev.generation,
         root: ev.root,
         synced: false,
@@ -851,11 +863,13 @@ function applyEvent(
     }
     case "checkpoint_start": {
       state.inCheckpoint = true;
+      state.checkpointWrittenPages.clear();
       state.phase = "checkpointing";
       break;
     }
     case "checkpoint_end": {
       state.inCheckpoint = false;
+      state.checkpointWrittenPages.clear();
       for (const tx of state.transactions) {
         if (tx.confirmedAtStep !== null || tx.status === "replayed") {
           tx.checkpointed = true;
@@ -867,6 +881,7 @@ function applyEvent(
     case "crash": {
       state.crashHappened = true;
       state.inCheckpoint = false;
+      state.checkpointWrittenPages.clear();
       state.phase = "crashed";
       state.cacheFrames = [];
       state.cacheLastAction = { type: "wiped" };
@@ -917,6 +932,7 @@ export function buildTimeline(
   const state: EngineState = {
     phase: "idle",
     inCheckpoint: false,
+    checkpointWrittenPages: new Set(),
     superblocks: [null, null],
     syncedSuperblocks: [null, null],
     pages: new Map(),

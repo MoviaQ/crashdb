@@ -46,6 +46,40 @@ describe("parseRecording", () => {
     expect(() =>
       parseRecording('{"format":"crashdb-events","version":1}\nnot-json'),
     ).toThrow(/line 2/i);
+    expect(() =>
+      parseRecording(
+        [
+          '{"format":"crashdb-events","version":1}',
+          '{"n":1,"event":"superblock_write","file":"data.db","slot":7,"generation":1,"root":2}',
+        ].join("\n"),
+      ),
+    ).toThrow(/slot 0 or 1/i);
+    expect(() =>
+      parseRecording(
+        [
+          '{"format":"crashdb-events","version":1}',
+          '{"n":1,"event":"open"}',
+          '{"n":3,"event":"open_end"}',
+        ].join("\n"),
+      ),
+    ).toThrow(/consecutive event number n=2/i);
+    expect(() =>
+      parseRecording(
+        [
+          '{"format":"crashdb-events","version":1}',
+          '{"n":1,"event":"open"}',
+          '{"n":1,"event":"open_end"}',
+        ].join("\n"),
+      ),
+    ).toThrow(/consecutive event number n=2/i);
+    expect(() =>
+      parseRecording(
+        [
+          '{"format":"crashdb-events","version":1}',
+          '{"n":2,"event":"open"}',
+        ].join("\n"),
+      ),
+    ).toThrow(/consecutive event number n=1/i);
   });
 
   it("parses all four bundled real engine recordings without error", () => {
@@ -107,6 +141,32 @@ describe("buildTimeline", () => {
       (s) => s.cache.lastAction?.type === "evict",
     );
     expect(sawEviction).toBe(true);
+
+    const afterPageSyncBeforeFlip = snapshots[161]!;
+    expect(afterPageSyncBeforeFlip.tree.rootPageId).toBe(5);
+    expect(afterPageSyncBeforeFlip.tree.stagingPageIds).toEqual([3, 6, 7, 8]);
+    for (const id of [3, 6, 7, 8]) {
+      expect(
+        afterPageSyncBeforeFlip.pages.find((p) => p.pageId === id)?.role,
+      ).toBe("staging");
+    }
+
+    const afterSuperblockFlip = snapshots[163]!;
+    expect(afterSuperblockFlip.tree.rootPageId).toBe(8);
+    expect(afterSuperblockFlip.tree.stagingPageIds).toEqual([]);
+    expect(
+      afterSuperblockFlip.pages.find((p) => p.pageId === 8)?.role,
+    ).toBe("root");
+    for (const id of [3, 6, 7]) {
+      expect(
+        afterSuperblockFlip.pages.find((p) => p.pageId === id)?.role,
+      ).toBe("active");
+    }
+    for (const id of [2, 4, 5]) {
+      expect(
+        afterSuperblockFlip.pages.find((p) => p.pageId === id)?.role,
+      ).toBe("obsolete");
+    }
   });
 
   it("tracks unknown-outcome transaction surviving after fsync in after-sync-crash", () => {
@@ -125,6 +185,13 @@ describe("buildTimeline", () => {
   it("handles copy-on-write checkpoint crash cleanly in checkpoint-crash", () => {
     const parsed = parseRecording(loadRecording("checkpoint-crash.jsonl"));
     const snapshots = buildTimeline(parsed);
+
+    const afterPageSync = snapshots[104]!;
+    expect(afterPageSync.tree.rootPageId).toBe(2);
+    expect(afterPageSync.tree.stagingPageIds).toEqual([3]);
+    expect(afterPageSync.pages.find((p) => p.pageId === 3)?.role).toBe(
+      "staging",
+    );
 
     const crashMilestone = parsed.milestones.find((m) => m.kind === "crash");
     expect(crashMilestone).toBeDefined();
