@@ -105,10 +105,35 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: scripts/check.sh mutants
 
+  player:
+    name: Player
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: player/package-lock.json
+      - name: Lint, unit test, build, and browser test
+        working-directory: player
+        run: |
+          npm ci
+          npm run lint
+          npm test
+          npm run build
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+
   ci-ok:
     name: CI OK
     if: always()
-    needs: [rules, tests-ubuntu, tests-macos, test-quality]
+    needs: [rules, tests-ubuntu, tests-macos, test-quality, player]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -119,11 +144,13 @@ jobs:
           TESTS_UBUNTU: ${{ needs.tests-ubuntu.result }}
           TESTS_MACOS: ${{ needs.tests-macos.result }}
           TEST_QUALITY: ${{ needs.test-quality.result }}
+          PLAYER: ${{ needs.player.result }}
         run: |
-          echo "rules=$RULES tests-ubuntu=$TESTS_UBUNTU tests-macos=$TESTS_MACOS test-quality=$TEST_QUALITY"
+          echo "rules=$RULES tests-ubuntu=$TESTS_UBUNTU tests-macos=$TESTS_MACOS test-quality=$TEST_QUALITY player=$PLAYER"
           test "$RULES" = success
           test "$TESTS_UBUNTU" = success
           test "$TEST_QUALITY" = success
+          test "$PLAYER" = success
           case "$TESTS_MACOS" in
             success | skipped) ;;
             *) exit 1 ;;

@@ -6,4 +6,6 @@ mutants.out*/
 __pycache__/
 node_modules/
 dist/
+playwright-report/
+test-results/
 .DS_Store
